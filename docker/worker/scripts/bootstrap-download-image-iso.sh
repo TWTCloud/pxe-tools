@@ -256,6 +256,13 @@ mv "$extracted_kernel" "$stage_dir/linux"
 mv "$extracted_initrd" "$stage_dir/initrd.gz"
 rm -rf "$extract_tmp"
 
+# Le shim Debian du menu PXE reconnaît les noyaux de Debian, pas ceux d’Ubuntu.
+if [ "$distro" = ubuntu ] \
+   && ! bash "$(dirname "${BASH_SOURCE[0]}")/sign-kernel.sh" "$stage_dir/linux"; then
+    publish_error "Le noyau n’a pas pu être signé avec la clé Secure Boot de ce serveur."
+    exit 1
+fi
+
 extracted_size=$(( $(stat -c%s "$stage_dir/linux") + $(stat -c%s "$stage_dir/initrd.gz") ))
 publish "$label · noyau et initrd extraits ($(human_size "$extracted_size"))" 88
 

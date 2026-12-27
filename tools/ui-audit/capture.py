@@ -271,10 +271,19 @@ class Series:
                         !== 'Chargement des notifications…'"""
         )
         self.page.mouse.move(0, 0)
+        # A tab bar only moves when its selected tab leaves it, so it can keep an offset taken while
+        # the page was still settling: place it again from the start once the layout is final.
         self.page.evaluate("""async () => {
-            window.scrollTo({top: 0, left: 0, behavior: 'instant'});
+            const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             await document.fonts.ready;
-            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            await frames();
+            for (const bar of document.querySelectorAll('.catalog-tab-list')) {
+                bar.scrollLeft = 0;
+                bar.querySelector('[aria-selected="true"]')
+                    ?.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+            }
+            window.scrollTo({top: 0, left: 0, behavior: 'instant'});
+            await frames();
         }""")
         theme = self.page.locator("html").get_attribute("data-theme")
         if theme is not None:

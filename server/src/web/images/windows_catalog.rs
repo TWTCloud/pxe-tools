@@ -174,6 +174,7 @@ fn evaluation_import(link: &str) -> media::Import {
         uploaded: false,
         redhat_token: None,
         proxmox_version: None,
+        confirmed: false,
     }
 }
 

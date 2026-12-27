@@ -48,7 +48,11 @@ RHEL_FILES = {".treeinfo", ".discinfo", "media.repo", "RPM-GPG-KEY-redhat-releas
 RHEL_PREFIXES = ("BaseOS/", "AppStream/")
 REDHAT_CDN_HOSTS = {"access.cdn.redhat.com", "cdn.redhat.com"}
 REDHAT_JSON_LIMIT = 64 * 1024
-RHEL_BOOT = ("images/install.img", "images/pxeboot/vmlinuz", "images/pxeboot/initrd.img")
+REDHAT_DOWNLOADS = "https://developers.redhat.com/products/rhel/download"
+REDHAT_CHECKSUM = re.compile(r'class="product-version__checksum">SHA-256 checksum: ([0-9a-f]{64})</span>')
+REDHAT_DVD = re.compile(r'data-analytics-fileName="rhel-(?:baseos-)?9\.[0-9]{1,2}-(?:x86_64|aarch64)-dvd\.iso"')
+RHEL_KERNEL = "images/pxeboot/vmlinuz"
+RHEL_BOOT = ("images/install.img", RHEL_KERNEL, "images/pxeboot/initrd.img")
 
 
 class MediaError(Exception):
@@ -222,6 +226,32 @@ def redhat_download_url(sha, offline_token):
         raise MediaError("Red Hat n’a pas fourni de lien pour ce DVD. Réessayez ou importez le DVD.")
     return url
 
+
+def published_rhel_digests(page):
+    """SHA-256 of each RHEL 9 DVD, read from the row that offers its download."""
+    digests = set()
+    for row in page.split('class="product-version__file-label"')[1:]:
+        checksums = REDHAT_CHECKSUM.findall(row)
+        if len(checksums) == len(REDHAT_DVD.findall(row)) == 1:
+            digests.add(checksums[0])
+    return digests
+
+
+def redhat_rhel_digests():
+    # Red Hat's front end refuses the Python HTTPS client. curl is also what reads the other
+    # catalogues. Redirects are not followed: only redhat.com may vouch for a DVD.
+    page = subprocess.run(
+        ["curl", "--disable", "--fail", "--silent", "--proto", "=https", "--max-time", "60",
+         "--max-filesize", "4194304", REDHAT_DOWNLOADS],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )
+    digests = published_rhel_digests(page.stdout.decode("utf-8", "replace")) if page.returncode == 0 else set()
+    if not digests:
+        raise MediaError("Les empreintes publiées par Red Hat sont indisponibles. Réessayez, ou "
+                         "recommencez l’import en saisissant l’empreinte du DVD.")
+    return digests
+
+
 def local_file(inbox, name):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", name):
         raise MediaError("Le nom de fichier dans le dossier privé est invalide.")
@@ -307,6 +337,12 @@ def rhel_info(tree):
     return {"version": version, "arch": architecture}
 
 
+def sign_kernel(kernel):
+    script = Path(__file__).with_name("sign-kernel.sh")
+    if subprocess.run(["bash", script, kernel], stdout=subprocess.DEVNULL).returncode:
+        raise MediaError("Le noyau n’a pas pu être signé avec la clé Secure Boot de ce serveur.")
+
+
 def prepare_rhel(iso, stage, location):
     selected, size = rhel_members(iso)
     if shutil.disk_usage(stage).free < size:
@@ -331,6 +367,7 @@ def prepare_rhel(iso, stage, location):
     if extracted != selected.keys():
         raise MediaError("Il manque des fichiers dans les dépôts extraits du DVD.")
     details = rhel_info(tree)
+    sign_kernel(tree / RHEL_KERNEL)
     (tree / ".pxe-media.json").write_text(json.dumps(details), encoding="utf-8")
     (tree / ".pxe-media.json").chmod(0o444)
     tree.chmod(0o755)
@@ -416,15 +453,16 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
     # authenticates the source and the digest is computed after the download.
     computed = (sha == "" and kind == "windows-iso" and request["remote"] is True
                 and windows_netboot.evaluation_center_link(request["source"]))
+    published = kind == "rhel9" and sha == "" and request.get("redhat_token") is None
     if kind == "proxmox":
         media = directory(root, "media")
         with (media / ".import-lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return load("proxmox_media", "proxmox-media.py").prepare(
-                request, root, download, windows.fingerprint, directory, MediaError, progress, iso_storage,
+                request, root, download, windows.fingerprint, directory, sign_kernel, MediaError, progress, iso_storage,
             )
     if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
-            or not (computed or SHA256.fullmatch(sha))
+            or not (computed or published or SHA256.fullmatch(sha))
             or (not re.fullmatch(r"[a-z0-9-]{1,40}", profile) if kind == "winpe" else profile != "")):
         raise MediaError("Le type, l’identifiant ou l’empreinte du média est invalide.")
     offline_token = request.get("redhat_token")
@@ -451,9 +489,18 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             if windows.fingerprint(source) != sha:
                 raise MediaError("Le fichier envoyé diffère de l’empreinte enregistrée. Importez-le de nouveau.")
         cache = directory(root, "media/windows-cache")
-        rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" else None
-        if rhel is not None and (rhel / ".pxe-media.json").is_file():
+
+        def prepared_rhel():
+            if not (rhel / ".pxe-media.json").is_file():
+                return None
+            sign_kernel(rhel / RHEL_KERNEL)
             return "DVD RHEL déjà préparé dans le cache PXE."
+
+        rhel = directory(root, "media/rhel9") / sha if kind == "rhel9" and not published else None
+        if rhel is not None and (message := prepared_rhel()) is not None:
+            return message
+        # Read before a long download, which would be useless without them.
+        rhel_digests = redhat_rhel_digests() if published else None
 
         def done(message):
             return f"{message} · SHA-256 calculée par PXE Tools, non publiée par Microsoft : {sha}" if computed else message
@@ -525,12 +572,22 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             no_winpe = cache / f"iso-{sha}.no-winpe"
             if (message := prepared_windows_iso()) is not None:
                 return message
+        elif rhel_digests is not None:
+            sha = windows.fingerprint(source)
+            if sha not in rhel_digests:
+                raise MediaError("Ce fichier ne correspond à aucun DVD RHEL 9 publié sur la page de Red Hat : il est "
+                                 "modifié, incomplet, ou sa version n’y figure pas. Pour une version absente, "
+                                 "recommencez l’import en saisissant son empreinte.")
+            rhel = directory(root, "media/rhel9") / sha
+            if (message := prepared_rhel()) is not None:
+                return message
         elif not uploaded and windows.fingerprint(source) != sha:
             raise MediaError("L’empreinte SHA-256 ne correspond pas au média fourni.")
         if rhel is not None:
             if offline_token is not None:
                 progress(95)
-            return prepare_rhel(source, stage, rhel)
+            message = prepare_rhel(source, stage, rhel)
+            return f"{message} Empreinte publiée par Red Hat." if published else message
         if profile_path is not None:
             progress(90)
             with windows_step("Archive WinPE", "vérifiez les fichiers de l’archive et l’image d’installation associée."):

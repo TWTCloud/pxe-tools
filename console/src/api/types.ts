@@ -1189,6 +1189,8 @@ export interface ImportMedia {
   source: string;
   sha256: string;
   profile: string;
+  /** La personne atteste qu’une empreinte Red Hat saisie vient de Red Hat. */
+  confirmed?: boolean;
 }
 
 export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
@@ -1512,6 +1514,8 @@ export interface CompteUtilisateur {
   break_glass: boolean;
   /** Ses droits viennent des groupes du fournisseur. */
   by_groups: boolean;
+  /** Le compte d’un programme : il utilise l’API et ne se connecte jamais. */
+  service: boolean;
   identities: { id: string; label: string; groups: string[] | null }[];
 }
 
@@ -1539,6 +1543,8 @@ export interface Jeton {
   name: string;
   owner: string;
   own: boolean;
+  /** Un compte de service l’utilise : son nom peut être aussi celui d’une personne. */
+  service: boolean;
   rights: string[];
   state: "active" | "expired" | "revoked";
   /** Nul : sans expiration. */
@@ -1564,6 +1570,8 @@ export interface SaisieJeton {
   validity: "24h" | "7d" | "30d" | "90d" | "never" | "custom";
   /** `AAAA-MM-JJTHH:MM` en temps universel, pour `custom`. */
   expires_at: string;
+  /** Le compte de service qui reçoit le jeton ; vide pour son propre compte. */
+  account: string;
 }
 
 export interface JournalAcces {
@@ -1593,6 +1601,7 @@ export interface SaisieCompte {
   admin: boolean;
   rights: string[];
   code: string;
+  service: boolean;
 }
 
 /** Un champ absent garde sa valeur. */

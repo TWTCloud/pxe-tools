@@ -44,6 +44,9 @@ pub(in crate::web) struct NewToken {
     /// `AAAA-MM-JJTHH:MM`, en temps universel, pour la validité `custom`.
     #[serde(default)]
     expires_at: String,
+    /// Le compte de service qui reçoit le jeton ; vide pour son propre compte.
+    #[serde(default)]
+    account: String,
 }
 
 #[derive(Deserialize)]
@@ -62,6 +65,8 @@ pub(in crate::web) struct NewAccount {
     rights: Vec<String>,
     #[serde(default)]
     code: String,
+    #[serde(default)]
+    service: bool,
 }
 
 /// Un champ absent garde sa valeur : modifier un compte ne lui retire rien en silence.
@@ -205,6 +210,7 @@ impl Route {
                         ("name", body.name.clone()),
                         ("validity", body.validity.clone()),
                         ("expires_at", body.expires_at.clone()),
+                        ("account", body.account.clone()),
                     ],
                     rights,
                     Vec::new(),
@@ -439,7 +445,7 @@ fn tokens(db: &Connection, account: &Account, all: bool) -> Result<Reply, ErrorB
         "SELECT t.id,t.name,u.username,t.user_id,t.scopes,
                 t.revoked_at IS NOT NULL,t.expires_at<=unixepoch(),
                 CASE WHEN t.expires_at<>?3 THEN strftime('%Y-%m-%dT%H:%M:%SZ',t.expires_at,'unixepoch') END,
-                strftime('%Y-%m-%dT%H:%M:%SZ',t.revoked_at,'unixepoch')
+                strftime('%Y-%m-%dT%H:%M:%SZ',t.revoked_at,'unixepoch'),u.service
          FROM api_tokens t JOIN users u ON u.id=t.user_id
          WHERE t.user_id=?1 OR ?2 ORDER BY t.id DESC",
     )?;
@@ -458,6 +464,7 @@ fn tokens(db: &Connection, account: &Account, all: bool) -> Result<Reply, ErrorB
                 "name": row.get::<_, String>(1)?,
                 "owner": owner.strip_prefix("sso:").unwrap_or(&owner),
                 "own": row.get::<_, i64>(3)? == id,
+                "service": row.get::<_, bool>(9)?,
                 "rights": access::scope_keys(row.get(4)?),
                 "state": state,
                 "expires_at": row.get::<_, Option<String>>(7)?,
@@ -538,6 +545,7 @@ fn create(
             ("username", body.username.clone()),
             ("admin", flag(body.admin)),
             ("code", body.code.clone()),
+            ("service", flag(body.service)),
         ],
         rights,
         Vec::new(),
@@ -580,7 +588,8 @@ fn change(
     write(path, |tx| {
         let current = tx
             .query_row(
-                "SELECT is_admin,enabled,permissions FROM users WHERE id=?1 AND external=?2",
+                "SELECT is_admin,enabled,permissions FROM users
+                 WHERE id=?1 AND (external=?2 OR service=1)",
                 params![id, account.is_external()],
                 |row| {
                     Ok((
@@ -619,8 +628,8 @@ fn accounts(db: &Connection, account: &Account, sign_in: &SignIn) -> Result<Valu
     if managed {
         let mut statement = db.prepare(&format!(
             "SELECT u.id,u.username,u.is_admin,u.enabled,u.permissions,
-                    COALESCE(u.managed_password_hash,u.password_hash) LIKE '$2%',{}
-             FROM users u WHERE u.external=?1 ORDER BY u.username",
+                    COALESCE(u.managed_password_hash,u.password_hash) LIKE '$2%',{},u.service
+             FROM users u WHERE u.external=?1 OR u.service=1 ORDER BY u.username",
             access::BREAK_GLASS
         ))?;
         let mut linked =
@@ -659,6 +668,7 @@ fn accounts(db: &Connection, account: &Account, sign_in: &SignIn) -> Result<Valu
                 "password": !external && row.get::<_, bool>(5)?,
                 "break_glass": row.get::<_, bool>(6)?,
                 "by_groups": !external && by_groups,
+                "service": row.get::<_, bool>(7)?,
                 "identities": shown,
             }));
         }
@@ -692,10 +702,10 @@ fn accounts(db: &Connection, account: &Account, sign_in: &SignIn) -> Result<Valu
 }
 
 fn events(db: &Connection) -> Result<Value, ErrorBox> {
-    let mut statement = db.prepare(
-        "SELECT strftime('%Y-%m-%dT%H:%M:%SZ',created_at,'unixepoch'),actor,operation,target
-         FROM access_events ORDER BY id DESC LIMIT 30",
-    )?;
+    let mut statement = db.prepare(&format!(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%SZ',created_at,'unixepoch'),actor,operation,target FROM {}",
+        access::RECENT_EVENTS
+    ))?;
     let events = statement
         .query_map([], |row| {
             Ok(json!({

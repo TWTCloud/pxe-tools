@@ -108,12 +108,21 @@ def negotiate(args):
                     return bootp, options
             return None
 
+        def check_loader(bootp, options):
+            # shim only reads the BOOTP field, even though firmware requests and accepts option 67.
+            assert 67 not in options, options
+            filename = bootp[-1].split(b'\x00', 1)[0].decode('ascii')
+            assert filename == args.bootfile, filename
+            if args.bootfile:
+                assert bootp[9] == socket.inet_aton(args.server), bootp
+
         offer = exchange(1, 2)
         if args.no_offer:
             assert offer is None, 'DHCP offered a lease outside the selected interface'
             return
         assert offer is not None, f'No DHCP offer on {args.interface}, architecture {args.arch}'
         bootp, options = offer
+        check_loader(bootp, options)
         offered = ipaddress.IPv4Address(bootp[8])
         request = option(50, offered.packed) + option(54, options[54])
         ack = exchange(3, 5, request)
@@ -123,12 +132,7 @@ def negotiate(args):
         assert ipaddress.IPv4Address(args.first) <= offered <= ipaddress.IPv4Address(args.last), offered
         assert options.get(3) == socket.inet_aton(args.gateway), options
         assert options.get(6) == socket.inet_aton(args.dns), options
-        # shim only reads the BOOTP field, even though firmware requests and accepts option 67.
-        assert 67 not in options, options
-        filename = bootp[-1].split(b'\x00', 1)[0].decode('ascii')
-        assert filename == args.bootfile, filename
-        if args.bootfile:
-            assert bootp[9] == socket.inet_aton(args.server), bootp
+        check_loader(bootp, options)
         print(offered)
 
 
