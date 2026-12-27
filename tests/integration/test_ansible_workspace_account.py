@@ -7,7 +7,9 @@ import json
 import os
 from pathlib import Path
 import pwd
+import select
 import shlex
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -141,6 +143,7 @@ class WorkspaceAccount(unittest.TestCase):
                 patch.object(worker.grp, "getgrnam", return_value=SimpleNamespace(gr_gid=4242)), \
                 patch.object(worker.os, "getgrouplist", return_value=[4242]), \
                 patch.object(worker.os, "fchown"), patch.object(worker.os, "chown"), \
+                patch.object(worker, "_mount_points", return_value=set()), patch.object(worker, "_require_owner"), \
                 patch.object(worker.subprocess, "run", spawn(REAL_RUN)):
             self.exercise()
         self.assertEqual(foreign, [])
@@ -166,10 +169,11 @@ class WorkspaceAccount(unittest.TestCase):
         os.environ["GIT_CONFIG_GLOBAL"] = str(configuration)
         (self.checkout / "local-link").symlink_to(kept)
         os.link(kept, self.checkout / "local-file")
+        (self.checkout / "local-private").write_text("root\n")
+        (self.checkout / "local-private").chmod(0o600)
         self.exercise()
-        others = [str(path) for path in self.checkout.rglob("*")
-                  if path.lstat().st_uid != account.pw_uid and path.name not in {"local-link", "local-file"}]
-        self.assertEqual(others, [])
+        others = {path.name for path in self.checkout.rglob("*") if path.lstat().st_uid != account.pw_uid}
+        self.assertEqual(others, {"local-link", "local-file", "local-private"})
         self.assertEqual((kept.stat().st_uid, kept.read_text()), (0, "root\n"))
 
     def test_ssh_access_stays_with_the_worker(self):
@@ -206,6 +210,43 @@ class WorkspaceAccount(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker._workspace("pull", branch="main", profile_path="profile.json")
             self.assertEqual(calls.read_text(), before)
+
+    def test_silent_operation_is_abandoned(self):
+        worker.bootstrap_ansible_workspace()
+        silent = self.root / "silent.py"
+        silent.write_text("import time\ntime.sleep(60)\n")
+        with patch.object(worker, "_WORKSPACE_HELPER", str(silent)), patch.object(worker, "_WORKSPACE_DELAY", 0.5), \
+                self.assertRaisesRegex(ValueError, "à temps"):
+            worker._workspace("head")
+
+    def test_ssh_access_survives_silent_connections_and_ends_with_the_operation(self):
+        url = "ssh://git@git.example.invalid/fixture.git"
+        with patch.object(worker, "_git_ssh_cmd", return_value="sh -c 'exec sleep 60'"):
+            with worker._ssh_access(url, {}) as access, patch.dict(os.environ, access):
+                silent = []
+                for _ in range(8):
+                    connection = socket.socket(socket.AF_UNIX)
+                    self.addCleanup(connection.close)
+                    connection.connect(access["PXE_GIT_SSH_SOCKET"])
+                    silent.append(connection)
+                asked = REAL_POPEN([sys.executable, worker._WORKSPACE_HELPER, "--ssh", "git@git.example.invalid",
+                                    "git-upload-pack '/fixture.git'"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                self.addCleanup(asked.communicate)
+                self.addCleanup(asked.kill)
+                self.assertEqual(select.select([asked.stdout], [], [], 7), ([], [], []))
+                self.assertIsNone(asked.poll())
+            # The transport was running: only the end of the operation could stop it.
+            self.assertNotEqual(asked.wait(5), 128)
+
+    def test_checkout_of_a_third_account_is_explained(self):
+        worker.bootstrap_ansible_workspace()
+        account = SimpleNamespace(pw_uid=os.getuid() + 1, pw_gid=os.getgid(), pw_dir=str(self.root))
+        with patch.object(worker.os, "geteuid", return_value=0), \
+                patch.object(worker, "ansible_execution_identity", return_value=(account.pw_uid, account.pw_gid, {})), \
+                patch.object(worker, "_hand_over_workspace"), \
+                patch.object(worker.pwd, "getpwnam", return_value=account), \
+                self.assertRaisesRegex(ValueError, "chown -R"):
+            worker._workspace("pull", branch="main", profile_path="profile.json")
 
     def test_publication_token_is_not_an_argument(self):
         self.setting("github_push_token", "sealed")

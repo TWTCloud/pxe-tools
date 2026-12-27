@@ -746,15 +746,30 @@ def _open_workspace(*, create: bool = False) -> tuple[int, bool]:
         raise
 
 
+def _mount_points() -> set[str]:
+    with open("/proc/self/mountinfo") as mounts:
+        return {re.sub(r"\\([0-7]{3})", lambda code: chr(int(code[1], 8)), line.split()[4]) for line in mounts}
+
+
+def _require_owner(directory: int, uid: int, gid: int, name: str) -> None:
+    owner = os.fstat(directory).st_uid
+    if owner != uid:
+        raise ValueError(f"Le dépôt Ansible appartient au compte {owner} et non à {name} : lancer "
+                         f"« chown -R {uid}:{gid} {shlex.quote(WORKDIR)} » sur le serveur ou dans son conteneur")
+
+
 def _hand_over_workspace(directory: int, uid: int, gid: int) -> None:
     """Give the account what an earlier version, running Git as root, left in its checkout.
 
-    Links stay as they are. A file with a second name may belong elsewhere: it is left to root.
+    Git left everything readable by all. Whatever root keeps private, mounts there or names
+    twice did not come from it and stays with root, like links.
     """
+    top, mounted = os.path.realpath(f"/proc/self/fd/{directory}"), _mount_points()
     device = os.fstat(directory).st_dev
     if os.fstat(directory).st_uid == 0:
         os.fchown(directory, uid, gid)
-    for _, folders, files, parent in os.fwalk(".", dir_fd=directory, follow_symlinks=False):
+    for place, folders, files, parent in os.fwalk(".", dir_fd=directory, follow_symlinks=False):
+        folders[:] = [name for name in folders if os.path.normpath(os.path.join(top, place, name)) not in mounted]
         for name in folders + files:
             try:
                 info = os.lstat(name, dir_fd=parent)
@@ -765,9 +780,11 @@ def _hand_over_workspace(directory: int, uid: int, gid: int) -> None:
                 continue
             try:
                 info = os.fstat(item)
-                if info.st_dev == device and info.st_uid == 0 and (
+                if info.st_dev == device and info.st_uid == 0 and info.st_mode & 0o004 and (
                         stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
                     os.fchown(item, uid, gid)
+            except OSError as error:
+                logging.warning("Dépôt Ansible : propriétaire de %s inchangé : %s", name, error)
             finally:
                 os.close(item)
 
@@ -775,7 +792,7 @@ def _hand_over_workspace(directory: int, uid: int, gid: int) -> None:
 _handed_over: set[tuple[str, int]] = set()
 
 
-def _workspace_identity(*, create: bool = False) -> tuple[dict, str | None]:
+def _workspace_identity(*, create: bool = False, change: bool = False) -> tuple[dict, str | None]:
     """The account that owns the Ansible checkout, and its home."""
     # The console also reads the playbooks of this directory.
     if os.geteuid() != 0:
@@ -795,6 +812,8 @@ def _workspace_identity(*, create: bool = False) -> tuple[dict, str | None]:
         if (WORKDIR, uid) not in _handed_over:
             _hand_over_workspace(directory, uid, gid)
             _handed_over.add((WORKDIR, uid))
+        if change:
+            _require_owner(directory, uid, gid, name)
         return {**options, "umask": 0o022}, home
     finally:
         os.close(directory)
@@ -802,7 +821,7 @@ def _workspace_identity(*, create: bool = False) -> tuple[dict, str | None]:
 
 def _ssh_endpoint(url: str) -> tuple[str, str | None, str] | None:
     """Destination, port and path that Git asks ssh for, or None for another protocol."""
-    match = re.fullmatch(r"ssh://((?:[^@/]+@)?(?:\[[^\]/]+\]|[^:/]+))(?::([0-9]+))?(/.+)", url)
+    match = re.fullmatch(r"ssh://((?:[^@/]+@)?(?:\[[^\]/]+\]|[^:/]+))(?::([0-9]*))?(/.+)", url)
     if match:
         destination, port, path = match.groups()
         path = urllib.parse.unquote(path)
@@ -826,8 +845,20 @@ def _ssh_access(url: str, options: dict):
     command = [*shlex.split(_git_ssh_cmd()), "-o", "SendEnv=GIT_PROTOCOL", *(["-p", port] if port else []),
                "--", destination, "git-upload-pack " + quoted]
 
+    # The account may open connections and leave them silent, or keep a transport running.
+    closed, places, transports = threading.Event(), threading.BoundedSemaphore(8), []
+
     def answer(connection: socket.socket) -> None:
+        try:
+            relay(connection)
+        except OSError:
+            pass
+        finally:
+            places.release()
+
+    def relay(connection: socket.socket) -> None:
         with connection:
+            connection.settimeout(5)
             message, descriptors, _, _ = socket.recv_fds(connection, 65536, 3)
             try:
                 asked, service = json.loads(message)
@@ -835,6 +866,9 @@ def _ssh_access(url: str, options: dict):
                     raise ValueError("unexpected repository")
                 process = subprocess.Popen(command, stdin=descriptors[0], stdout=descriptors[1],
                                            stderr=descriptors[2], env={**os.environ, "GIT_PROTOCOL": "version=2"})
+                transports.append(process)
+                if closed.is_set():
+                    process.kill()
             except (OSError, ValueError, TypeError):
                 connection.sendall(b"128")
                 return
@@ -845,10 +879,14 @@ def _ssh_access(url: str, options: dict):
 
     def listen(listener: socket.socket) -> None:
         while True:
+            places.acquire()
             try:
                 connection, _ = listener.accept()
             except OSError:
-                return
+                places.release()
+                if closed.wait(0.1):
+                    return
+                continue
             threading.Thread(target=answer, args=(connection,), daemon=True).start()
 
     with tempfile.TemporaryDirectory(prefix="pxe-git-") as directory, socket.socket(socket.AF_UNIX) as listener:
@@ -864,18 +902,24 @@ def _ssh_access(url: str, options: dict):
             yield {"PXE_GIT_SSH_SOCKET": address, "GIT_SSH_VARIANT": "ssh",
                    "GIT_SSH_COMMAND": shlex.join([sys.executable, _WORKSPACE_HELPER, "--ssh"])}
         finally:
+            closed.set()
             # Closing a socket does not wake a thread blocked in accept().
             with suppress(OSError):
                 listener.shutdown(socket.SHUT_RDWR)
+            for process in list(transports):
+                process.kill()
 
 
 _WORKSPACE_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repository_scope.py")
+# Seconds left to the account, which could otherwise hold the worker: a transfer may be long.
+_WORKSPACE_DELAY, _WORKSPACE_TRANSFER = 120, 1800
 
 
 def _workspace(operation: str, *, log_lines: list[str] | None = None, **arguments):
     """Run one operation of repository_scope.py in the checkout, as the account that owns it."""
     try:
-        options, home = _workspace_identity(create=operation == "clone")
+        options, home = _workspace_identity(
+            create=operation == "clone", change=operation in ("clone", "pull", "commit"))
     except (OSError, RuntimeError) as error:
         raise ValueError(str(error)) from error
     env = {key: value for key, value in os.environ.items()
@@ -886,11 +930,15 @@ def _workspace(operation: str, *, log_lines: list[str] | None = None, **argument
     env.update(GIT_TERMINAL_PROMPT="0", PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
     if home:
         env["HOME"] = home
-    with _ssh_access(db_setting("ansible_repo_url", "").strip(), options) as access:
-        result = subprocess.run(
-            [sys.executable, _WORKSPACE_HELPER], cwd="/", env={**env, **access},
-            input=json.dumps({"operation": operation, "workdir": WORKDIR, "arguments": arguments}),
-            capture_output=True, text=True, **options)
+    try:
+        with _ssh_access(db_setting("ansible_repo_url", "").strip(), options) as access:
+            result = subprocess.run(
+                [sys.executable, _WORKSPACE_HELPER], cwd="/", env={**env, **access},
+                input=json.dumps({"operation": operation, "workdir": WORKDIR, "arguments": arguments}),
+                capture_output=True, text=True,
+                timeout=_WORKSPACE_TRANSFER if operation in ("clone", "pull") else _WORKSPACE_DELAY, **options)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"Dépôt Ansible : aucune réponse à temps pour l’opération « {operation} »") from None
     try:
         answer = json.loads(result.stdout)
         if log_lines is not None:
