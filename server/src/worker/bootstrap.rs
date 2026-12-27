@@ -268,6 +268,20 @@ fn finish(
             )?;
         }
     }
+    // A renewed key leaves the downloaded Alpine kernel unbootable under Secure Boot.
+    if updated == 1
+        && ok
+        && crate::alpine::downloaded(&alpine.root)
+        && !crate::alpine::all_ready_at(&alpine.root)
+    {
+        tx.execute(
+            "INSERT INTO init_jobs(job_type,status,message)
+             SELECT ?2,'pending','Signature d’Alpine avec la nouvelle clé Secure Boot'
+             FROM init_jobs WHERE id=?1 AND job_type='bootstrap:regen_mok'
+             AND NOT EXISTS(SELECT 1 FROM init_jobs WHERE job_type=?2 AND status IN ('pending','running'))",
+            params![id, crate::alpine::JOB],
+        )?;
+    }
     let mut resumed = false;
     if updated == 1 && ok && crate::alpine::all_ready_at(&alpine.root) {
         tx.execute(

@@ -183,3 +183,18 @@ fn an_interrupted_preparation_or_removal_resumes_with_the_worker() {
     crate::worker::recover(&bench.root.join("test.sqlite")).unwrap();
     assert_eq!(bench.pending(), [crate::alpine::JOB, crate::alpine::REMOVE]);
 }
+
+#[test]
+fn a_renewed_key_queues_alpine_to_be_signed_again() {
+    for downloaded in [true, false] {
+        let bench = Bench::new("on");
+        fs::write(bench.root.join("bootstrap-generate-mok.sh"), "exit 0\n").unwrap();
+        if downloaded {
+            image(&bench.alpine.root, crate::alpine::version(), true);
+        }
+        fs::write(bench.alpine.root.join("MOK.der"), "certificat-renouvele").unwrap();
+        assert_eq!(bench.run("bootstrap:regen_mok").0, "success");
+        let expected: &[&str] = if downloaded { &[crate::alpine::JOB] } else { &[] };
+        assert_eq!(bench.pending(), expected);
+    }
+}
