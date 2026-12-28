@@ -3,6 +3,7 @@
 //! à une adresse.
 
 use super::{card_macs, normalize_mac, owners_of_mac};
+use crate::boot_networks;
 use rusqlite::{params, Connection};
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -47,7 +48,17 @@ pub(crate) fn other_card(peer: Option<IpAddr>, mac: &str) -> Option<String> {
     seen.into_iter().next()
 }
 
-/// La carte qui parle n’est aucune de celles de l’appareil. Le refus est noté dans son journal.
+/// Un programme de ce serveur n’est pas un appareil.
+fn own_address(db: &Connection, peer: Ipv4Addr) -> rusqlite::Result<bool> {
+    Ok(peer.is_loopback()
+        || crate::setting(db, "pxe_ip")?.parse() == Ok(peer)
+        || boot_networks::configured(db)
+            .ok()
+            .flatten()
+            .is_some_and(|networks| networks.iter().any(|network| network.address == peer)))
+}
+
+/// La demande ne vient d’aucune carte de l’appareil. Le refus est noté dans son journal.
 pub(crate) fn foreign(
     db: &Connection,
     peer: Option<IpAddr>,
@@ -56,6 +67,9 @@ pub(crate) fn foreign(
     let Some(IpAddr::V4(peer)) = peer else {
         return Ok(false);
     };
+    if own_address(db, peer)? {
+        return refuse(db, machine, "Demande réseau refusée : elle vient de ce serveur, et non de cet appareil.");
+    }
     let seen = macs(peer);
     let Some(card) = seen.first() else {
         return Ok(false);
@@ -70,15 +84,17 @@ pub(crate) fn foreign(
     if seen.iter().any(|card| known.contains(card)) {
         return Ok(false);
     }
+    let message = format!("Demande réseau refusée : {peer} répond avec la carte {card}, absente de l’inventaire de cet appareil.");
+    refuse(db, machine, &message)
+}
+
+fn refuse(db: &Connection, machine: i64, message: &str) -> rusqlite::Result<bool> {
     db.execute(
         "INSERT INTO machine_events(machine_id, level, message)
          SELECT ?1, 'warning', ?2 WHERE NOT EXISTS (
              SELECT 1 FROM machine_events WHERE machine_id = ?1 AND level = 'warning'
              AND message LIKE 'Demande réseau refusée%' AND created_at >= datetime('now','-10 minutes'))",
-        params![
-            machine,
-            format!("Demande réseau refusée : {peer} répond avec la carte {card}, absente de l’inventaire de cet appareil.")
-        ],
+        params![machine, message],
     )?;
     Ok(true)
 }
@@ -221,11 +237,18 @@ mod tests {
         for peer in ["192.0.2.67", "192.0.2.68"] {
             assert_eq!(site.ask(peer, &requests[0], "").0, 200);
         }
-        // Outside the PXE network, a waiting order stays with its device.
+        // Outside the PXE network or from this server, a waiting order stays with its device.
         db.execute("UPDATE machines SET next_action='reboot' WHERE id=1", []).unwrap();
-        for uri in &requests[1..4] {
-            assert_eq!(site.ask("198.51.100.5", uri, "").0, 403, "{uri}");
+        for peer in ["198.51.100.5", "127.0.0.1", "::ffff:127.0.0.1", "192.0.2.1"] {
+            for uri in &requests[1..4] {
+                assert_eq!(site.ask(peer, uri, "").0, 403, "{peer} {uri}");
+            }
         }
+        for uri in &requests[..7] {
+            assert_eq!(site.ask("192.0.2.1", uri, "").0, 403, "{uri}");
+        }
+        let order: String = db.query_row("SELECT next_action FROM machines WHERE id=1", [], |row| row.get(0)).unwrap();
+        assert_eq!(order, "reboot");
         // A card recorded on two devices designates neither.
         db.execute(
             r#"UPDATE machines SET inventory_json='{"interfaces":[{"mac":"02:00:00:00:00:0b"},{"mac":"02:00:00:00:00:0c"}]}' WHERE id=1"#,
@@ -252,27 +275,36 @@ mod tests {
         }
         let (status, body) = site.send(Method::Post, "192.0.2.10", "/api/discovery", "", &report(WIPED));
         assert_eq!(status, 200, "{body}");
-        // A device without a recorded card is still being discovered.
+        // Without a recorded card, the first inventory comes from the address of the device.
         site.open().execute("UPDATE machines SET inventory_json=NULL WHERE id=1", []).unwrap();
-        let (status, body) = site.send(Method::Post, "192.0.2.66", "/api/discovery", "", &report(WIPED));
+        for mac in [WIPED, OTHER] {
+            let (status, body) = site.send(Method::Post, "192.0.2.66", "/api/discovery", "", &report(mac));
+            assert_eq!(status, 403, "{body}");
+        }
+        let empty: bool = site
+            .open()
+            .query_row("SELECT inventory_json IS NULL FROM machines WHERE id=1", [], |row| row.get(0))
+            .unwrap();
+        assert!(empty);
+        TABLE.set(ARP.replace(SECOND, WIPED));
+        let (status, body) = site.send(Method::Post, "192.0.2.10", "/api/discovery", "", &report(WIPED));
         assert_eq!(status, 200, "{body}");
-        // The same holds for the report that creates the device.
+        TABLE.set(ARP.to_owned());
+        // The report that creates a device from another card asks for a check.
         let created = "02:00:00:00:00:77";
         let body = format!(r#"{{"mac":"{created}","inventory":{{}},"disks":[],"interfaces":[{{"mac":"{created}"}},{{"mac":"{OTHER}"}}]}}"#);
         let (status, body) = site.send(Method::Post, "192.0.2.66", "/api/discovery", "", &body);
         assert_eq!(status, 200, "{body}");
-        for mac in [WIPED, created] {
-            let warned: bool = site
-                .open()
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM machine_events WHERE message LIKE 'Premier inventaire reçu%'
-                     AND machine_id=(SELECT id FROM machines WHERE mac=?))",
-                    [mac],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert!(warned, "{mac}");
-        }
+        let warned: bool = site
+            .open()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM machine_events WHERE message LIKE 'Premier inventaire reçu%'
+                 AND machine_id=(SELECT id FROM machines WHERE mac=?))",
+                [created],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(warned);
         TABLE.set(String::new());
     }
 

@@ -2,8 +2,8 @@
 
 use crate::disk_identity;
 use crate::pxe::{
-    card_macs, interface_macs, is_php_array, log_event, machine_for_mac, neighbor, normalize_mac,
-    set_machine_status, shared_card,
+    interface_macs, is_php_array, log_event, machine_for_mac, neighbor, normalize_mac,
+    room_for_device, room_for_inventory, set_machine_status, shared_card,
 };
 use crate::{failure, ApiResult};
 use base64::{
@@ -18,6 +18,7 @@ use std::net::IpAddr;
 const MAX_JSON: usize = 1_048_576;
 pub const MAX_BODY: usize = 4_198_400;
 const MAX_BASE64: usize = 4 * MAX_JSON.div_ceil(3);
+const FULL: &str = "too many devices awaiting review";
 const CONFLICT: &str = "Conflit de découverte multi-NIC : plusieurs fiches correspondent aux MAC déclarées. Vérifiez leur identité avant rapprochement manuel.";
 
 pub const WAIT_KEY: &str = "discovery_wait_minutes";
@@ -194,6 +195,9 @@ pub fn report(
     }
     let (machine, reply) = match matches.as_slice() {
         [] => {
+            if !room_for_device(&tx)? {
+                return failure(503, FULL);
+            }
             tx.execute(
                 "INSERT INTO machines (mac, status, inventory_json, last_seen_at, awaiting_action_until, boot_arch)
                  VALUES (?, 'discovered', ?, CURRENT_TIMESTAMP, datetime('now', ? || ' minutes'), ?)",
@@ -204,19 +208,10 @@ pub fn report(
             (machine, json!({"status":"created", "machine_id":machine}))
         }
         [(machine, primary, status)] => {
-            let recorded: Option<String> = tx.query_row(
-                "SELECT inventory_json FROM machines WHERE id = ?",
-                [machine],
-                |row| row.get(0),
-            )?;
-            // Le premier inventaire apprend les cartes ; les suivants viennent de l’une d’elles.
-            if !card_macs(recorded.as_deref()).is_empty() {
-                if neighbor::foreign(&tx, peer, *machine)? {
-                    tx.commit()?;
-                    return failure(403, "unknown network card");
-                }
-            } else {
-                note_first_inventory(&tx, *machine, peer, primary)?;
+            // Sans inventaire, seule la MAC de la fiche désigne l’appareil.
+            if neighbor::foreign(&tx, peer, *machine)? {
+                tx.commit()?;
+                return failure(403, "unknown network card");
             }
             tx.execute(
                 "UPDATE machines SET inventory_json = ?, last_seen_at = CURRENT_TIMESTAMP,
@@ -248,6 +243,9 @@ pub fn report(
             return failure(409, "conflicting machine identities");
         }
     };
+    if !room_for_inventory(&tx, machine)? {
+        return failure(503, FULL);
+    }
     let cycle = tx.query_row(
         "UPDATE discoveries SET ended_at = CURRENT_TIMESTAMP, discovery_status = 'success', inventory_snapshot_json = ?
          WHERE id = (SELECT id FROM discoveries WHERE machine_id = ? AND discovery_status = 'running' ORDER BY id DESC LIMIT 1)
@@ -262,6 +260,14 @@ pub fn report(
                 "INSERT INTO discoveries (machine_id, started_at, ended_at, ip_addr, discovery_status, last_phase, inventory_snapshot_json)
                  VALUES (?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, 'success', 'started', ?)",
                 params![machine, ip, inventory],
+            )?;
+            // Un appareil peut renvoyer son relevé sans fin : seuls les trois derniers restent entiers.
+            tx.execute(
+                "UPDATE discoveries SET inventory_snapshot_json = NULL
+                 WHERE machine_id = ?1 AND inventory_snapshot_json IS NOT NULL AND id <= (
+                     SELECT id FROM discoveries WHERE machine_id = ?1 AND inventory_snapshot_json IS NOT NULL
+                     ORDER BY id DESC LIMIT 1 OFFSET 3)",
+                [machine],
             )?;
         }
     }
@@ -282,6 +288,9 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
         return failure(409, "network card shared by several devices");
     }
     let Some(machine) = machine_for_mac(&tx, &mac)? else {
+        if !room_for_device(&tx)? {
+            return failure(503, FULL);
+        }
         let minutes = wait_minutes(&tx)?;
         tx.execute(
             "INSERT INTO machines (mac,status,last_seen_at,awaiting_action_until)
@@ -450,6 +459,61 @@ mod wait_tests {
             assert_eq!(poll(&mut db, MAC).unwrap().1["action"], "reboot");
             assert_eq!(poll(&mut db, MAC).unwrap().1["action"], "wait");
         }
+    }
+
+    fn inventory(index: usize) -> Vec<u8> {
+        format!(r#"{{"mac":"02:02:00:00:00:{index:02x}","inventory":{{}},"disks":[],"interfaces":[]}}"#).into_bytes()
+    }
+
+    #[test]
+    fn devices_awaiting_review_are_limited() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql")).unwrap();
+        let count = |db: &Connection| -> i64 {
+            db.query_row("SELECT COUNT(*) FROM machines", [], |row| row.get(0)).unwrap()
+        };
+        report(&mut db, None, &inventory(1), None, None).unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+             INSERT INTO machines(mac,status) SELECT printf('02:01:00:00:%02x:%02x',i/256,i%256),'unknown' FROM n",
+        )
+        .unwrap();
+        assert_eq!(count(&db), 5_000);
+        // Those already recorded keep reporting, new ones wait.
+        assert_eq!(report(&mut db, None, &inventory(1), None, None).unwrap().0, 200);
+        assert_eq!(report(&mut db, None, &inventory(2), None, None).unwrap().0, 503);
+        assert_eq!(poll(&mut db, "02:02:00:00:00:02").unwrap().0, 503);
+        let catalog = serde_json::from_str(include_str!("checkpoints.json")).unwrap();
+        crate::pxe::boot_events::dhcp(&mut db, &catalog, "02:02:00:00:00:02", None, true).unwrap();
+        assert_eq!(count(&db), 5_000);
+        // A named device no longer counts.
+        db.execute("UPDATE machines SET hostname='srv-demo' WHERE mac='02:01:00:00:00:02'", []).unwrap();
+        assert_eq!(report(&mut db, None, &inventory(2), None, None).unwrap().0, 200);
+        assert_eq!(count(&db), 5_001);
+    }
+
+    #[test]
+    fn inventories_awaiting_review_are_limited() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql")).unwrap();
+        for _ in 0..6 {
+            assert_eq!(report(&mut db, None, &inventory(1), None, None).unwrap().0, 200);
+        }
+        let snapshots: (i64, i64) = db
+            .query_row("SELECT COUNT(*),COUNT(inventory_snapshot_json) FROM discoveries", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        assert_eq!(snapshots, (6, 3));
+        db.execute(
+            "INSERT INTO machines(mac,status,inventory_json) VALUES('02:01:00:00:00:01','discovered',hex(zeroblob(33554432)))",
+            [],
+        )
+        .unwrap();
+        assert_eq!(report(&mut db, None, &inventory(2), None, None).unwrap().0, 503);
+        let devices: i64 = db.query_row("SELECT COUNT(*) FROM machines", [], |row| row.get(0)).unwrap();
+        assert_eq!(devices, 2);
+        // A device in use keeps its inventory current.
+        db.execute("UPDATE machines SET hostname='srv-demo' WHERE id=1", []).unwrap();
+        assert_eq!(report(&mut db, None, &inventory(1), None, None).unwrap().0, 200);
     }
 
     #[test]
