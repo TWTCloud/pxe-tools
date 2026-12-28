@@ -15,8 +15,7 @@ use zeroize::Zeroizing;
 
 use super::Failure;
 
-/// Clé privée chiffrée par la clé maître : le worker ne l’ouvre que le temps d’une exécution, et
-/// les playbooks des machines installées ne peuvent pas la lire.
+/// Clé privée chiffrée par la clé maître, ouverte par le worker pour le compte SSH des serveurs distants.
 pub(crate) const PRIVATE: &str = "remote_ssh_key";
 const PUBLIC: &str = "remote_ssh_pubkey";
 const COMMENT: &str = "pxe-tools-remote";

@@ -62,6 +62,10 @@ L’approbation des sources et des variables, la limite de durée et le contrôl
 nom s’appliquent comme pour un redéploiement. L’approbation se donne dans la
 console. Quand elle est exigée, un inventaire explicite hors du dépôt l’est aussi.
 
+Les transferts de fichiers passent par SSH et utilisent `dd` sur le serveur.
+Ansible garde chaque fichier transféré en mémoire : pour un gros fichier, préférer
+un téléchargement depuis le serveur (`get_url`). Le module `synchronize` n’est pas
+pris en charge.
 Déléguer une tâche à une autre machine par SSH n’est pas pris en charge : seule
 la clé d’hôte du serveur visé est acceptée.
 
@@ -69,8 +73,10 @@ la clé d’hôte du serveur visé est acceptée.
 
 La clé SSH des serveurs distants est distincte de celle des machines installées.
 Elle est créée au premier ajout et chiffrée dans la base ; une
-[sauvegarde](../../docs/backup-restore.md) complète la contient donc. Pendant une
-exécution, elle est déchiffrée en mémoire et le playbook peut la lire.
+[sauvegarde](../../docs/backup-restore.md) complète la contient donc. Lors d’une
+vérification ou d’une exécution, le worker la déchiffre en mémoire pour le
+compte système dédié aux connexions SSH des serveurs distants. La mise à jour
+conserve la clé déjà enregistrée.
 
 `remove` retire la fiche et affiche la commande à lancer sur le serveur pour
 retirer la clé et le droit `sudo`. Sans elle, le serveur accepte toujours la clé.

@@ -158,6 +158,9 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
         if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
     done
 fi
+if [ "$1" = remove ] && [ "${DPKG_ROOT:-/}" = / ]; then
+    python3 -I /usr/lib/pxe-tools/app/remote_hosts.py purge
+fi
 '''
 POSTINST = '''#!/bin/sh
 set -eu
@@ -165,6 +168,8 @@ set -eu
 if [ "$1" = configure ]; then
     # An interrupted removal must be resolved before nginx or services change.
     python3 /usr/lib/pxe-tools/native/upgrade-lifecycle.py check-removal
+    systemd-sysusers --root="${DPKG_ROOT:-/}" --inline \\
+        'u pxe-tools-remote - "PXE Tools remote SSH" /nonexistent /usr/sbin/nologin'
 fi
 if [ "$1" = configure ] && [ -n "${2:-}" ]; then
     if [ -d /run/systemd/system ]; then

@@ -700,6 +700,9 @@ class BuilderHooksTests(unittest.TestCase):
             systemctl = binaries/'systemctl'
             systemctl.write_text('#!/bin/sh\nprintf "systemctl %s\\n" "$*" >> "$TRACE"\n')
             systemctl.chmod(0o755)
+            sysusers = binaries/'systemd-sysusers'
+            sysusers.write_text('#!/bin/sh\nprintf "systemd-sysusers %s\\n" "$*" >> "$TRACE"\n')
+            sysusers.chmod(0o755)
             postinst = postinst.replace('[ -d /run/systemd/system ]', '[ -d "$FIXTURE_SYSTEMD" ]')
             script = root/'postinst'; script.write_text(postinst)
             environment = dict(os.environ, PATH=str(binaries) + os.pathsep + os.defpath,
@@ -709,6 +712,10 @@ class BuilderHooksTests(unittest.TestCase):
             lines = trace.read_text().splitlines()
             find = lambda text: next(index for index, line in enumerate(lines) if text in line)
             self.assertLess(find('check-removal'), find('recover-initialization'))
+            self.assertIn('systemd-sysusers --root=/ --inline u pxe-tools-remote - '
+                          '"PXE Tools remote SSH" /nonexistent /usr/sbin/nologin', lines)
+            self.assertLess(find('check-removal'), find('systemd-sysusers'))
+            self.assertLess(find('systemd-sysusers'), find('systemctl start pxe-tools-admin.target'))
             self.assertLess(find('recover-initialization'), find('reconcile-stock.py'))
             self.assertLess(find('reconcile-stock.py'), find('systemctl start pxe-tools-admin.target'))
             self.assertLess(find('systemctl start pxe-tools-admin.target'), find('finish-base'))
@@ -723,6 +730,25 @@ class BuilderHooksTests(unittest.TestCase):
                 self.assertLess(preinst.index('check-removal'),
                                 preinst.index('getent passwd') if 'getent passwd' in preinst
                                 else preinst.index('PXE_CACHE_CLEANUP'))
+
+    def test_removal_cleans_ssh_sessions_after_worker_stop(self):
+        script = self.builder('build-local-package.py').PRERM
+        script = script.replace('[ -d /run/systemd/system ]', 'true')
+        script = ('systemctl() { printf "systemctl %s\\n" "$*"; }\n'
+                  'python3() { printf "python3 %s\\n" "$*"; }\n' + script)
+        package_root = dict(os.environ, DPKG_ROOT='/')
+        for action in ('remove', 'upgrade'):
+            with self.subTest(action):
+                result = subprocess.run(['/bin/sh', '-c', script, 'prerm', action],
+                                        env=package_root, check=True, capture_output=True, text=True)
+                lines = result.stdout.splitlines()
+                if action == 'remove':
+                    stopped = 'systemctl stop pxe-tools-worker.service'
+                    cleanup = 'python3 -I /usr/lib/pxe-tools/app/remote_hosts.py purge'
+                    self.assertIn(cleanup, lines)
+                    self.assertLess(lines.index(stopped), lines.index(cleanup))
+                else:
+                    self.assertEqual(lines, [])
 
     def test_both_package_staging_trees_carry_exact_helper_bytes(self):
         expected_helper = (ROOT / 'packaging/native/ownership-provenance.py').read_bytes()

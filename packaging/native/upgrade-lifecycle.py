@@ -674,6 +674,8 @@ class Lifecycle:
         # A previous configure can have restored administration while keeping an
         # invalid network stopped. Re-enter the same barrier before retrying.
         self.quiesce(state, snapshot=False)
+        self.runner([sys.executable, '-I', str(self.path('/usr/lib/pxe-tools/app/remote_hosts.py')), 'purge'],
+                    check=True, timeout=30)
         state['phase'] = 'configuring'
         self.save(state)
         try:

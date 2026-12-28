@@ -6,20 +6,29 @@ accepts that single key. Nothing here can turn the comparison off: a different k
 HostKeyChanged, and the caller blocks the server until an administrator decides."""
 import base64
 import binascii
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 import hashlib
 import json
 import os
+import select
+import shlex
 import shutil
-import stat
+import signal
+import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
 KEY_TYPES = ('ssh-ed25519', 'ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521', 'ssh-rsa')
 SESSION_PREFIX = 'pxe-remote-'
+ACCOUNT = 'pxe-tools-remote'
+SSH = '/usr/bin/ssh'
+CLIENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'remote_ssh.py')
+SSH_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+COMMAND_LIMIT = 128 * 1024
 SCAN_ATTEMPTS = 3
 SCAN_PAUSE_S = 2
 PROBE_LIMIT_S = 60
@@ -124,39 +133,52 @@ class Session:
     """What one run needs to reach one server, and nothing else."""
     host: dict
     directory: str
-    gid: int
+    process_options: dict
 
     @property
     def key(self) -> str:
-        return os.path.join(self.directory, 'key')
+        return os.path.join(self.directory, 'ssh', 'key')
+
+    @property
+    def known_hosts(self) -> str:
+        return os.path.join(self.directory, 'ssh', 'known_hosts')
 
     @property
     def inventory(self) -> str:
-        return os.path.join(self.directory, 'inventory.yml')
+        return os.path.join(self.directory, 'ansible', 'inventory.yml')
+
+    @property
+    def relay(self) -> str:
+        return os.path.join(self.directory, 'ansible', 's')
 
     @property
     def options(self) -> list[str]:
         """SSH keeps the first value given to an option: these come before any other."""
         # KnownHostsCommand accepts keys on its own; OpenSSH before 8.5 does not know it.
-        values = ('IgnoreUnknown=KnownHostsCommand', 'KnownHostsCommand=none', 'StrictHostKeyChecking=yes', f'UserKnownHostsFile={self.directory}/known_hosts',
+        values = ('IgnoreUnknown=KnownHostsCommand', 'KnownHostsCommand=none', 'StrictHostKeyChecking=yes',
+                  f'UserKnownHostsFile={self.known_hosts}',
                   'GlobalKnownHostsFile=/dev/null', f"HostKeyAlias={SESSION_PREFIX}{self.host['id']}",
                   'UpdateHostKeys=no', 'VerifyHostKeyDNS=no', 'IdentitiesOnly=yes', 'IdentityAgent=none',
-                  'ForwardAgent=no', 'ConnectTimeout=10', 'ServerAliveInterval=15', 'ServerAliveCountMax=4')
+                  'ForwardAgent=no', 'BatchMode=yes', 'ConnectTimeout=10',
+                  'ServerAliveInterval=15', 'ServerAliveCountMax=4')
         return ['-F', '/dev/null', *(word for value in values for word in ('-o', value))]
+
+    def ssh_command(self) -> list[str]:
+        return [SSH, *self.options, '-T', '-i', self.key, '-p', str(self.host['port']),
+                '-l', self.host['account'], '--', self.host['address']]
 
     @property
     def ansible_ssh(self) -> dict:
-        """Extra variables, which nothing in the repository can replace. Ansible appends the other
-        arguments to ours, and some SSH options (-S, -J, HostName) would divert the connection."""
-        arguments = ' '.join([*self.options, '-o', 'ControlMaster=auto', '-o', 'ControlPersist=60s',
-                              '-o', f'ControlPath={self.directory}/cp/%C'])
-        return {'ansible_ssh_args': arguments, 'ansible_ssh_common_args': '', 'ansible_ssh_extra_args': '',
-                'ansible_sftp_extra_args': '', 'ansible_scp_extra_args': ''}
+        """Piped transfers use the same SSH executable as remote commands."""
+        return {'ansible_ssh_executable': CLIENT,
+                'ansible_ssh_transfer_method': 'piped', 'ansible_ssh_use_tty': False,
+                'ansible_ssh_args': shlex.join(['--session', self.relay, self.host['address']]),
+                'ansible_ssh_common_args': '', 'ansible_ssh_extra_args': ''}
 
-    def variables_file(self, text: str) -> str:
+    def variables_file(self, text: str, gid: int) -> str:
         """The extra variables may hold secrets, and every local account can read arguments."""
-        path = os.path.join(self.directory, 'variables.json')
-        _write(path, text, self.gid)
+        path = os.path.join(self.directory, 'ansible', 'variables.json')
+        _write(path, text, gid)
         return path
 
     @property
@@ -164,62 +186,136 @@ class Session:
         """Every name Ansible reads for these values: the last one it finds wins, so one left out
         could be set by the repository for all its machines and send the run elsewhere."""
         host = self.host
-        return {'ansible_connection': 'ssh', 'ansible_ssh_executable': 'ssh',
+        return {'ansible_connection': 'ssh', 'ansible_ssh_executable': CLIENT,
                 'ansible_host': host['address'], 'ansible_ssh_host': host['address'],
                 'ansible_port': host['port'], 'ansible_ssh_port': host['port'],
                 'ansible_user': host['account'], 'ansible_ssh_user': host['account'],
-                'ansible_private_key_file': self.key, 'ansible_ssh_private_key_file': self.key}
+                'ansible_private_key_file': None, 'ansible_ssh_private_key_file': None}
 
     def diverted(self, hostvars: dict) -> list[str]:
         """The connection variables that the repository replaces for this server."""
         return sorted(name for name, value in self.connection.items() if hostvars.get(name) != value)
 
+    def prepare_ansible(self, gid: int) -> None:
+        inventory = {'all': {'hosts': {self.host['name']: self.connection}}}
+        if self.host['host_group']:
+            inventory['all']['children'] = {self.host['host_group']: {'hosts': {self.host['name']: {}}}}
+        _write(self.inventory, json.dumps(inventory), gid)
+        directory = os.path.dirname(self.inventory)
+        if os.geteuid() == 0:
+            os.chown(directory, 0, gid)
+        os.chmod(directory, 0o750)
 
-def _write(path: str, content: str, gid: int) -> None:
-    """Owned by root, SSH accepts a key its group reads, and the playbook cannot rewrite it."""
+    @contextmanager
+    def transport(self, gid: int):
+        """The playbook sends commands and transfers to SSH through a socket for this run."""
+        address = self.relay
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(min(address, os.path.relpath(address), key=len))
+            if os.geteuid() == 0:
+                os.chown(address, 0, gid)
+            os.chmod(address, 0o660)
+            listener.listen(1)
+            process = subprocess.Popen(
+                [sys.executable, '-I', os.path.abspath(__file__), 'serve', str(listener.fileno()), *self.ssh_command()],
+                cwd='/', env=SSH_ENV, stdin=subprocess.PIPE, start_new_session=True,
+                pass_fds=(listener.fileno(),), **self.process_options)
+        try:
+            yield
+        finally:
+            process.stdin.close()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+
+
+def _write(path: str, content: str, gid: int, *, uid: int = 0, mode: int = 0o440) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
     with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
         file.write(content)
         if os.geteuid() == 0:
-            os.fchown(file.fileno(), 0, gid)
-            os.fchmod(file.fileno(), stat.S_IRUSR | stat.S_IRGRP)
+            os.fchown(file.fileno(), uid, gid)
+        os.fchmod(file.fileno(), mode)
 
 
 @contextmanager
-def session(host: dict, host_key: str, private_key: str, uid: int, gid: int):
+def session(host: dict, host_key: str, private_key: str, uid: int, gid: int, process_options: dict):
     purge_sessions()
     directory = tempfile.mkdtemp(prefix=SESSION_PREFIX, dir=session_root())
     try:
-        opened = Session(host, directory, gid)
-        _write(opened.key, private_key, gid)
-        _write(os.path.join(directory, 'known_hosts'), f"{SESSION_PREFIX}{host['id']} {host_key}\n", gid)
-        inventory = {'all': {'hosts': {host['name']: opened.connection}}}
-        if host['host_group']:
-            inventory['all']['children'] = {host['host_group']: {'hosts': {host['name']: {}}}}
-        _write(opened.inventory, json.dumps(inventory), gid)
-        sockets = os.path.join(directory, 'cp')
-        os.mkdir(sockets, 0o700)
+        opened = Session(host, directory, process_options)
+        private = os.path.dirname(opened.key)
+        os.mkdir(private, 0o700)
+        os.mkdir(os.path.dirname(opened.inventory), 0o700)
+        _write(opened.key, private_key, gid, uid=uid, mode=0o400)
+        _write(opened.known_hosts, f"{SESSION_PREFIX}{host['id']} {host_key}\n", gid)
         if os.geteuid() == 0:
-            os.chown(sockets, uid, gid)
-            os.chown(directory, 0, gid)
-            os.chmod(directory, 0o750)
+            os.chown(private, 0, gid)
+            os.chmod(private, 0o750)
+            os.chmod(directory, 0o711)
         yield opened
     finally:
         shutil.rmtree(directory, ignore_errors=True)
+
+
+def _serve_connection(channel: socket.socket, ssh: list[str], lifetime: int = 0) -> None:
+    # The listener and SSH arguments were set by the worker. The client supplies only the
+    # remote command and its standard streams. EOF on the worker pipe ends the session.
+    channel.settimeout(2)
+    _, descriptors, flags, _ = socket.recv_fds(channel, 1, 3)
+    try:
+        if len(descriptors) != 3 or flags & socket.MSG_CTRUNC:
+            return
+        with channel.makefile('rb') as request:
+            line = request.readline(COMMAND_LIMIT + 1)
+        if not line.endswith(b'\n') or len(line) > COMMAND_LIMIT:
+            return
+        command = json.loads(line)
+        if not isinstance(command, str) or not command or '\0' in command:
+            return
+        process = subprocess.Popen([*ssh, command], stdin=descriptors[0],
+                                   stdout=descriptors[1], stderr=descriptors[2])
+    finally:
+        for descriptor in descriptors:
+            os.close(descriptor)
+    try:
+        while process.poll() is None:
+            if select.select([channel, lifetime], [], [], 0.1)[0]:
+                return
+        channel.sendall(f'{process.returncode if process.returncode >= 0 else 255}\n'.encode())
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+
+
+def _serve(descriptor: str, *ssh: str) -> None:
+    with socket.socket(fileno=int(descriptor)) as listener:
+        while True:
+            readable, _, _ = select.select([listener, 0], [], [])
+            if 0 in readable:
+                return
+            channel, _ = listener.accept()
+            with channel:
+                try:
+                    _serve_connection(channel, list(ssh))
+                except (OSError, ValueError):
+                    pass
 
 
 def _printable(text: str, limit: int) -> str:
     return ''.join(character for character in text if character.isprintable()).strip()[:limit]
 
 
-def probe(opened: Session, options: dict) -> dict:
+def probe(opened: Session) -> dict:
     """What the server answers after its identity is established. Its output is not trusted."""
-    host = opened.host
     process = subprocess.Popen(
-        ['ssh', *opened.options, '-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR', '-i', opened.key,
-         '-p', str(host['port']), '-l', host['account'], host['address'], 'sh -s'],
+        [*opened.ssh_command(), 'sh -s'], cwd='/',
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8'}, **options)
+        env=SSH_ENV, **opened.process_options)
     limit = threading.Timer(PROBE_LIMIT_S, process.kill)
     limit.start()
     try:
@@ -255,3 +351,11 @@ def missing(checks: dict) -> str | None:
     if not checks.get('python'):
         return 'Python 3 est absent du serveur'
     return None
+
+
+if __name__ == '__main__':
+    action, *arguments = sys.argv[1:]
+    if action == 'purge':
+        purge_sessions()
+    elif action == 'serve':
+        _serve(*arguments)
