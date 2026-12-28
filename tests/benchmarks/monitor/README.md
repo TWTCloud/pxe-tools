@@ -242,7 +242,7 @@ opérations PXE et enregistre la date du dernier succès dans la même
 transaction que le résultat.
 La reprise du worker remet en file les téléchargements
 et suppressions interrompus et conserve le journal de suppression.
-Rust actualise les six catalogues d’images et planifie le téléchargement
+Rust actualise les neuf catalogues d’images et planifie le téléchargement
 des remplacements Debian. Le worker vérifie leur intégrité avant de les
 publier. L’import des modèles du dépôt Ansible utilise le même binaire
 pour valider le rôle, la recette de disque et les interfaces de référence.

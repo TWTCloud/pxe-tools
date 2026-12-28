@@ -885,7 +885,9 @@ docker exec -i -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -es 
     test "$("$fixture/curl" https://deb.debian.org/debian/dists/trixie/Release)" = 'Version: 13.8'
     PXE_TEST_PROXMOX_CATALOG="$fixture" PATH="$fixture:$PATH" \
         /usr/lib/pxe-tools/pxe-tools-server --refresh-catalog "$config"
-    test "$(sqlite3 "$database" "SELECT count(DISTINCT distro) FROM catalog_entries")" = 6
+    test "$(sqlite3 "$database" "SELECT group_concat(distro, ' ') FROM (
+      SELECT DISTINCT distro FROM catalog_entries ORDER BY distro
+    )")" = 'almalinux centos debian fedora opensuse oracle rocky ubuntu xcp-ng'
     test "$(sqlite3 "$database" "SELECT group_concat(arch) FROM catalog_entries
       WHERE distro='debian' AND version_full='14-testing' AND codename='forky' AND channel='testing'")" = amd64
     test "$(sqlite3 "$database" "SELECT group_concat(arch) FROM catalog_entries
