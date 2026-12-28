@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! The read-only NFS share of the retained ISOs: its settings and its job. The privileged part is
 //! `iso-share.py`, run by `pxe-tools-nfs.service`.

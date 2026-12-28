@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** L’usage, puis le réseau : rien n’est appliqué ici, seulement gardé pour la dernière étape. */
 import { expect, testNeuf, type Page } from "./outils/essai.ts";
 import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";

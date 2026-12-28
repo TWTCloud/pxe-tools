@@ -1,4 +1,4 @@
-; SPDX-License-Identifier: LGPL-3.0-only
+; SPDX-License-Identifier: AGPL-3.0-only
 ; dnsmasq is confined by the targeted policy: give it PXE Tools' own paths
 ; with the types it may already use, instead of running it unconfined.
 (filecon "/usr/lib/pxe-tools/pxe-tools-server" file (system_u object_r bin_t ((s0) (s0))))

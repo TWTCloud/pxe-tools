@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 pub(super) mod components;
 
@@ -266,7 +266,8 @@ pub(super) fn wizard_reset_failed(setup_available: bool) -> Reply {
     )
 }
 
-const CREDIT: &str = r#"<footer class="credit"><a href="https://www.twtcloud.com" target="_blank" rel="noopener noreferrer">Propulsé par TWT Cloud</a></footer>"#;
+// LICENSE_ADDITIONAL_TERMS asks to keep this line.
+const CREDIT: &str = r#"<a href="https://www.twtcloud.com" target="_blank" rel="noopener noreferrer">Propulsé par TWT Cloud</a>"#;
 
 fn wizard_document(
     step: Option<WizardStep>,
@@ -324,7 +325,7 @@ fn wizard_document(
     escape(&mut layout, title);
     layout.push_str("</h1>");
     layout.push_str(content);
-    write!(layout, "</section></main>{CREDIT}").expect("write to String");
+    write!(layout, "</section></main><footer class=\"credit\">{CREDIT}</footer>").expect("write to String");
     document("wizard", title, &layout, status, script, "")
 }
 
@@ -951,7 +952,12 @@ fn console(
         Heading::Shared(header) => header.render(&mut layout),
     }
     layout.push_str(content);
-    write!(layout, "</main>{CREDIT}</div></div>").expect("write to String");
+    write!(
+        layout,
+        r#"</main><footer class="credit">{CREDIT} · <a href="{}" target="_blank" rel="noopener noreferrer">Code source</a></footer></div></div>"#,
+        super::updates::source()
+    )
+    .expect("write to String");
     layout.push_str(&search);
     document(
         "console",
@@ -989,7 +995,7 @@ fn guest_layout(title: &str, content: &str) -> String {
     escape(&mut layout, title);
     layout.push_str("</h1>");
     layout.push_str(content);
-    write!(layout, "</div></main>{CREDIT}</div>").expect("write to String");
+    write!(layout, "</div></main><footer class=\"credit\">{CREDIT}</footer></div>").expect("write to String");
     layout
 }
 
@@ -1123,6 +1129,15 @@ mod tests {
             assert_eq!(html.matches("Propulsé par TWT Cloud").count(), 1);
             assert!(html.contains(r#"<a href="https://www.twtcloud.com" target="_blank""#));
         }
+    }
+
+    #[tokio::test]
+    async fn the_console_links_to_its_source() {
+        let page = page(ConsoleSection::Overview, "Vue d’ensemble", "");
+        let html = page.into_body().collect().await.unwrap().to_bytes();
+        let html = std::str::from_utf8(&html).unwrap();
+        assert_eq!(html.matches(">Code source</a>").count(), 1);
+        assert!(html.contains(r#"<a href="https://github.com/TWTCloud/pxe-tools" target="_blank""#));
     }
 
     #[test]

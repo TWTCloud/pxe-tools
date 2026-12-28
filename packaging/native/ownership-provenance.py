@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Record resources actually created by native PXE Tools package hooks.
 
 The journal is evidence of creation, not an instruction to remove a resource.

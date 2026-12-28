@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Kept apart from the application CI: Enterprise Linux is not a supported host
 # yet, so this check must not block releases. Fedora installs the same package.
 name: Enterprise Linux 10

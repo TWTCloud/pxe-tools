@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build the experimental RPM of Enterprise Linux 10 and Fedora without publishing it.
 
 The payload is the guided Debian one: only the metadata, the scriptlets and the

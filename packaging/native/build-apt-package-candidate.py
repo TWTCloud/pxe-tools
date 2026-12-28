@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build an unpublished pxe-tools package from the local source.
 
 This command does not publish the result or establish its provenance.

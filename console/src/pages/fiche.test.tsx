@@ -13,7 +13,7 @@ const HISTORIQUE = historiqueContrat as HistoriqueAppareil;
 const DISQUE = FICHE.inventory!.disks[0]!;
 
 const compte = (...permissions: Permission[]): Moi => ({
-  id: 1, username: "exemple", admin: false, permissions, sections: ["devices"], version: null, sign_in: { external: false },
+  id: 1, username: "exemple", admin: false, permissions, sections: ["devices"], version: null, source: "https://example.test/source", sign_in: { external: false },
 });
 const SUIVI = compte("devices.read", "activity.read", "devices.write");
 const LECTEUR = compte("devices.read");

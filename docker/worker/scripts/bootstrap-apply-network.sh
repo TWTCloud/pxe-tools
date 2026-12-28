@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
 
 scripts=$(dirname -- "${BASH_SOURCE[0]}")

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
 # Cohérence de la console PXE Tools — décembre 2026
 
@@ -166,6 +166,8 @@ L’effort s’exprime en jours-personne, pour le premier parcours Inventaire �
 | **Interface distincte avec bibliothèque de composants** | **20 à 35 j** pour un premier parcours, avec l’exemple React et MUI Core. Définir les contrats de lecture et d’écriture et créer la chaîne de construction web. | **Élevé**. Refaire la navigation, la validation, la reprise après expiration de session, les droits et le suivi pendant la coexistence des deux interfaces. Vérifier la distribution hors ligne. | React et MUI Core sont MIT. Vérifier l’arbre npm, les notices des ressources distribuées et les conditions propres aux extensions ou composants payants. [React](https://github.com/facebook/react/blob/main/LICENSE), [MUI Core](https://github.com/mui/material-ui/blob/master/LICENSE). | Deux chaînes à mettre à jour et un contrat d’API versionné. La bibliothèque fournit des composants, et PXE Tools reste responsable de leur composition, du thème et des règles du métier. |
 
 L’ancienne console PHP utilisait déjà Tailwind 4.3.3. `app/src/assets/tailwind.css` importe Tailwind avec ses feuilles de jetons, de composants et de mise en page. Le layout PHP charge la feuille compilée, et les vues utilisent déjà des partiels pour les badges et les sections. Ce précédent donne des motifs à étudier, puis à porter par composant selon les échelles retenues. Le serveur Rust embarque aujourd’hui sa propre feuille. [Source CSS PHP](../app/src/assets/tailwind.css), [layout PHP](../app/src/Views/layout.php#L28), [partiel de badge](../app/src/Views/machines/_status_badge.php), [version et CLI historiques](../THIRD-PARTY.md#L12), [intégration Rust](../server/src/web/ui.rs#L17).
+
+> Depuis cet audit, PXE Tools est passé sous AGPL-3.0-only. Ces licences permissives restent compatibles.
 
 Les licences permissives examinées permettent de conserver la LGPL-3.0-only du code PXE Tools avec les notices et conditions tierces. Le contrôle porte sur les versions et les artefacts effectivement distribués via APT et Docker. [Guide GNU sur les compatibilités](https://www.gnu.org/licenses/quick-guide-gplv3.pdf#page=4), [inventaire des licences et sources de PXE Tools](../THIRD-PARTY.md).
 

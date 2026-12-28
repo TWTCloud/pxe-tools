@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build a local BIOS/UEFI netboot set from independently authenticated Debian files.
 
 The caller must maintain a trusted Debian archive keyring and a trusted clock.

@@ -451,7 +451,7 @@ function BarreHaut({ moi }: { moi: Moi | undefined }) {
 
 /* ------------------------------------------------------------------ Pied de page */
 
-export function PiedDePage({ version }: { version: string | null | undefined }) {
+export function PiedDePage({ version, code }: { version: string | null | undefined; code: string | undefined }) {
   const classe = "text-sm text-kumo-subtle no-underline hover:text-kumo-default hover:underline";
   return (
     <footer className="mt-auto flex min-h-12 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-kumo-hairline px-4 py-2 md:px-8">
@@ -462,6 +462,12 @@ export function PiedDePage({ version }: { version: string | null | undefined }) 
         <>
           <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
           <a className={classe} href={lien("/reglages/mises-a-jour")}>PXE Tools {version}</a>
+        </>
+      )}
+      {code && (
+        <>
+          <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
+          <a className={classe} href={code} {...NOUVEL_ONGLET}>Code source</a>
         </>
       )}
       <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
@@ -522,7 +528,7 @@ export function Coquille({ children }: { children: ReactNode }) {
         <BanniereCoupure />
         <main id="contenu" tabIndex={-1} className="relative flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto outline-none">
           {children}
-          <PiedDePage version={moi?.version} />
+          <PiedDePage version={moi?.version} code={moi?.source} />
         </main>
       </div>
     </Sidebar.Provider>

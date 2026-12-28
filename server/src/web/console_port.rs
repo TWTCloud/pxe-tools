@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{
     accept, admin::escape, console_api, jobs::json_reply, setup::redirect, ui::page, ui::ConsoleSection, ErrorBox, Reply, Site,

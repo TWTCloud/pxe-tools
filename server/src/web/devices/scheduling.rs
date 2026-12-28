@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Ce que l’API de la nouvelle console demande à l’installation Debian : les mêmes vérifications
 //! que les pages, avec une phrase là où la page montre ses blocages.

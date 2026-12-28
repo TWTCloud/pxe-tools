@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """SSH access to the servers PXE Tools did not install.
 
 The host key is compared with the retained fingerprint before every connection, and SSH then

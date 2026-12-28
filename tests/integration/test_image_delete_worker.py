@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exercise bounded deletion, interrupted jobs and protected-path refusals."""
 import importlib.util
 from http.cookiejar import CookieJar

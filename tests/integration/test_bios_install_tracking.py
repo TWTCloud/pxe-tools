@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Follow a network installation through the real server: BIOS steps once and in order, UEFI unchanged.
 
 The PC is played over a Unix socket on a disposable SQLite database: no network, disk or PXE server.

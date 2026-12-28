@@ -64,6 +64,8 @@ export interface Me {
   sections: Section[];
   /** Déjà mise en forme ; nulle quand le serveur ne la connaît pas (construction locale). */
   version: string | null;
+  /** L’adresse du code source de cette version. */
+  source: string;
 }
 
 /** Corps de toute réponse d'erreur sous `/admin/api/`. */
@@ -74,7 +76,7 @@ export interface ApiErrorBody {
 }
 
 /** La part de `GET /admin/api/me` que la coquille affiche. */
-export type Moi = Pick<Me, "id" | "username" | "admin" | "permissions" | "sections" | "version"> & { sign_in: Pick<Me["sign_in"], "external"> };
+export type Moi = Pick<Me, "id" | "username" | "admin" | "permissions" | "sections" | "version" | "source"> & { sign_in: Pick<Me["sign_in"], "external"> };
 
 /** `GET /admin/notifications`, tel que le moteur le sert aujourd’hui. */
 export interface Notification {

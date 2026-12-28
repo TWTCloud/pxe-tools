@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Experimental encrypted SQLite + master-key backup into a new offline directory.
 
 A full database contains accounts, machine data, secrets and active job/token

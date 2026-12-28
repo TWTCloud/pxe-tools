@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for persistent snapshot recovery without GitHub or Cloudflare access."""
 import hashlib
 import importlib.util

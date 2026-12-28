@@ -1,6 +1,6 @@
 # Outils de vérification et bancs QEMU des tests d'installation
 
-Ces fichiers proviennent d'un prototype antérieur de PXE Tools, sous LGPL-3.0. Seuls les tests d'intégration les utilisent : vérification de la chaîne de signature Debian, construction d'un ensemble de démarrage vérifié et bancs QEMU isolés. L'application ne les charge pas et ils ne sont pas installés par les paquets.
+Ces fichiers proviennent d'un prototype antérieur de PXE Tools, sous AGPL-3.0. Seuls les tests d'intégration les utilisent : vérification de la chaîne de signature Debian, construction d'un ensemble de démarrage vérifié et bancs QEMU isolés. L'application ne les charge pas et ils ne sont pas installés par les paquets.
 
 Ils gardent la disposition d'origine (`app/` et `tests/integration/`), dont dépendent leurs chemins relatifs internes. Les tests d'installation les placent en tête de `sys.path`, et les bancs conteneurisés montent ce dossier en lecture seule sur `/fixture-prototype`.
 

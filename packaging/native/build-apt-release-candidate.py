@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Stage a signed APT release candidate locally; does not publish or create keys.
 
 The package must be named pxe-tools, reviewed and suitable for release. This

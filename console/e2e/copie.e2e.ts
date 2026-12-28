@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Copier une valeur affichée, en HTTPS puis en HTTP sous un nom qui n’est pas local : là, le navigateur retire
  * `navigator.clipboard`. `localhost` ne prouverait rien, c’est un contexte sécurisé.

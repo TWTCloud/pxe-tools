@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{access, oidc::SignIn, plain, setup::redirect, single, ui, ErrorBox, Reply};
 use hyper::{

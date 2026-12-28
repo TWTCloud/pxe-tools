@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{
     correction_notice, forbidden, not_found, push_job, repository_configured, unknown_model, unprocessable, Outcome,

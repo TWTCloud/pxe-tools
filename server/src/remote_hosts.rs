@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Les serveurs que PXE Tools n’a pas installés et qu’il configure par Ansible.
 //!

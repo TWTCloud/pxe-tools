@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Le nouveau port de la console, essayé puis gardé sur le vrai serveur : chaque essai ouvre un second port. */
 import { createServer, type AddressInfo } from "node:net";
 import { expect, testNeuf, type Page } from "./outils/essai.ts";

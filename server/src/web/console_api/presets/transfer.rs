@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! L’import et l’export d’un modèle en JSON. Le fichier exporté ne porte ni empreinte ni mot de
 //! passe chiffré : importer sous le même nom garde ceux du serveur.

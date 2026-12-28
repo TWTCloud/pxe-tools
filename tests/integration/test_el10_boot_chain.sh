@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build the boot files of an Enterprise Linux 10 or Fedora server with the real
 # bootstrap scripts. Installs packages: run only in a disposable container with network
 # access. This proves the build and the signature, not that a client boots.

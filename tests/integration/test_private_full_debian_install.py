@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Install and boot Debian in a disposable, network-restricted QEMU guest.
 
 This uses the application's rendered preseed and a fixture-only signed Debian
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # The renderer normally runs in the appliance at /app; this bench executes on
 # a disposable VM and must resolve the application from the checkout instead.
 os.environ.setdefault('PXE_APP_DIR', str(ROOT / 'app'))
-# Verification and QEMU bench helpers kept with the tests (LGPL-3.0, reviewed).
+# Verification and QEMU bench helpers kept with the tests (AGPL-3.0, reviewed).
 PROTOTYPE = ROOT / 'tests/support/prototype'
 sys.path.insert(0, str(ROOT / 'tests/unit'))
 sys.path.insert(0, str(PROTOTYPE / 'tests/integration'))

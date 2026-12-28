@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 import { defineConfig } from "@playwright/test";
 
 const ci = Boolean(process.env.CI);

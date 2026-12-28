@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Run on a disposable native Linux Docker host with outbound HTTPS to Debian.
 set -euo pipefail
 
@@ -95,7 +95,7 @@ else
     if [ -n "${PXE_DOCKER_DOCUMENTATION:-}" ]; then
         labels+=(--label "org.opencontainers.image.documentation=$PXE_DOCKER_DOCUMENTATION")
     fi
-    docker build --platform "linux/$architecture" \
+    docker build --platform "linux/$architecture" --build-arg "PXE_SOURCE_COMMIT=$(git rev-parse HEAD)" \
         "${labels[@]}" -f docker/pxe-tools/Dockerfile -t "$image" .
     # Use the shipped importer and worker with only a temporary Git repository
     # and SQLite database. Skip the image entrypoint and disable networking.

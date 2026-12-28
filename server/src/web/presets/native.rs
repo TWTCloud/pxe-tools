@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{
     forbidden, invalid, name_taken, repository_configured, unknown_model, valid_password, valid_profile_name, Outcome,

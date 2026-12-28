@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Les systèmes du serveur et le catalogue pour la nouvelle console. Les refus de suppression, de
 //! téléchargement et d’import sont ceux des pages HTML.

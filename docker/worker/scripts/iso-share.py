@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Share the retained ISOs with hypervisors: read-only NFS, for the listed addresses only.
 
 `start` publishes the images and withdraws everything when it cannot; `stop` withdraws.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Sign Enterprise Linux packages and index them as a signed DNF repository.
 
 Never publishes. Run inside repository.Dockerfile, with APT_SIGNING_KEY and

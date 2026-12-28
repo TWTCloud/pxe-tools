@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** La deuxième étape d’un serveur neuf : le compte qui aura tous les droits. */
 import { expect, testNeuf, type Page, type Serveur } from "./outils/essai.ts";
 import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";

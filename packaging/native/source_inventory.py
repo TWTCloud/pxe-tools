@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Fail closed unless package inputs are tracked and publicly readable."""
 from pathlib import Path
 import stat
 import subprocess
+
+
+def source_commit(root: Path) -> str:
+    return subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
 
 
 def tracked_files(root: Path) -> set[str]:

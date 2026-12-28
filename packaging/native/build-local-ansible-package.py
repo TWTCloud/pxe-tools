@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build the optional native Ansible package for local testing or release."""
 import argparse
 import importlib.util
@@ -100,9 +100,9 @@ def build(destination: Path, version: str = '0.0.1~local1', *, package_name: str
         doc.mkdir(parents=True)
         (doc / 'copyright').write_text('Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
                                        'Upstream-Name: PXE Tools\n'
-                                       'Source: https://github.com/williamboglietti/pxe-tools\n\n'
-                                       'Files: *\nCopyright: PXE Tools contributors\nLicense: LGPL-3.0-only\n'
-                                       ' On Debian systems, see /usr/share/common-licenses/LGPL-3.\n')
+                                       'Source: https://github.com/TWTCloud/pxe-tools\n\n'
+                                       'Files: *\nCopyright: 2026 TWT Cloud\nLicense: AGPL-3.0-only\n'
+                                       f' See LICENSE and LICENSE_ADDITIONAL_TERMS in /usr/share/doc/{base_package}.\n')
         # Staging may inherit the caller's umask; never alter the checkout.
         for path in (root, *root.rglob('*')):
             if path.is_symlink() or not (path.is_dir() or path.is_file()):

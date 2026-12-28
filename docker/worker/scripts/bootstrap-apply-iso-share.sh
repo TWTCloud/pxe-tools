@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Start, refresh or stop the NFS share of the retained ISOs, as the settings ask.
 set -euo pipefail
 

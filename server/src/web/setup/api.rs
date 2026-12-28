@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! The answers read by the setup screens of the React console. Each one applies the checks of the
 //! form it replaces; which screens can be opened is still decided by the pages of the wizard.

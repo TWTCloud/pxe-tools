@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { AppareilResume, Moi } from "./api/types.ts";
 import { filtrer, groupesDe } from "./recherche.tsx";
 
-const MOI: Moi = { id: 1, username: "exemple", admin: true, permissions: [], sections: [], version: null, sign_in: { external: false } };
+const MOI: Moi = { id: 1, username: "exemple", admin: true, permissions: [], sections: [], version: null, source: "https://example.test/source", sign_in: { external: false } };
 const appareil = (number: number, hostname: string, mac: string, ip: string, serial: string): AppareilResume =>
   ({ id: String(number), number, hostname, mac, ip, serial, vendor: "", model: "", display_state: "pret" });
 /* Les trois premiers contiennent « 42 » ailleurs que dans leur numéro. */

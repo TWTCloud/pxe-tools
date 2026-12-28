@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! The React console, served under `/app/` next to the pages it will replace, and its entrance:
 //! the screens shown before a session exists, at the addresses of the pages they replace.

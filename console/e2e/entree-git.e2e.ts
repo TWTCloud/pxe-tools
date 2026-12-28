@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Relier un dépôt Git. Le service de traitement ne tourne pas ici : l’essai écrit dans la base ce qu’il y écrirait. */
 import { expect, testNeuf, type Page, type Serveur } from "./outils/essai.ts";
 import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";

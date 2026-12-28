@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Des appareils jetables : un essai qui écrit crée le sien, pour ne rien changer à ce que lisent les autres. */
 import { randomBytes } from "node:crypto";
 import { expect, type Serveur } from "./essai.ts";

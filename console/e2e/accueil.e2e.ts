@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 import { expect, surveiller, test } from "./outils/essai.ts";
 import { ouvreEtFermeAuClavier, ouvrir, parcourirAuClavier, verifierOuverture, sansDebordement } from "./outils/controles.ts";
 import { modifierReponse } from "./outils/reponses.ts";

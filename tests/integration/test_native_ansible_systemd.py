@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the optional distribution Ansible through the real native worker."""
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 import json
 import os
 from pathlib import Path

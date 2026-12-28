@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Recheck a prepared bundle without activating services or modifying it.
 
 The bundle and every parent under the supplied served root must remain owned by

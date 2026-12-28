@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** La page d’un modèle, sa création, son import et son export. */
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";

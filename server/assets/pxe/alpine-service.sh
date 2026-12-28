@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
+# See LICENSE_ADDITIONAL_TERMS for the copies placed on installed machines.
 # Run from Alpine's local service, after the network and modloop are available.
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

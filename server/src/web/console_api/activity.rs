@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! L’activité des appareils et le suivi d’une opération, pour la nouvelle console. La liste reprend
 //! la table des pages HTML, inventaires compris ; les tâches du serveur ont leur propre liste.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::pxe::boot_events::{bios_reboot, log_once, PXELINUX};
 use crate::{boot_networks::Network, header, install, pxe, response, setting, HttpResponse, TEXT};

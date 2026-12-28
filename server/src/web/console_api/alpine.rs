@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! L’image Alpine de découverte : son état, son téléchargement à l’avance et son retrait. Le retrait
 //! est la seule action sur une image qui dépend du serveur PXE.

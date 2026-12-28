@@ -174,7 +174,19 @@ La plupart des guides sont en français.
 
 ## Licence
 
-Le socle de PXE Tools est sous [GNU LGPL version 3](COPYING.LESSER), à lire
-avec le texte de la [GNU GPL version 3](COPYING). Les composants tiers
-embarqués conservent leurs licences et notices respectives.
-[Inventaire des composants tiers](THIRD-PARTY.md)
+Copyright (C) 2026 TWT Cloud
+
+PXE Tools est libre et open source, sous
+[GNU Affero General Public License](LICENSE) version 3 (`AGPL-3.0-only`). Si vous
+transmettez PXE Tools, modifié ou non, ou si vous faites utiliser une version
+modifiée par le réseau, vous devez en proposer le code source.
+
+- **Conditions supplémentaires** : les systèmes installés et les fichiers que
+  PXE Tools place sur vos machines ne sont pas soumis à cette licence, et la console garde la
+  mention « Propulsé par TWT Cloud ». Voir [le texte complet](LICENSE_ADDITIONAL_TERMS).
+- **Code source** : la console renvoie vers le code de la version utilisée.
+- **Versions précédentes** : celles déjà publiées, jusqu’à la 0.1.0 bêta 71 et aux
+  versions de test qui l’ont suivie, restent sous GNU LGPL version 3. Leurs
+  paquets contiennent le fichier `COPYING.LESSER`.
+- **Composants tiers** : chacun garde sa licence et ses notices. Voir
+  l’[inventaire des composants tiers](THIRD-PARTY.md).

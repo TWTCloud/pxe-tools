@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Les comptes et leurs droits, « Mon compte », et les jetons d’accès. */
 import { randomBytes } from "node:crypto";
 import { COMPTE, expect, surveiller, test, type Page, type Serveur } from "./outils/essai.ts";

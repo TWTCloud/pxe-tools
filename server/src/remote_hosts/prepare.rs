@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Les commandes à coller sur un serveur : sa préparation, et le retrait de l’accès.
 

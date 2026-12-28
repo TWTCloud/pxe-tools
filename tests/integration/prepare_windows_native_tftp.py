@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Stage the approved Windows UEFI network loader and WinPE files for a disposable client."""
 import argparse
 import json

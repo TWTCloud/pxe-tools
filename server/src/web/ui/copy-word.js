@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // La console est servie en HTTP sur le réseau local : hors contexte sécurisé, navigator.clipboard
 // n’existe pas et la copie passe par une zone de texte temporaire.

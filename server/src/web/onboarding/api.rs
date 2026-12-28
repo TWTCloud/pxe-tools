@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! What the setup screens of the React console read and write once the first account exists. The
 //! checks and the drafts are those of the wizard pages.

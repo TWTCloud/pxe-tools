@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{access, admin::escape, groups, sessions, setup::redirect, ui, ErrorBox, Reply};
 use http_body_util::{BodyExt, Full, Limited};

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Inactive until the RPM_CHANNEL repository variable is "true", and then only
 # started by hand. Activation: docs/plan-serveur-rpm.md.
 name: Publish DNF channel

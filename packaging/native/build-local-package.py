@@ -392,7 +392,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         # Carry the selected core licence and the currently verified upstream
         # notices. Other components still require provenance and legal review.
         docs=root/'usr/share/doc'/package_name; docs.mkdir(parents=True)
-        for name in ('COPYING', 'COPYING.LESSER', 'THIRD-PARTY.md'):
+        for name in ('LICENSE', 'LICENSE_ADDITIONAL_TERMS', 'THIRD-PARTY.md'):
             shutil.copy2(checked(ROOT/name), docs/name)
         copy_tree(ROOT/'third_party/licenses', docs/'licenses', tracked)
         if rust_notices is not None:
@@ -451,6 +451,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             with (native/'default.env').open('a') as environment:
                 environment.write('PXE_RUST_GUIDED=1\nPXE_RUST_DIRECT_HTTP=1\n')
                 environment.write(f'PXE_APT_CONSOLE_UPDATES=1\nPXE_APT_PACKAGE_VERSION={version}\n')
+                environment.write(f'PXE_SOURCE_COMMIT={source_inventory.source_commit(ROOT)}\n')
         else:
             templates=root/'opt/pxe-tools/nginx'; templates.mkdir(parents=True)
             php_routes = checked(ROOT/'docker/pxe-tools/nginx/pxe-php.conf').read_text()

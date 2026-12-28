@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Real SQLite/filesystem lifecycle tests with a deterministic systemd boundary.
 
 Kernel freezer and dpkg integration require the separate disposable Linux lab.

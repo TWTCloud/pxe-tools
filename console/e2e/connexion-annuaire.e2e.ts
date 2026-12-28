@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Ce que montre la page de connexion au retour de l’annuaire. Le serveur d’essai n’en a pas : les adresses qu’il rendrait sont ouvertes telles quelles. */
 import { expect, test as base } from "./outils/essai.ts";
 import { ouvrirEntree, verifierOuverture } from "./outils/controles.ts";

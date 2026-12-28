@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Programmer une installation depuis la nouvelle console. Chaque corps reprend les noms des champs
 //! du formulaire correspondant : les mêmes lecteurs le vérifient, avec les mêmes phrases.

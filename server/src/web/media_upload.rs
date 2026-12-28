@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{admin, jobs::json_reply, plain, single, Reply, Site};
 use crate::{configured_database, connect, media};

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build tools for the Enterprise Linux 10 package. The server is compiled here so
 # that it only needs this release's glibc; the repository is mounted, not copied.
 FROM rust:1.96.0-trixie AS rust

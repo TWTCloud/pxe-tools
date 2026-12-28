@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Le retrait d’un média importé. Renommer son dossier est la décision : avant, rien n’a changé ;
 //! après, une reprise n’a plus qu’à finir le nettoyage.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Quiesce a native instance before unpack; resume its previous roles after configure.
 
 This file is embedded in preinst/postrm: the incoming /usr/lib payload is not

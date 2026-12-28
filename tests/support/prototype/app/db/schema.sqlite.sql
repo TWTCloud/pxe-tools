@@ -1,4 +1,4 @@
--- SPDX-License-Identifier: LGPL-3.0-only
+-- SPDX-License-Identifier: AGPL-3.0-only
 -- Initial development schema; not a migration from any existing installation.
 CREATE TABLE IF NOT EXISTS machines (
     id INTEGER PRIMARY KEY,

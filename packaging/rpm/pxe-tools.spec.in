@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Filled by build-package.py, which stages the payload before rpmbuild runs.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
@@ -8,7 +8,7 @@ Name:           pxe-tools
 Version:        @@VERSION@@
 Release:        1%{?dist}
 Summary:        PXE network installation management
-License:        LGPL-3.0-only
+License:        AGPL-3.0-only
 URL:            https://pxetools.com
 ExclusiveArch:  @@ARCH@@
 AutoReqProv:    no

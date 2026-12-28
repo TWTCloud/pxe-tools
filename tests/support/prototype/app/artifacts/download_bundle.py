@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Download and build a verified Debian BIOS/UEFI bundle without activation."""
 from __future__ import annotations
 

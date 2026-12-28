@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 import { expect, type Page } from "@playwright/test";
 
 /** Colle comme une personne le ferait : lire le presse-papiers par script demande un droit que Firefox et WebKit n’ont pas. */

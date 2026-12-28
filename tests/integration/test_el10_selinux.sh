@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Install the package on a throwaway Enterprise Linux 10 or Fedora machine with
 # its own kernel, serve DHCP, TFTP and HTTP on an isolated veth, and accept no SELinux
 # denial. A container cannot prove this. Never run it on a machine in use.

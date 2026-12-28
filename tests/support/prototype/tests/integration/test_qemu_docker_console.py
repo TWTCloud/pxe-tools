@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build and exercise the development Compose console inside a disposable VM.
 
 The guest cannot reach the host network: its sole HTTP forward reaches a

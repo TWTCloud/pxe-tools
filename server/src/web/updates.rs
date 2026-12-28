@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{admin::escape, jobs::json_reply, plain, setup::redirect, ui, ErrorBox, Reply};
 use crate::{
@@ -9,13 +9,14 @@ use hyper::{body::Bytes, StatusCode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use serde_json::json;
-use std::{collections::BTreeMap, env, fmt::Write, path::Path};
+use std::{collections::BTreeMap, env, fmt::Write, path::Path, sync::LazyLock};
 
 pub(super) const ROUTE: &str = "/settings/updates";
 pub(super) const STATUS: &str = "/settings/updates/status";
 const AUTO_CHECK: &str = "apt_console_auto_check";
 const LOGIN_CHECK_INTERVAL: i64 = 60;
 const PERIODIC_CHECK_INTERVAL: i64 = 6 * 3600;
+const REPOSITORY: &str = "https://github.com/TWTCloud/pxe-tools";
 const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases";
 const PACKAGES: [(&str, &str); 2] = [
     ("pxe-tools", "PXE Tools"),
@@ -248,6 +249,22 @@ pub(super) fn console_version(db: &Connection) -> Option<String> {
         .or_else(|| env::var("PXE_PACKAGE_VERSION").ok())
         .or_else(|| env::var("PXE_DOCKER_IMAGE_VERSION").ok())?;
     Some(version.trim().replace("~beta", " bêta "))
+}
+
+/// Where to read the source of the running version, as section 13 of the AGPL asks of modified ones.
+pub(super) fn source() -> &'static str {
+    static SOURCE: LazyLock<String> =
+        LazyLock::new(|| source_at(&env::var("PXE_SOURCE_COMMIT").unwrap_or_default()));
+    &SOURCE
+}
+
+/// The build names its commit: a test version has no tag yet.
+fn source_at(commit: &str) -> String {
+    if commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        format!("{REPOSITORY}/tree/{commit}")
+    } else {
+        REPOSITORY.to_owned()
+    }
 }
 
 fn install_plan(state: &State) -> serde_json::Result<String> {
@@ -809,6 +826,15 @@ fn system_section(html: &mut String, system: &SystemUpdates) -> std::fmt::Result
 mod tests {
     use super::*;
     use crate::apt_updates::BlockerRef;
+
+    #[test]
+    fn the_source_link_follows_the_running_commit() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(source_at(commit), format!("{REPOSITORY}/tree/{commit}"));
+        for unknown in ["", "0123456", "../../other/project/tree/0123456789abcdef"] {
+            assert_eq!(source_at(unknown), REPOSITORY);
+        }
+    }
 
     #[test]
     fn apt_update_explains_a_dhcp_only_inventory_blocker() {

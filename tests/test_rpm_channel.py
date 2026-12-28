@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """DNF channels: signed index, recovery, retention and promotion with fictitious packages."""
 import gzip
 import hashlib

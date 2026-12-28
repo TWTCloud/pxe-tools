@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Sert la console en HTTP sous un nom qui n’est pas local, donc hors contexte sécurisé.
  *

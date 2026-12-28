@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Sign a DNF repository with a throwaway key, install and upgrade from it on
 # Enterprise Linux 10, and refuse every altered copy. Needs Docker and gpg.
 # Services are covered by test_el10_package.sh: this container has no systemd.

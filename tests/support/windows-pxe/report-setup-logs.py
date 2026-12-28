@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Read the latest Windows Setup messages from a powered-off fixture disk."""
 
 from pathlib import Path

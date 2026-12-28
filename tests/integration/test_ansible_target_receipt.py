@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Run the real ansible-playbook: an exit code 0 is a success only when the target was acted on."""
 from contextlib import contextmanager
 import importlib.util

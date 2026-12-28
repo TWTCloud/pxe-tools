@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Réseau propre à une installation : carte par carte, VLAN et agrégats, sur les seules cartes
 // relevées. Le plan obtenu a la forme de celui d’un modèle et passe les mêmes contrôles.

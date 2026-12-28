@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Read the explicit boot-network switch without creating a database.
 
 Old configured databases lacking the key retain their behaviour. A fresh

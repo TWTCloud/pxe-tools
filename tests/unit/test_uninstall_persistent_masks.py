@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Persistent removal barriers, exercised exclusively in temporary trees.
 
 The fake runner never invokes systemd or dpkg. Actual reboot and package

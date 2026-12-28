@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Compare the PHP and Rust image reservations using disposable SQLite data."""
 import base64
 from contextlib import closing

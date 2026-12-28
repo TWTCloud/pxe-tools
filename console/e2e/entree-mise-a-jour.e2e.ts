@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * La mise à jour proposée avant de configurer. Le serveur d’essai n’en propose jamais : ses réponses sont remplacées,
  * sauf dans le premier essai. L’installation elle-même demande un vrai paquet.

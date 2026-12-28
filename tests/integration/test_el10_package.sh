@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Install, upgrade and remove the package in a disposable systemd container,
 # AlmaLinux 10 unless a Fedora image is named. Needs Docker and two packages of increasing version.
 # Covers neither SELinux, firewalld nor any PXE boot.

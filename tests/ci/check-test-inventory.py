@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Fail when a test file is neither run by CI nor listed in tests/hors-ci.txt.
 
 Console (vitest) and Rust tests are discovered by their runners and need no entry.

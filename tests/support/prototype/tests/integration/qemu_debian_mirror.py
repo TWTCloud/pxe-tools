@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """A private Unix-socket Debian mirror for disposable installer tests.
 
 Only paths authenticated by the supplied Release and installer indices may be

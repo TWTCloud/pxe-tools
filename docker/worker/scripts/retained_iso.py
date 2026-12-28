@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Publish a retained installer ISO on an authorized volume."""
 
 from contextlib import suppress

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Declared base only: it does not certify APT sources or compatibility.
 pxe_tools_detect_base() {
     case "${ID:-}:${VERSION_ID:-}:${VERSION_CODENAME:-}" in

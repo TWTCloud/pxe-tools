@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Experimental hook for an installer environment; not installed automatically.
 # It does not inspect the partition plan or authorize writes.
 set -eu

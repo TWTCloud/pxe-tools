@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Verify, recover and stage the DNF channels served next to the APT suites.
 
 The public repository is the only copy of a published channel: each publication

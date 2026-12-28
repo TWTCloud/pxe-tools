@@ -4,7 +4,7 @@
     "title": "PXE Tools",
     "version": "1",
     "description": "API JSON de PXE Tools. L’adresse est celle de votre console, qui n’a pas besoin d’être exposée sur Internet. Une réponse peut gagner de nouveaux champs : ignorez ceux que vous ne connaissez pas.",
-    "license": {"name": "LGPL-3.0-only", "identifier": "LGPL-3.0-only"}
+    "license": {"name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only"}
   },
   "servers": [
     {"url": "/api/v1"}

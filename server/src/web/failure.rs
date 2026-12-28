@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Ce qu’un échec veut dire et quoi faire, d’après l’étape du catalogue où l’opération s’est
 //! arrêtée. L’appareil n’envoie qu’un signal brut.

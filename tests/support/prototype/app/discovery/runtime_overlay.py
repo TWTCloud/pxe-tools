@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build a fixed experimental Debian Installer discovery runtime overlay.
 
 Every Debian input is checked against an authenticated InRelease and package

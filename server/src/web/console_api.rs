@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 pub(super) mod accounts;
 pub(super) mod activity;
@@ -308,6 +308,7 @@ pub(super) fn me(
             },
             "sections": ui::visible_sections(account).collect::<Vec<_>>(),
             "version": updates::console_version(db),
+            "source": updates::source(),
         }),
     )
 }
@@ -614,6 +615,7 @@ mod tests {
                             "providers": ["Fournisseur de test"]},
                 "sections": ["devices", "activity", "images", "profile"],
                 "version": "0.1.0 bêta 71",
+                "source": "https://github.com/TWTCloud/pxe-tools",
             })
         );
         let root = bench.me("racine").await;

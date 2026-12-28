@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Test the real CI signer with disposable keys and synthetic packages only.
 set -euo pipefail
 if [[ "${PXE_CI_SIGNING_FIXTURE:-}" != 1 ]]; then

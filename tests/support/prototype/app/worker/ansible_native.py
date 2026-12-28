@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Identify the explicitly selected distribution Ansible runtime.
 
 This is a freshness identifier for the installed package and entry point, not

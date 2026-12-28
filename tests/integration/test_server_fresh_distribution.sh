@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Run on a disposable Linux runner with Docker and no host PXE network.
 set -euo pipefail
 
