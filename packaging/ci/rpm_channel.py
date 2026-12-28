@@ -28,8 +28,7 @@ CHANNELS = {'stable': ('pxe-tools', 'PXE Tools'), 'test': ('pxe-tools-test', 'PX
 ARCHITECTURES = ('x86_64', 'aarch64')
 KEEP_VERSIONS = 8
 SIGNED_INDEX = ('repomd.xml.asc', 'repomd.xml')
-PUBLIC_KEY = 'RPM-GPG-KEY-pxe-tools'
-KEYS = (channel.KEYRING, channel.PRIMARY, channel.SIGNING)
+PUBLIC_KEY = 'RPM-GPG-KEY-twt-deploy-{}'
 REPO = '{http://linux.duke.edu/metadata/repo}'
 COMMON = '{http://linux.duke.edu/metadata/common}'
 Package = namedtuple('Package', 'path version architecture built')
@@ -51,7 +50,7 @@ def check_file(path, checksum):
 
 def metadata(root, name, keys):
     """List the metadata files of one architecture, once its signature and channel are verified."""
-    keyring, primary, signing = keys
+    keyring, primary, signing = keys if keys is not None else (*channel.channel_keys(name)[:2], None)
     index = root / 'repodata/repomd.xml'
     proof = runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))
     proof['verify_signature'](keyring, index.with_name('repomd.xml.asc'), signing, primary, index)
@@ -72,7 +71,7 @@ def packages(root, files):
                                     package.findtext(COMMON + 'arch'), int(package.find(COMMON + 'time').get('build')))
 
 
-def verify(root, name, keys=KEYS):
+def verify(root, name, keys=None):
     """Refuse a channel unless its signed indexes name exactly its files."""
     found, expected = [], set()
     for architecture in ARCHITECTURES:
@@ -93,7 +92,7 @@ def verify(root, name, keys=KEYS):
     return found
 
 
-def recover(name, destination, keys=KEYS):
+def recover(name, destination, keys=None):
     """Download a public channel; None only on an explicit 404 for its first file."""
     def fetch(architecture, href):
         target = destination / architecture / href
@@ -116,8 +115,8 @@ def recover(name, destination, keys=KEYS):
     return destination
 
 
-def prepare(work, name, version, keys=KEYS):
-    """Collect the signed packages of the next index. Promotion takes the exact Test files."""
+def prepare(work, name, version, keys=None):
+    """Collect retained packages and verified Test inputs for Stable signing."""
     work.mkdir()
     served = {}
     for source in {name, 'test'}:
@@ -134,31 +133,36 @@ def prepare(work, name, version, keys=KEYS):
     recent = sorted(built, key=built.get, reverse=True)[:KEEP_VERSIONS - 1]
     keep = work / 'keep'
     keep.mkdir()
-    for package in promoted + [package for package in served[name] if package.version in recent]:
-        shutil.copy(package.path, keep)
+    incoming = work / 'new'
+    incoming.mkdir()
+    for package in promoted:
+        shutil.copy(package.path, incoming)
+    for package in served[name]:
+        if package.version in recent:
+            shutil.copy(package.path, keep)
 
 
 def repository_file(name):
     identifier, title = CHANNELS[name]
     return (f'[{identifier}]\nname={title} (Enterprise Linux 10)\nbaseurl={ORIGIN}{SYSTEM}/{name}/$basearch/\n'
-            f'enabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey={ORIGIN}{PUBLIC_KEY}\n')
+            f'enabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey={ORIGIN}{PUBLIC_KEY.format(name)}\n')
 
 
-def add(assets, name, source, keys=KEYS):
+def add(assets, name, source, keys=None):
     """Copy a verified channel into the Worker assets, with its .repo file and the public key."""
     root = assets / 'rpm'
     shutil.copytree(source, root / SYSTEM / name, symlinks=True)
     verify(root / SYSTEM / name, name, keys)
     (root / SYSTEM / f'{CHANNELS[name][0]}.repo').write_text(repository_file(name))
-    keyring, primary, _ = keys
+    keyring, primary, _ = keys if keys is not None else channel.channel_keys(name)
     with tempfile.TemporaryDirectory(prefix='pxe-rpm-key-') as home:
         # rpm only imports an armored key.
-        (root / PUBLIC_KEY).write_bytes(channel.command(
+        (root / PUBLIC_KEY.format(name)).write_bytes(channel.command(
             'gpg', '--homedir', home, '--batch', '--no-default-keyring', '--keyring', str(keyring),
             '--armor', '--export', primary))
 
 
-def stage(assets, candidates, keys=KEYS):
+def stage(assets, candidates, keys=None):
     """Add the candidates and the channels already public.
 
     A deployment replaces every file of the Worker: an APT publication would

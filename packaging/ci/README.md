@@ -8,14 +8,14 @@
    puis ouvrir la PR de version.
 2. Après fusion et succès d’**Application behavior**, attendre la publication
    du numéro exact dans Test. Sur un serveur de validation abonné à Test,
-   installer `pxe-tools=VERSION` et, si utilisé, `pxe-tools-ansible=VERSION`.
+   installer `twt-deploy=VERSION` et, si utilisé, `twt-deploy-ansible=VERSION`.
    [Abonnement et validation](../../docs/operations.md#canaux-apt-et-promotion)
 3. Après validation, William lance **Promote APT version**
    (`apt-channel-promote.yml`) sur `main` avec ce numéro Debian. Le workflow
-   rapproche les trois `.deb` servis dans Test de l’artefact du run réussi en
+   rapproche tous les `.deb` servis dans Test de l’artefact du run réussi en
    première tentative sur le SHA exact de `main`. Il publie ces mêmes octets
    dans Stable, crée le tag et met en avant la release GitHub avec les notes
-   du socle et les trois fichiers.
+   du socle et tous les paquets, dont le trousseau et les paquets d’échange.
 
 `APT_TEST_CHANNEL=true` est activée depuis le 20 décembre 2026 : chaque
 fusion sur `main` publie dans Test. Supprimer la variable suspend Test,
@@ -38,9 +38,7 @@ copie `.changelog` à côté de chaque `.deb` qui a des notes, pour le
 gestionnaire de mises à jour d’Ubuntu et de Zorin. Les notes restent
 disponibles pour les anciennes versions conservées.
 
-Pour les limites actuelles de rotation de clé, la reprise des instantanés et la portée des essais APT, voir [état de la rotation et reprise](../../docs/apt-trust-and-recovery.md).
-
-Pour le changement de primaire et la préparation des clients existants, suivre la [procédure de transition](../../docs/apt-primary-transition.md).
+Pour la reprise, consultez le [guide des instantanés](../../docs/apt-trust-and-recovery.md).
 
 Les constructeurs natifs exigent un checkout Git avec son index : les entrées
 copiées doivent être suivies et lisibles selon les modes publics. Une archive
@@ -55,13 +53,56 @@ modifier le checkout. La CI de construction destinée à la publication exige en
 plus que HEAD corresponde au commit approuvé et que l'index et l'arbre de travail
 ne présentent aucune modification suivie.
 
-Le dépôt prévu est `https://packages.pxetools.com/apt/`, avec la clé publique à
-`https://packages.pxetools.com/pxe-tools-archive-keyring.gpg` (empreinte
-`17410C3B457E574257281551CFC35C536A61C3CF` après la transition). Debian 13 amd64 est la seule
-plateforme dont le parcours a été validé ; MySQL et MariaDB ne sont pas pris en
-charge par le paquet natif.
+Le dépôt se trouve sous `https://packages.pxetools.com/apt/`. Debian 13 amd64
+est la seule plateforme dont le parcours a été validé dans ce guide.
 
-## Secours avec le manifeste revu dans Git
+## Clés de signature
+
+Les répertoires [Stable](keys/stable) et [Test](keys/test) contiennent chacun
+`archive.gpg` (certificat public binaire), `primary.txt` (empreinte principale)
+et `signing.txt` (empreinte de la sous-clé active). Conservez hors ligne la clé
+principale de certification. Exportez pour chaque canal un certificat limité à
+ses propres sous-clés. Comparez les empreintes complètes avant de publier.
+Le paquet `twt-deploy-archive-keyring` contient ces deux fichiers publics et les
+installe sous `/usr/share/keyrings/`. Le Worker sert les mêmes octets à
+l’amorçage sous `/twt-deploy-stable-archive-keyring.gpg` et
+`/twt-deploy-test-archive-keyring.gpg`.
+
+Pour le premier remplacement, remplacez les trois fichiers publics de chaque
+canal, puis renseignez les secrets de la sous-clé active dans l’environnement
+`prod`. Stable utilise `APT_SIGNING_KEY` et `APT_SIGNING_PASSPHRASE`. Test
+utilise `APT_TEST_SIGNING_KEY` et `APT_TEST_SIGNING_PASSPHRASE`. La CI
+de PR accepte le certificat provisoire commun. La préparation, la construction
+sur `main` d’une version numérotée et la promotion exigent des sous-clés actives
+distinctes. Si un dépôt public existe sous une ancienne clé principale,
+validez la remise en service et la conservation des archives avant la bascule.
+
+### Renouvellement d’une sous-clé
+
+1. Avant son expiration, certifiez sa remplaçante et exportez les deux
+   sous-clés publiques du canal dans son `archive.gpg`. Gardez
+   `signing.txt` et les secrets actifs sur la sous-clé sortante.
+2. Faites parvenir le nouveau `twt-deploy-archive-keyring` aux clients
+   pendant que les index utilisent encore cette sous-clé. Vérifiez sur des
+   clients de ce canal que le paquet est installé et contient la remplaçante.
+3. Modifiez `signing.txt` et les secrets de ce seul canal, puis renouvelez
+   l’index. Vérifiez ses signatures et un `apt update`. Pendant le
+   chevauchement, le certificat du canal permet de vérifier les anciens
+   instantanés. Retirez la sous-clé sortante de son trousseau après la fin
+   d’usage de ces instantanés. Un serveur qui a manqué la mise à jour du
+   trousseau doit relancer l’installateur APT.
+
+### Sous-clé volée
+
+Suspendez la publication du canal et retirez ses secrets CI. Révoquez la
+sous-clé avec la clé principale hors ligne, retirez-la du trousseau du
+canal et préparez sa remplaçante. Distribuez le certificat actualisé et
+vérifiez son empreinte par un canal indépendant. Demandez aux clients de
+réinstaller le trousseau vérifié avant de reprendre les mises à jour.
+Réexaminez les paquets et archives du canal depuis la dernière preuve sûre
+avant de remettre le dépôt en service.
+
+## Secours pour les versions antérieures à l’échange de paquets
 
 ### Publication des artefacts qualifiés sur la PR
 
@@ -130,8 +171,8 @@ empreintes avant publication. Les deux grosses archives dépassent la limite de
 Worker. Les notices applicatives pointent directement vers cette release.
 
 Les publications réutilisent la release GitHub publique persistante
-`apt-snapshots`. L’environnement GitHub `prod` porte les secrets
-`APT_SIGNING_KEY`, `APT_SIGNING_PASSPHRASE`, `PACKAGES_PXETOOLS_COM` et la
+`apt-snapshots`. L’environnement GitHub `prod` porte les secrets de signature,
+`PACKAGES_PXETOOLS_COM` et la
 variable `CLOUDFLARE_ACCOUNT_ID`. Le jeton Cloudflare est limité au Worker
 de distribution. L’association du domaine est gérée séparément. Un nouvel
 ensemble Worker nécessite cette release technique et cette configuration
@@ -146,9 +187,8 @@ le job en lecture seule **stable-renewal-readiness** contrôle la signature,
 la validité de l’index Stable et la disponibilité de son archive.
 
 Test a son propre pool et ses propres notes. Il indexe les huit versions
-les plus récentes d’après l’ordre des commits sur `main`. Trois paquets
-par version et le plafond Cloudflare de 25 Mio par fichier donnent au plus
-600 Mio de paquets pour Test, sous le plafond de 1 Gio par snapshot.
+les plus récentes d’après l’ordre des commits sur `main`. Les plafonds sont
+de 25 Mio par fichier et de 1 Gio par snapshot.
 Le Worker assemblé est limité à 20 000 fichiers. La publication conserve
 les trois archives Test récentes sous `test-snapshot-*` après vérification
 du déploiement. [Limites Cloudflare](https://developers.cloudflare.com/workers/platform/limits/)

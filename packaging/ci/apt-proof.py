@@ -3,9 +3,30 @@
 """Signature and provenance checks shared by APT publication tools."""
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
-def verify_signature(keyring: Path, infile: Path, signing: str, primary: str,
+KEY_DIRECTORY = Path(__file__).resolve().with_name('keys')
+
+
+def channel_keys(suite: str, directory: Path = KEY_DIRECTORY) -> tuple[Path, str, str]:
+    if suite not in ('stable', 'test'):
+        raise ValueError('unsupported signing channel')
+    root = directory.resolve() / suite
+    primary, signing = ((root / name).read_text().strip() for name in ('primary.txt', 'signing.txt'))
+    if (primary == signing or not all(re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', value)
+                                      for value in (primary, signing))):
+        raise ValueError(f'invalid {suite} primary or signing fingerprint')
+    return root / 'archive.gpg', primary, signing
+
+
+def require_distinct_keys(directory: Path = KEY_DIRECTORY) -> None:
+    if channel_keys('stable', directory)[2] == channel_keys('test', directory)[2]:
+        raise ValueError('Stable et Test utilisent encore la même sous-clé de signature. '
+                         'Séparez les clés avant de préparer la version.')
+
+
+def verify_signature(keyring: Path, infile: Path, signing: str | None, primary: str,
                      *more: Path, output: Path | None = None) -> None:
     args = ['gpgv', '--status-fd', '1', '--keyring', str(keyring)]
     if output is not None:
@@ -13,27 +34,38 @@ def verify_signature(keyring: Path, infile: Path, signing: str, primary: str,
     result = subprocess.run([*args, str(infile), *map(str, more)], capture_output=True)
     if result.returncode:
         raise ValueError('APT signature verification failed')
-    rows = [line.split() for line in result.stdout.decode('utf-8').splitlines()
-            if line.startswith('[GNUPG:] VALIDSIG ')]
-    if len(rows) != 1 or rows[0][2].upper() != signing or rows[0][-1].upper() != primary:
+    statuses = [line.split() for line in result.stdout.decode('utf-8').splitlines()
+                if line.startswith('[GNUPG:] ')]
+    rows = [fields for fields in statuses if fields[1] == 'VALIDSIG']
+    if (any(fields[1] in ('REVKEYSIG', 'EXPKEYSIG', 'EXPSIG') for fields in statuses)
+            or len(rows) != 1 or rows[0][-1].upper() != primary or rows[0][2].upper() == primary
+            or (signing is not None and rows[0][2].upper() != signing)):
         raise ValueError('Unexpected APT signing subkey or primary')
 
 
-def validate_keyring(keyring: Path, primary: str, signing: str) -> None:
-    if keyring.is_symlink() or not keyring.is_file() or keyring.stat().st_size > 131072:
+def validate_keyring(keyring: Path, primary: str, signing: str | None, *, cert_only: bool = False) -> set[str]:
+    if keyring.is_symlink() or not keyring.is_file() or not 0 < keyring.stat().st_size <= 1024 * 1024:
         raise ValueError('Public keyring must be a small regular file')
-    shown = subprocess.run(['gpg', '--batch', '--with-colons', '--show-keys', str(keyring)], capture_output=True)
-    packets = subprocess.run(['gpg', '--batch', '--list-packets', str(keyring)], capture_output=True)
+    with keyring.open('rb') as stream:
+        if stream.read(18).startswith(b'-----BEGIN PGP'):
+            raise ValueError('A binary public keyring is required')
+    with tempfile.TemporaryDirectory(prefix='pxe-public-key-') as home:
+        common = ['gpg', '--homedir', home, '--batch']
+        shown = subprocess.run([*common, '--with-colons', '--with-fingerprint', '--with-subkey-fingerprint',
+                                '--show-keys', str(keyring)], capture_output=True)
+        packets = subprocess.run([*common, '--list-packets', str(keyring)], capture_output=True)
     if shown.returncode or packets.returncode:
         raise ValueError('Cannot inspect public keyring')
     rows = [line.split(':') for line in shown.stdout.decode('utf-8').splitlines()]
     fingerprints = [row[9].upper() for row in rows if row[0] == 'fpr']
-    if (len([row for row in rows if row[0] == 'pub']) != 1
-            or len([row for row in rows if row[0] == 'sub']) != 1
-            or fingerprints != [primary, signing]
+    primaries = [row for row in rows if row[0] == 'pub']
+    if (len(primaries) != 1 or (cert_only and 's' in primaries[0][11])
+            or fingerprints[:1] != [primary] or len(fingerprints) < 2
+            or (signing is not None and signing not in fingerprints[1:])
             or any(row[0] in ('sec', 'ssb') for row in rows)
             or re.search(rb':secret (?:sub )?key packet:', packets.stdout)):
-        raise ValueError('Keyring must contain only the expected public primary and signing subkey')
+        raise ValueError('Keyring must contain the expected public primary and signing subkey')
+    return set(fingerprints[1:])
 
 
 def package_stanzas(index: bytes):

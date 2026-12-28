@@ -70,9 +70,9 @@ def public_index(release, suite, arch):
 
 def check_index(index, suite, arch, manifest):
     expected = {}
-    names = channel.EXCHANGE_NAMES if manifest['schema'] == 2 else channel.PACKAGE_NAMES
+    names = channel.PACKAGE_SETS[manifest['schema']]
     for key, metadata in manifest['packages'].items():
-        architecture = key.removeprefix('transition-')
+        architecture = key.split('-')[-1]
         if architecture in (arch, 'all'):
             expected[names[key], architecture] = (channel.pool_path(suite, metadata['sha256']),
                                                    metadata['sha256'], str(metadata['size']))
@@ -128,6 +128,8 @@ def check_stable_release(release, manifest):
         'X-PXE-Ansible-Version': manifest['version'],
         'X-PXE-Ansible-SHA256': packages['all']['sha256'],
     }
+    if 'keyring-all' in packages:
+        identity['X-PXE-Keyring-SHA256'] = packages['keyring-all']['sha256']
     if any(channel.field(release, field) != value for field, value in identity.items()):
         raise ValueError('public Stable proof differs from the approved Test build')
 
@@ -135,6 +137,7 @@ def check_stable_release(release, manifest):
 def prepare(version, work: Path, stable_tree: Path, protected_tip: str):
     """Prepare files for Stable without modifying GitHub or the repository."""
     release_tag(version)
+    channel.require_distinct_keys()
     stable = channel.public_release('stable')
     current = channel.validate_version(channel.field(stable, 'X-PXE-Package-Version'))
     already_public = version == current
@@ -204,7 +207,7 @@ def existing_release(tag):
 
 
 def core_notes(notes, manifest):
-    package = 'twt-deploy' if manifest['schema'] == 2 else 'pxe-tools'
+    package = channel.PACKAGE_SETS[manifest['schema']]['amd64']
     return (notes / f'{package}_{manifest["version"]}_changelog').read_text(encoding='utf-8')
 
 

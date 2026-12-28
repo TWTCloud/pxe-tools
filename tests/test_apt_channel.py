@@ -3,11 +3,13 @@
 """APT versions, immutable artifacts and safe Test recovery with fictitious data."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -105,6 +107,40 @@ class VersionAndBuild(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'suffix'):
             channel.validate_plan(dict(ordinary, numbered=True))
 
+    def test_twt_core_requires_the_keyring_at_its_build_version(self):
+        with tempfile.TemporaryDirectory() as work:
+            package = Path(work) / 'fixture.deb'
+            package.touch()
+            metadata = {'size': 0, 'sha256': channel.file_hash(package)}
+            fields = (b'twt-deploy', VERSION.encode(), b'amd64')
+            with patch.object(channel, 'command', side_effect=[*fields, b'ca-certificates']):
+                with self.assertRaisesRegex(ValueError, 'lacks the matching archive keyring dependency'):
+                    channel.check_package(package, VERSION, 'amd64', metadata, 3)
+            depends = f'ca-certificates, twt-deploy-archive-keyring (>= {VERSION})'.encode()
+            with patch.object(channel, 'command', side_effect=[*fields, depends]):
+                channel.check_package(package, VERSION, 'amd64', metadata, 3)
+
+    def test_keyring_package_binds_both_channel_files_to_the_git_source(self):
+        def payload(test):
+            output = io.BytesIO()
+            with tarfile.open(fileobj=output, mode='w') as archive:
+                for suite, data in (('stable', b'Stable public fixture'), ('test', test)):
+                    path = tarfile.TarInfo(f'./usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg')
+                    path.size = len(data)
+                    archive.addfile(path, io.BytesIO(data))
+            return output.getvalue()
+
+        for test_ring, valid in ((b'Test public fixture', True), (b'Other public fixture', False)):
+            with patch.object(channel, 'command', side_effect=[
+                    payload(test_ring), b'Stable public fixture', b'Test public fixture']) as command:
+                if valid:
+                    channel.check_keyring_sources(Path('fixture.deb'), SOURCE)
+                    self.assertEqual(command.call_args.args,
+                                     ('git', 'show', f'{SOURCE}:packaging/ci/keys/test/archive.gpg'))
+                else:
+                    with self.assertRaisesRegex(ValueError, 'test keyring package bytes differ'):
+                        channel.check_keyring_sources(Path('fixture.deb'), SOURCE)
+
     def test_exact_members_and_bytes_of_immutable_archive(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -125,12 +161,14 @@ class VersionAndBuild(unittest.TestCase):
                 channel.extract_artifact(archive, root / 'bad')
 
     @unittest.skipUnless(os.environ.get('PXE_APT_DRY_BUILD'), 'requires the PR build bundle')
-    def test_pr_build_bundle_contains_all_six_checked_packages(self):
+    def test_pr_build_bundle_contains_all_seven_checked_packages(self):
         directory = Path(os.environ['PXE_APT_DRY_BUILD'])
         manifest = json.loads((directory / 'manifest.json').read_text())
         channel.validate_manifest(manifest, directory)
-        self.assertEqual(manifest["schema"], 2)
-        self.assertEqual(len(manifest["packages"]), 6)
+        self.assertEqual(manifest["schema"], 3)
+        self.assertEqual(len(manifest["packages"]), 7)
+        keyring = directory / manifest['packages']['keyring-all']['asset']
+        channel.check_keyring_sources(keyring, manifest['source_commit'])
         self.assertEqual({path.name for path in directory.iterdir()},
                          {'manifest.json'} | {item['asset'] for item in manifest['packages'].values()})
 

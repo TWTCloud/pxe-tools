@@ -1,21 +1,30 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Characterize signing-subkey rotation using temporary keys and no APT state."""
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+import hashlib
 import os
+import pwd
+import shutil
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SIGNER = ROOT / 'packaging/native/ci-sign-apt-candidate.py'
+sys.path.insert(0, str(ROOT / 'packaging/ci'))
+import apt_channel as channel
+import rpm_channel as rpm
 
 
 class SigningRotationFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temporary = tempfile.TemporaryDirectory(prefix='pxe-rotation-fixture-', dir='/tmp')
+        cls.temporary = tempfile.TemporaryDirectory(prefix='pxe-rotation-fixture-')
         cls.addClassCleanup(cls.temporary.cleanup)
         cls.root = Path(cls.temporary.name)
         cls.home = cls.root / 'gnupg'
@@ -76,6 +85,86 @@ class SigningRotationFixture(unittest.TestCase):
         self.assertNotEqual(self.verify(self.old_key, self.new_signature).returncode, 0)
         self.assert_signer(self.verify(self.new_key, self.new_signature), self.new_signer)
         self.assert_signer(self.verify(self.new_key, self.old_signature), self.old_signer)
+
+    def test_channels_reject_the_other_subkey_under_the_same_primary(self):
+        rings = {'stable': (self.old_key, self.primary, self.old_signer),
+                 'test': (self.root / 'test-public.gpg', self.primary, self.new_signer)}
+        rings['test'][0].write_bytes(self.run_checked(
+            *self.gpg, '--export-filter', f'keep-subkey=key_fpr = {self.new_signer}',
+            '--export', self.primary))
+        if shutil.which('dpkg-deb'):
+            keys = self.root / 'keys'
+            for suite, (ring, primary, signing) in rings.items():
+                directory = keys / suite
+                directory.mkdir(parents=True)
+                shutil.copyfile(ring, directory / 'archive.gpg')
+                (directory / 'primary.txt').write_text(primary)
+                (directory / 'signing.txt').write_text(signing)
+            package = self.root / 'keyring.deb'
+            unpacked = self.root / 'keyring-package'
+            self.run_checked(sys.executable, SIGNER.with_name('build-archive-keyring.py'), package,
+                             '--keys', keys, '--version', '1', '--maintainer', 'Fixture <fixture@example.invalid>')
+            self.run_checked('dpkg-deb', '-x', package, unpacked)
+            for suite, (ring, primary, signing) in list(rings.items()):
+                installed = unpacked / f'usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg'
+                self.assertEqual(installed.read_bytes(), ring.read_bytes())
+                rings[suite] = installed, primary, signing
+        repository = self.root / 'channel-repository'
+        now = datetime.now(timezone.utc)
+        has_apt = shutil.which('apt-get') is not None
+        for suite, other in (('stable', 'test'), ('test', 'stable')):
+            dist = repository / 'dists' / suite
+            packages = dist / 'main/binary-amd64/Packages'
+            packages.parent.mkdir(parents=True)
+            data = b'Package: synthetic\nVersion: 1\nArchitecture: amd64\nDescription: Synthetic APT data\n'
+            packages.write_bytes(data)
+            release = dist / 'Release'
+            release.write_text(
+                f'Suite: {suite}\nCodename: {suite}\nDate: {format_datetime(now)}\n'
+                f'Valid-Until: {format_datetime(now + timedelta(days=1))}\n'
+                'Architectures: amd64\nComponents: main\nSHA256:\n'
+                f' {hashlib.sha256(data).hexdigest()} {len(data)} main/binary-amd64/Packages\n')
+
+            rpm_dir = self.root / f'rpm-{suite}' / 'repodata'
+            rpm_dir.mkdir(parents=True)
+            rpm_index = rpm_dir / 'repomd.xml'
+            rpm_index.write_text(f'<repomd xmlns="http://linux.duke.edu/metadata/repo"><repo>{suite}</repo></repomd>')
+            signed = dist / 'InRelease'
+            signature = rpm_index.with_name('repomd.xml.asc')
+            for issuer in (suite, other):
+                with self.subTest(suite=suite, issuer=issuer):
+                    signer = rings[issuer][2] + '!'
+                    self.run_checked(*self.gpg, '--yes', '--local-user', signer, '--output', signed,
+                                     '--clearsign', release)
+                    self.run_checked(*self.gpg, '--yes', '--local-user', signer, '--output', signature,
+                                     '--armor', '--detach-sign', rpm_index)
+                    with patch.object(channel, 'channel_keys', side_effect=rings.__getitem__):
+                        if issuer == suite:
+                            channel.public_release(suite, signed=signed.read_bytes())
+                            self.assertEqual(rpm.metadata(rpm_dir.parent, suite, None), {})
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                                channel.public_release(suite, signed=signed.read_bytes())
+                            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                                rpm.metadata(rpm_dir.parent, suite, None)
+                    if has_apt:
+                        work = self.root / f'apt-{suite}-{issuer}'
+                        lists = work / 'lists'
+                        (lists / 'partial').mkdir(parents=True)
+                        source, status = work / 'archive.list', work / 'status'
+                        source.write_text(f'deb [arch=amd64 signed-by={rings[suite][0]}] file:{repository} {suite} main\n')
+                        status.touch()
+                        opts = [value for option in (
+                            f'APT::Sandbox::User={pwd.getpwuid(os.getuid()).pw_name}', 'APT::Architecture=amd64',
+                            'APT::Update::Error-Mode=any',
+                            f'Dir::Etc::sourcelist={source}', 'Dir::Etc::sourceparts=-',
+                            f'Dir::State::lists={lists}', f'Dir::State::status={status}',
+                            'Dir::Cache::pkgcache=', 'Dir::Cache::srcpkgcache=') for value in ('-o', option)]
+                        result = subprocess.run(['apt-get', *opts, 'update'], capture_output=True, text=True)
+                        self.assertEqual(result.returncode == 0, issuer == suite, result.stderr)
+                    else:
+                        result = self.verify(rings[suite][0], signed)
+                        self.assertEqual(result.returncode == 0, issuer == suite, result.stderr)
 
     def test_current_ci_signer_refuses_a_bundle_with_two_signing_subkeys(self):
         secret = self.run_checked(*self.gpg, '--armor', '--export-secret-subkeys', self.primary).decode()

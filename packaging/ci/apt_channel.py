@@ -6,6 +6,7 @@ import argparse
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import re
 import runpy
 import stat
 import subprocess
+import tarfile
 import tempfile
 import time
 import zipfile
@@ -28,9 +30,11 @@ EXCHANGE_VERSION = (Path(__file__).resolve().parent / 'apt-exchange-version.txt'
 PACKAGE_NAMES = {'amd64': 'pxe-tools', 'arm64': 'pxe-tools', 'all': 'pxe-tools-ansible'}
 EXCHANGE_NAMES = {'amd64': 'twt-deploy', 'arm64': 'twt-deploy', 'all': 'twt-deploy-ansible',
                   **{'transition-' + key: name for key, name in PACKAGE_NAMES.items()}}
-KEYRING = Path('packaging/ci/pxe-tools-next-public.gpg').resolve()
-PRIMARY = '17410C3B457E574257281551CFC35C536A61C3CF'
-SIGNING = 'A807812C7D83085301C630CD1DC963B9AF9C6908'
+PROOF = runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))
+channel_keys = PROOF['channel_keys']
+require_distinct_keys = PROOF['require_distinct_keys']
+KEYRING_PACKAGE = 'twt-deploy-archive-keyring'
+PACKAGE_SETS = {1: PACKAGE_NAMES, 2: EXCHANGE_NAMES, 3: {**EXCHANGE_NAMES, 'keyring-all': KEYRING_PACKAGE}}
 ORIGIN = 'https://packages.pxetools.com/apt/'
 DEB_LIMIT = 25 * 1024 * 1024
 METADATA_LIMIT = 1024 * 1024
@@ -83,8 +87,8 @@ def test_version(stable, sequence, source):
 
 
 def asset_name(version, key, schema=1):
-    names = EXCHANGE_NAMES if schema == 2 else PACKAGE_NAMES
-    return f"{names[key]}_{version.replace('~', '-')}_{key.removeprefix('transition-')}.deb"
+    names = PACKAGE_SETS[schema]
+    return f"{names[key]}_{version.replace('~', '-')}_{key.split('-')[-1]}.deb"
 
 
 def pool_path(suite, checksum):
@@ -98,19 +102,40 @@ def file_hash(path):
 
 
 def check_package(path, version, arch, metadata, schema=1):
-    names = EXCHANGE_NAMES if schema == 2 else PACKAGE_NAMES
+    names = PACKAGE_SETS[schema]
     if (path.is_symlink() or not path.is_file() or path.stat().st_size != metadata['size']
             or file_hash(path) != metadata['sha256']):
         raise ValueError(f'{arch} package bytes differ from the build manifest')
-    for field, expected in (('Package', names[arch]), ('Version', version), ('Architecture', arch.removeprefix('transition-'))):
+    for field, expected in (('Package', names[arch]), ('Version', version), ('Architecture', arch.split('-')[-1])):
         if command('dpkg-deb', '--field', str(path), field).decode().strip() != expected:
             raise ValueError(f'{arch} package {field} differs from the build manifest')
+
+    if schema == 3 and arch in ('amd64', 'arm64'):
+        depends = command('dpkg-deb', '--field', str(path), 'Depends').decode().split(',')
+        if f'{KEYRING_PACKAGE} (>= {version})' not in {item.strip() for item in depends}:
+            raise ValueError(f'{arch} package lacks the matching archive keyring dependency')
+
+
+def check_keyring_sources(path, source):
+    data = command('dpkg-deb', '--fsys-tarfile', path)
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
+        members = [member for member in archive if not member.isdir()]
+        expected = {f'usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg': suite
+                    for suite in ('stable', 'test')}
+        if len(members) != len(expected) or {member.name.removeprefix('./') for member in members} != set(expected):
+            raise ValueError('archive keyring package has an unexpected file inventory')
+        for member in members:
+            suite = expected[member.name.removeprefix('./')]
+            if (not member.isfile() or member.size > METADATA_LIMIT
+                    or archive.extractfile(member).read() != command(
+                        'git', 'show', f'{source}:packaging/ci/keys/{suite}/archive.gpg')):
+                raise ValueError(f'{suite} keyring package bytes differ from the build source')
 
 
 def validate_plan(plan):
     # Signed Test and Stable snapshots retain the repository name of their build.
     if (not isinstance(plan, dict) or set(plan) != PLAN_FIELDS
-            or type(plan['schema']) is not int or plan['schema'] not in (1, 2)
+            or type(plan['schema']) is not int or plan['schema'] not in PACKAGE_SETS
             or plan['repository'] not in (REPOSITORY, LEGACY_REPOSITORY)
             or not matches(COMMIT, plan['source_commit'])
             or not all(integer(plan[key]) for key in ('sequence', 'application_run_id', 'build_run_id'))
@@ -133,7 +158,7 @@ def validate_manifest(manifest, packages=None):
     validate_plan({key: manifest[key] for key in PLAN_FIELDS})
     members = manifest['packages']
     schema = manifest['schema']
-    names = EXCHANGE_NAMES if schema == 2 else PACKAGE_NAMES
+    names = PACKAGE_SETS[schema]
     if not isinstance(members, dict) or set(members) != set(names):
         raise ValueError('build manifest must describe the complete package set')
     for arch, metadata in members.items():
@@ -149,7 +174,7 @@ def validate_manifest(manifest, packages=None):
 def write_manifest(plan, packages):
     validate_plan(plan)
     schema = plan['schema']
-    names = EXCHANGE_NAMES if schema == 2 else PACKAGE_NAMES
+    names = PACKAGE_SETS[schema]
     if {path.name for path in packages.iterdir()} != {asset_name(plan['version'], arch, schema) for arch in names}:
         raise ValueError('unexpected build output file set')
     members = {}
@@ -161,6 +186,8 @@ def write_manifest(plan, packages):
         members[arch] = {'asset': name, 'sha256': file_hash(path), 'size': path.stat().st_size}
     manifest = dict(plan, packages=members)
     validate_manifest(manifest, packages)
+    if 'keyring-all' in members:
+        check_keyring_sources(packages / members['keyring-all']['asset'], plan['source_commit'])
     (packages / 'manifest.json').write_text(json.dumps(manifest, sort_keys=True) + '\n')
     return manifest
 
@@ -231,8 +258,8 @@ def public_release(suite, *, allow_expired=False, signed=None):
     with tempfile.TemporaryDirectory(prefix='pxe-channel-proof-') as temporary:
         signature, clear = (Path(temporary) / name for name in ('InRelease', 'Release'))
         signature.write_bytes(signed)
-        proof = runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))
-        proof['verify_signature'](KEYRING, signature, SIGNING, PRIMARY, output=clear)
+        keyring, primary, _ = channel_keys(suite)
+        PROOF['verify_signature'](keyring, signature, None, primary, output=clear)
         text = clear.read_text()
     if field(text, 'Suite') != suite or field(text, 'Codename') != suite:
         raise ValueError('public APT suite differs from signed metadata')
@@ -293,8 +320,10 @@ def make_plan(source, pr_base=None):
     else:
         stable = validate_version(field(public_release('stable'), 'X-PXE-Package-Version'))
     version, numbered = version_for_commit(source, stable, sequence, base=pr_base)
+    if numbered and pr_base is None:
+        require_distinct_keys()
     plan = {
-        'schema': 2, 'repository': REPOSITORY, 'source_commit': source, 'sequence': sequence,
+        'schema': 3, 'repository': REPOSITORY, 'source_commit': source, 'sequence': sequence,
         'application_run_id': int(os.environ['GITHUB_RUN_ID']) if pr_base else application_run(source),
         'build_run_id': int(os.environ['GITHUB_RUN_ID']),
         'version': version, 'stable_version': stable, 'numbered': numbered,
@@ -318,7 +347,8 @@ def extract_artifact(archive, directory):
     with zipfile.ZipFile(archive) as zipped:
         entries = zipped.infolist()
         names = [entry.filename for entry in entries]
-        if (len(names) not in (4, 7) or len(set(names)) != len(names) or 'manifest.json' not in names
+        if (len(names) not in {len(package_set) + 1 for package_set in PACKAGE_SETS.values()}
+                or len(set(names)) != len(names) or 'manifest.json' not in names
                 or any(stat.S_ISLNK(entry.external_attr >> 16) for entry in entries)
                 or zipped.getinfo('manifest.json').file_size > METADATA_LIMIT):
             raise ValueError('unexpected APT build artifact contents')
@@ -363,7 +393,7 @@ def download_build(run_id, directory, protected_tip, *, expected_source=None):
         with archive.open('xb') as output:
             subprocess.run(['gh', 'api', f'repos/{REPOSITORY}/actions/artifacts/{artifact["id"]}/zip'],
                            stdout=output, check=True, timeout=300)
-        if (archive.stat().st_size > len(EXCHANGE_NAMES) * DEB_LIMIT + METADATA_LIMIT
+        if (archive.stat().st_size > len(PACKAGE_SETS[3]) * DEB_LIMIT + METADATA_LIMIT
                 or f'sha256:{file_hash(archive)}' != artifact['digest']):
             raise ValueError('downloaded build artifact differs from GitHub digest')
         manifest = extract_artifact(archive, directory)
@@ -372,6 +402,10 @@ def download_build(run_id, directory, protected_tip, *, expected_source=None):
     check_run(api(f'actions/runs/{manifest["application_run_id"]}'), manifest['application_run_id'],
               APPLICATION, source)
     verify_source(manifest, protected_tip)
+    if manifest['schema'] != 3 and compare(manifest['version'], 'ge', EXCHANGE_VERSION):
+        raise ValueError('TWT Deploy publication requires the approved archive keyring package')
+    if 'keyring-all' in manifest['packages']:
+        check_keyring_sources(directory / manifest['packages']['keyring-all']['asset'], source)
     return manifest
 
 

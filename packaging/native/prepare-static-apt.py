@@ -11,8 +11,8 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
-import subprocess
 import tempfile
 
 LIMIT = 25 * 1024 * 1024
@@ -20,13 +20,7 @@ MAX_FILES = 20_000
 HEX = r'[0-9a-f]{64}'
 HEX512 = r'[0-9a-f]{128}'
 RELEASE_FILES = {'InRelease', 'Release', 'Release.gpg'}
-
-
-def run(*args: str) -> bytes:
-    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if result.returncode:
-        raise ValueError(f'{Path(args[0]).name} failed while validating the snapshot')
-    return result.stdout
+PROOF = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/apt-proof.py'))
 
 
 def digest(path: Path, algorithm: str = 'sha256') -> str:
@@ -77,11 +71,11 @@ def inventory(root: Path, suite: str) -> set[str]:
     return files
 
 
-def validate(root: Path, keyring: Path, primary: str, signing: str, *, allow_expired: bool = False,
+def validate(root: Path, keyring: Path, primary: str, signing: str | None, *, allow_expired: bool = False,
              suite: str = 'stable') -> None:
     if keyring.is_symlink() or not keyring.is_file():
         raise ValueError('trusted public keyring must be a regular file')
-    if not all(re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', value) for value in (primary, signing)):
+    if not all(re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', value) for value in (primary, signing) if value is not None):
         raise ValueError('full uppercase primary and signing fingerprints are required')
     files = inventory(root, suite)
     release_dir = root / 'dists' / suite
@@ -91,16 +85,10 @@ def validate(root: Path, keyring: Path, primary: str, signing: str, *, allow_exp
     if not all(path.is_file() for path in (release, signed, detached)):
         raise ValueError('signed release metadata is incomplete')
 
-    def verify(*arguments: str) -> None:
-        status = run('gpgv', '--keyring', str(keyring), '--status-fd', '1', *arguments).decode()
-        signatures = [line.split() for line in status.splitlines() if line.startswith('[GNUPG:] VALIDSIG ')]
-        if len(signatures) != 1 or signatures[0][2] != signing or signatures[0][-1] != primary:
-            raise ValueError('unexpected release signer')
-
     with tempfile.TemporaryDirectory(prefix='pxe-release-verify-') as temporary:
         clear = Path(temporary) / 'release'
-        verify('--output', str(clear), str(signed))
-        verify(str(detached), str(release))
+        PROOF['verify_signature'](keyring, signed, signing, primary, output=clear)
+        PROOF['verify_signature'](keyring, detached, signing, primary, release)
         if clear.read_bytes() != release.read_bytes():
             raise ValueError('InRelease and Release differ')
 
@@ -192,14 +180,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('snapshot', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--keyring', type=Path, required=True)
-    parser.add_argument('--primary-fingerprint', required=True)
-    parser.add_argument('--signing-fingerprint', required=True)
+    parser.add_argument('--keys', type=Path, default=PROOF['KEY_DIRECTORY'])
+    parser.add_argument('--keyring', type=Path)
+    parser.add_argument('--primary-fingerprint')
+    parser.add_argument('--signing-fingerprint')
     parser.add_argument('--test-snapshot', type=Path)
     parser.add_argument('--unsigned', action='store_true', help='stage unsigned fixtures for a local dry run')
     args = parser.parse_args()
-    snapshot, output, keyring = (path.absolute() for path in (args.snapshot, args.output, args.keyring))
-    primary, signing = args.primary_fingerprint.upper(), args.signing_fingerprint.upper()
+    snapshot, output = args.snapshot.absolute(), args.output.absolute()
+    override = (args.keyring, args.primary_fingerprint, args.signing_fingerprint)
+    if any(override) and not all(override):
+        parser.error('the Stable override requires a keyring and both fingerprints')
+    keys = {suite: PROOF['channel_keys'](suite, args.keys) for suite in ('stable', 'test')}
+    if args.keyring is not None:
+        keys['stable'] = (args.keyring.absolute(), args.primary_fingerprint.upper(), args.signing_fingerprint.upper())
     if (output.exists() or output.is_symlink() or not output.parent.is_dir() or output.parent.is_symlink()
             or output.resolve().is_relative_to(snapshot.resolve())
             or (args.test_snapshot and output.resolve().is_relative_to(args.test_snapshot.resolve()))):
@@ -211,7 +205,9 @@ def main() -> None:
                 raise ValueError('unsigned staging requires unsigned fixture inputs')
             validate_release(root, files, suite, allow_expired=allow_expired)
         else:
-            validate(root, keyring, primary, signing, suite=suite, allow_expired=allow_expired)
+            keyring, primary, signing = keys[suite]
+            validate(root, keyring, primary, signing if suite == 'stable' and args.keyring else None,
+                     suite=suite, allow_expired=allow_expired)
 
     validate_stage(snapshot, 'stable')
     with tempfile.TemporaryDirectory(prefix='.pxe-static-', dir=output.parent) as temporary:
@@ -241,14 +237,9 @@ def main() -> None:
             '/apt/pool/main/p/pxe-tools/*.changelog\n'
             '  Cache-Control: no-cache, max-age=0, must-revalidate\n'
             '  Content-Type: text/plain; charset=utf-8\n' + test_headers, encoding='utf-8')
-        # Export only the public key. Never copy the supplied keyring verbatim.
-        home = Path(temporary) / 'gpg'
-        home.mkdir(mode=0o700)
-        public = run('gpg', '--homedir', str(home), '--batch', '--no-default-keyring', '--keyring', str(keyring),
-                     '--export', primary)
-        if not public or len(public) > LIMIT:
-            raise ValueError('cannot export the expected public key')
-        (candidate / 'pxe-tools-archive-keyring.gpg').write_bytes(public)
+        for suite, (keyring, primary, signing) in keys.items():
+            PROOF['validate_keyring'](keyring, primary, signing)
+            shutil.copyfile(keyring, candidate / f'twt-deploy-{suite}-archive-keyring.gpg')
         if sum(path.is_file() for path in candidate.rglob('*')) > MAX_FILES:
             raise ValueError('combined Worker assets exceed the static file limit')
         os.rename(candidate, output)

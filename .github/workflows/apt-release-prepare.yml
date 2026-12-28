@@ -7,10 +7,6 @@ on:
         description: First publication only, when no prior snapshot exists
         type: boolean
         default: false
-      primary_transition:
-        description: First publication signed by the new primary, after the client keyrings are ready
-        type: boolean
-        default: false
   schedule:
     - cron: '17 3 */2 * *'
 
@@ -74,7 +70,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BOOTSTRAP: ${{ inputs.bootstrap }}
-          PRIMARY_TRANSITION: ${{ inputs.primary_transition }}
         shell: bash
         run: |
           set -euo pipefail
@@ -83,14 +78,8 @@ jobs:
               "$RUNNER_TEMP/candidate" "$GITHUB_SHA"
             exit 0
           fi
-          args=(--key new)
-          if [[ "$PRIMARY_TRANSITION" == true ]]; then
-            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$BOOTSTRAP" == true ]]; then
-              echo 'The primary transition requires a manual run with a previous snapshot.' >&2
-              exit 1
-            fi
-            args=(--key old)
-          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$BOOTSTRAP" == true ]]; then
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$BOOTSTRAP" == true ]]; then
             args+=(--bootstrap)
           fi
           python3 packaging/ci/worker-snapshot.py "$RUNNER_TEMP/previous" "${args[@]}"
@@ -99,7 +88,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PRIMARY_TRANSITION: ${{ inputs.primary_transition }}
         run: |
           set -euo pipefail
           previous="$RUNNER_TEMP/previous/snapshot"
@@ -188,38 +176,26 @@ jobs:
             fi
           else
             prior="$RUNNER_TEMP/previous/snapshot/dists/stable"
-            keyring=packaging/ci/pxe-tools-next-public.gpg
-            primary=17410C3B457E574257281551CFC35C536A61C3CF
-            signing=A807812C7D83085301C630CD1DC963B9AF9C6908
-            if [[ "$PRIMARY_TRANSITION" == true ]]; then
-              keyring=packaging/ci/pxe-tools-public.gpg
-              primary=CD8B4493876B4FBD1009FE2DB195E5DE026807EC
-              signing=76CA2883C9DACEB52D9E806A1F2D96C9062271AB
-            fi
             prior_arm_args=()
             if [[ ${#arm_args[@]} -gt 0 ]]; then
               prior_arm_args+=(--arm64-packages "$prior/main/binary-arm64/Packages")
             fi
             python3 packaging/ci/verify-published-provenance.py \
               --inrelease "$prior/InRelease" --packages "$prior/main/binary-amd64/Packages" \
-              --keyring "$keyring" --manifest "$manifest" \
-              --primary-fingerprint "$primary" --signing-fingerprint "$signing" "${prior_arm_args[@]}"
+              --manifest "$manifest" "${prior_arm_args[@]}"
           fi
           printf '%s\n' "$asset" > "$RUNNER_TEMP/package-asset.txt"
       - name: Sign and verify the approved package
         if: steps.manifest.outputs.ready == 'true' && steps.recovery.outputs.prepared != 'true'
         shell: bash
         env:
-          PRIMARY_TRANSITION: ${{ inputs.primary_transition }}
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
           APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
         run: |
           set -euo pipefail
           if [[ -d "$RUNNER_TEMP/channel-renewal" ]]; then
-            args=()
-            if [[ "$PRIMARY_TRANSITION" == true ]]; then args=(--primary-transition); fi
             python3 packaging/ci/apt_stable_channel.py sign "$RUNNER_TEMP/channel-renewal" \
-              "$RUNNER_TEMP/previous/snapshot" "$RUNNER_TEMP/candidate/snapshot" "${args[@]}"
+              "$RUNNER_TEMP/previous/snapshot" "$RUNNER_TEMP/candidate/snapshot"
             exit 0
           fi
           asset=$(cat "$RUNNER_TEMP/package-asset.txt")
@@ -242,15 +218,8 @@ jobs:
           fi
           previous=()
           if [[ -d "$RUNNER_TEMP/previous/snapshot" ]]; then previous+=(--previous "$RUNNER_TEMP/previous/snapshot"); fi
-          if [[ "$PRIMARY_TRANSITION" == true ]]; then
-            previous+=(--previous-keyring "$PWD/packaging/ci/pxe-tools-public.gpg"
-              --previous-primary-fingerprint CD8B4493876B4FBD1009FE2DB195E5DE026807EC
-              --previous-signing-fingerprint 76CA2883C9DACEB52D9E806A1F2D96C9062271AB)
-          fi
           python3 packaging/native/ci-sign-apt-candidate.py "${previous[@]}" \
             "$RUNNER_TEMP/package/$asset" "$RUNNER_TEMP/candidate/snapshot" \
-            --primary-fingerprint 17410C3B457E574257281551CFC35C536A61C3CF \
-            --signing-fingerprint A807812C7D83085301C630CD1DC963B9AF9C6908 \
             --source-commit "$source" --build-run-id "$run_id" --approved-package-sha256 "$sha" \
             "${module_args[@]}" "${arm_args[@]}"
       - name: Retain signed snapshot for publication
@@ -326,7 +295,7 @@ jobs:
           test_snapshot="$RUNNER_TEMP/current-test/snapshot"
           args=()
           if [[ -d "$test_snapshot" ]]; then args=(--test "$test_snapshot"); fi
-          python3 packaging/ci/apt_channel_publish.py confirm "$RUNNER_TEMP/candidate/snapshot" "${args[@]}"
+          python3 packaging/ci/apt_channel_publish.py confirm "$RUNNER_TEMP/candidate/snapshot"
       - name: Highlight the approved GitHub release
         shell: bash
         env:

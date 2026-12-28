@@ -64,12 +64,10 @@ jobs:
         if: steps.plan.outputs.status == 'sign'
         env:
           TEST: ${{ steps.plan.outputs.test }}
-          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
-          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+          APT_TEST_SIGNING_KEY: ${{ secrets.APT_TEST_SIGNING_KEY }}
+          APT_TEST_SIGNING_PASSPHRASE: ${{ secrets.APT_TEST_SIGNING_PASSPHRASE }}
         run: |
-          python3 packaging/native/ci-sign-apt-candidate.py --test-snapshot "$TEST" \
-            --primary-fingerprint 17410C3B457E574257281551CFC35C536A61C3CF \
-            --signing-fingerprint A807812C7D83085301C630CD1DC963B9AF9C6908
+          python3 packaging/native/ci-sign-apt-candidate.py --test-snapshot "$TEST"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.plan.outputs.status != 'noop'
         with:

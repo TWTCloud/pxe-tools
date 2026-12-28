@@ -47,7 +47,10 @@ publication d’une version Stable plus récente.
 Pour utiliser APT directement, modifiez la source APT existante sur le
 serveur de validation. Remplacez `stable main` par `test main` dans un fichier
 `.list` ou modifiez le champ `Suites` dans un fichier `.sources`. Gardez
-l’URL `https://packages.pxetools.com/apt/` et le trousseau approuvé.
+l’URL `https://packages.pxetools.com/apt/` et associez la suite Test au
+trousseau `/usr/share/keyrings/twt-deploy-test-archive-keyring.gpg` dans
+`Signed-By` ou `signed-by=`. Au retour à Stable, remettez la suite et le
+trousseau Stable.
 Le réglage de la console s’applique à ses propres opérations APT. Utilisez le
 sélecteur pour préserver la preuve de propriété d’une source installée
 par `setup`.

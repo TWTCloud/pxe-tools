@@ -30,27 +30,27 @@ def build_packages(destination, version, sequence, *, exchange=False):
     destination.mkdir()
     assets = {}
     with tempfile.TemporaryDirectory() as temporary:
-        names = snapshot.EXCHANGE_NAMES if exchange else snapshot.PACKAGES
+        names = snapshot.PACKAGE_SETS[3 if exchange else 1]
         for key, name in names.items():
-            arch = key.removeprefix('transition-')
+            arch = key.split('-')[-1]
             directory = Path(temporary) / key
             (directory / 'DEBIAN').mkdir(parents=True)
             control = (f'Package: {name}\nVersion: {version}\nArchitecture: {arch}\n'
                        'Maintainer: Fixture <fixture@example.invalid>\nDescription: Synthetic APT data\n')
             if exchange and key.startswith('transition-'):
                 control += f'Section: oldlibs\nPre-Depends: {name.replace("pxe-tools", "twt-deploy")} (>= {version})\n'
-            elif exchange:
+            elif exchange and key != 'keyring-all':
                 replaced = name.replace('twt-deploy', 'pxe-tools')
                 control += f'Breaks: {replaced} (<< {EXCHANGE_VERSION})\nReplaces: {replaced} (<< {EXCHANGE_VERSION})\n'
                 if arch == 'all':
                     control += f'Depends: twt-deploy (>= {version}), twt-deploy (<< 0.2~), ansible-core\n'
-            elif arch == 'all':
+            elif not exchange and arch == 'all':
                 control += 'Depends: pxe-tools (>= 0.1.0~beta1), pxe-tools (<< 0.2~), ansible-core\n'
             (directory / 'DEBIAN/control').write_text(control)
             asset = destination / f'{name}_{version.replace("~", "-")}_{arch}.deb'
             run('dpkg-deb', '--build', '--root-owner-group', directory, asset)
             assets[key] = {'asset': asset.name, 'sha256': snapshot.static.digest(asset), 'size': asset.stat().st_size}
-    return {'schema': 2 if exchange else 1, 'repository': 'example/fixture', 'source_commit': f'{sequence:040x}',
+    return {'schema': 3 if exchange else 1, 'repository': 'example/fixture', 'source_commit': f'{sequence:040x}',
             'sequence': sequence, 'application_run_id': sequence + 10, 'build_run_id': sequence + 20,
             'version': version, 'stable_version': '0.1.0~beta1', 'numbered': '+git.' not in version,
             'packages': assets}
@@ -84,15 +84,15 @@ class TestSnapshot(unittest.TestCase):
         if manifest['numbered']:
             notes = self.root / 'notes'
             notes.mkdir(exist_ok=True)
-            names = snapshot.EXCHANGE_NAMES if exchange else snapshot.PACKAGES
-            for name in set(names.values()):
+            names = snapshot.PACKAGE_SETS[3 if exchange else 1]
+            for name in set(names.values()) - {'twt-deploy-archive-keyring'}:
                 (notes / f'{name}_{version}_changelog').write_text(
                     f'{name} ({version}) stable; urgency=medium\n\n  * Synthetic note.\n')
         output = self.root / f'snapshot-{sequence}'
         snapshot.stage_snapshot(output, previous, proof, packages, notes)
         return output, manifest, proof
 
-    def test_promoted_exchange_keeps_all_six_artifacts_and_prior_test_indexes(self):
+    def test_promoted_exchange_keeps_all_seven_artifacts_and_prior_test_indexes(self):
         previous, _, _ = self.candidate(1, '0.1.0~beta72')
         version = EXCHANGE_VERSION
         test, manifest, proof = self.candidate(2, version, previous, exchange=True)
@@ -102,11 +102,16 @@ class TestSnapshot(unittest.TestCase):
         for key in ('transition-amd64', 'transition-arm64', 'transition-all'):
             digest = manifest['packages'][key]['sha256']
             transition.extend(('--transition-package', test / snapshot.POOL / f'pxe-tools-{digest}.deb', digest))
+        keyring = manifest['packages']['keyring-all']['sha256']
+        with self.assertRaisesRegex(RuntimeError, 'manifest'):
+            run('python3', NATIVE / 'build-apt-release-candidate.py', package, stable, '--unsigned',
+                *arguments, *transition, '--channel-changelogs', self.root / 'notes')
         run('python3', NATIVE / 'build-apt-release-candidate.py', package, stable, '--unsigned',
-            *arguments, *transition, '--channel-changelogs', self.root / 'notes')
+            *arguments, *transition, '--keyring-package', test / snapshot.POOL / f'pxe-tools-{keyring}.deb',
+            keyring, '--channel-changelogs', self.root / 'notes')
         files = snapshot.static.inventory(stable, 'stable')
         snapshot.static.validate_release(stable, files, 'stable')
-        self.assertEqual(len([path for path in files if path.endswith('.deb')]), 6)
+        self.assertEqual(len([path for path in files if path.endswith('.deb')]), 7)
         for arch in ('amd64', 'arm64'):
             test_index = snapshot.DIST / 'main' / f'binary-{arch}' / 'Packages'
             previous_digest = snapshot.static.digest(previous / test_index, 'sha512')
@@ -115,7 +120,8 @@ class TestSnapshot(unittest.TestCase):
             indexed = {fields['Package']: fields['Architecture']
                        for _, fields in snapshot.paragraphs(stable_index.read_bytes())}
             self.assertEqual(indexed, {'pxe-tools': arch, 'twt-deploy': arch,
-                                       'pxe-tools-ansible': 'all', 'twt-deploy-ansible': 'all'})
+                                       'pxe-tools-ansible': 'all', 'twt-deploy-ansible': 'all',
+                                       'twt-deploy-archive-keyring': 'all'})
 
     def test_retention_uses_commit_order_and_keeps_referenced_previous_index(self):
         previous = None
@@ -171,7 +177,7 @@ class TestSnapshot(unittest.TestCase):
                 filename = f'pxe-tools-{asset["sha256"]}.deb'
                 stable_deb = output / 'pool/main/p/pxe-tools' / filename
                 self.assertEqual(stable_deb.read_bytes(), (test / snapshot.POOL / filename).read_bytes())
-                package = snapshot.PACKAGES[architecture]
+                package = snapshot.PACKAGE_SETS[1][architecture]
                 note = f'{package}_{manifest["version"]}_changelog'
                 self.assertEqual((output / 'changelogs/main/p' / package / note).read_bytes(),
                                  (notes / note).read_bytes())
@@ -202,10 +208,7 @@ class TestSnapshot(unittest.TestCase):
         stable_root = self.root / 'stable'
         run('python3', NATIVE / 'build-apt-release-candidate.py', amd64, stable_root, '--unsigned', *stable)
         output = Path(os.environ['PXE_APT_DRY_ASSETS'])
-        run('python3', NATIVE / 'prepare-static-apt.py', stable_root, output, '--test-snapshot', test,
-            '--keyring', NATIVE.parent / 'ci/pxe-tools-next-public.gpg',
-            '--primary-fingerprint', '17410C3B457E574257281551CFC35C536A61C3CF',
-            '--signing-fingerprint', 'A807812C7D83085301C630CD1DC963B9AF9C6908', '--unsigned')
+        run('python3', NATIVE / 'prepare-static-apt.py', stable_root, output, '--test-snapshot', test, '--unsigned')
         self.assertFalse(any(output.glob('apt/dists/*/InRelease')))
         for path in stable_root.rglob('*'):
             if path.is_file():
@@ -237,7 +240,9 @@ class TestSnapshot(unittest.TestCase):
         signer = ('python3', NATIVE / 'ci-sign-apt-candidate.py',
                   '--primary-fingerprint', primary, '--signing-fingerprint', sub)
         env = dict(os.environ, APT_SIGNING_KEY=secret, APT_SIGNING_PASSPHRASE='fixture')
-        run(*signer, '--test-snapshot', test, env=env)
+        test_env = {key: value for key, value in os.environ.items() if not key.startswith('APT_SIGNING_')}
+        test_env.update(APT_TEST_SIGNING_KEY=secret, APT_TEST_SIGNING_PASSPHRASE='fixture')
+        run(*signer, '--test-snapshot', test, env=test_env)
         amd64, stable = stable_arguments(manifest, test, proof)
         stable_root = self.root / 'stable'
         run(*signer, amd64, stable_root, *stable, '--channel-changelogs', self.root / 'notes', env=env)
@@ -249,8 +254,13 @@ class TestSnapshot(unittest.TestCase):
         run('gpgv', '--keyring', keyring, '--output', cleartext, renewed / 'dists/stable/InRelease')
         self.assertIn(f'X-PXE-Previous-InRelease-SHA256: {digest}\n', cleartext.read_text())
 
-        prepare = ('python3', NATIVE / 'prepare-static-apt.py', stable_root,
-                   '--keyring', keyring, '--primary-fingerprint', primary, '--signing-fingerprint', sub)
+        for suite in ('stable', 'test'):
+            directory = self.root / 'keys' / suite
+            directory.mkdir(parents=True)
+            (directory / 'archive.gpg').write_bytes(keyring.read_bytes())
+            (directory / 'primary.txt').write_text(primary)
+            (directory / 'signing.txt').write_text(sub)
+        prepare = ('python3', NATIVE / 'prepare-static-apt.py', stable_root, '--keys', self.root / 'keys')
         stable_only = self.root / 'stable-only'
         combined = self.root / 'combined'
         run(*prepare, stable_only)
@@ -258,8 +268,8 @@ class TestSnapshot(unittest.TestCase):
         for path in (stable_only / 'apt').rglob('*'):
             if path.is_file():
                 self.assertEqual(path.read_bytes(), (combined / path.relative_to(stable_only)).read_bytes())
-        self.assertEqual((stable_only / 'pxe-tools-archive-keyring.gpg').read_bytes(),
-                         (combined / 'pxe-tools-archive-keyring.gpg').read_bytes())
+        self.assertEqual((stable_only / 'twt-deploy-stable-archive-keyring.gpg').read_bytes(),
+                         (combined / 'twt-deploy-stable-archive-keyring.gpg').read_bytes())
         self.assertEqual((test / snapshot.DIST / 'InRelease').read_bytes(),
                          (combined / 'apt' / snapshot.DIST / 'InRelease').read_bytes())
 

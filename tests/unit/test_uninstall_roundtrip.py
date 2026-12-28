@@ -418,7 +418,7 @@ class SyntheticRoundTrip(unittest.TestCase):
         self.accounts.group = SimpleNamespace(gr_name=NAME, gr_gid=self.accounts.gid, gr_mem=[])
         for anchor in self.source.parent.glob('.pxe-tools-sources.*.created'):
             anchor.unlink()
-        self.key.write_bytes((ROOT / 'packaging/ci/pxe-tools-public.gpg').read_bytes())
+        self.key.write_bytes((ROOT / 'packaging/ci/keys/stable/archive.gpg').read_bytes())
         self.third_party.write_text('deb [signed-by=/usr/share/keyrings/other.gpg] https://example.invalid stable main\n')
         logs = self.root / 'var/log/pxe-tools'
         logs.mkdir()

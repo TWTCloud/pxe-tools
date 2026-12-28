@@ -2,16 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Sign Enterprise Linux packages and index them as a signed DNF repository.
 
-Never publishes. Run inside repository.Dockerfile, with APT_SIGNING_KEY and
-APT_SIGNING_PASSPHRASE in the environment: the subkey is the APT one.
-A kept package is already signed: its bytes are indexed unchanged, which is how
-Stable serves exactly what Test served.
+Never publishes. The index and packages use the APT subkey for their channel.
+A kept package is already signed for that channel; its bytes are indexed unchanged.
 """
 import argparse
 import hashlib
 import importlib.util
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -39,8 +38,8 @@ def architectures(packages: list[Path]) -> dict[Path, str]:
     return found
 
 
-def build(output: Path, channel: str, new: list[Path], kept: list[Path], primary: str, signing: str) -> None:
-    with signer.signing_home(primary, signing) as (home, password_file), \
+def build(output: Path, channel: str, new: list[Path], kept: list[Path], primary: str, signing: str, keyring: Path | None) -> None:
+    with signer.signing_home(primary, signing, channel) as (home, password_file), \
             tempfile.TemporaryDirectory(prefix='.pxe-dnf-', dir=output.parent) as temporary:
         gpg = signer.gpg_command(home)
         unlock = ['--pinentry-mode', 'loopback', '--passphrase-file', str(password_file)]
@@ -50,12 +49,13 @@ def build(output: Path, channel: str, new: list[Path], kept: list[Path], primary
         for package in signed:
             run('rpmsign', '--define', f'_gpg_path {home}', '--define', f'_gpg_name {signing}!',
                 '--define', f'_gpg_sign_cmd_extra_args {" ".join(["--batch", "--no-tty", *unlock])}',
-                '--addsign', package)
+                '--resign', package)
         if signed and set(architectures(signed).values()) != ARCHITECTURES:
             raise ValueError('a new version needs one package for each architecture')
 
         public = Path(temporary)/'public.asc'
-        public.write_text(run(*gpg, '--armor', '--export', primary))
+        export = gpg if keyring is None else [*gpg, '--no-default-keyring', '--keyring', str(keyring)]
+        public.write_text(run(*export, '--armor', '--export', primary))
         rpmkeys = ['rpmkeys', '--dbpath', Path(temporary)/'rpmdb']
         run(*rpmkeys, '--import', public)
         stage = Path(temporary)/'repository'
@@ -70,7 +70,6 @@ def build(output: Path, channel: str, new: list[Path], kept: list[Path], primary
 
         for architecture in sorted(ARCHITECTURES):
             # gzip, because the publication checks read the index with the standard library.
-            # Both channels share a key: the signed index says which one it is.
             run('createrepo_c', '--quiet', '--no-database', '--general-compress-type', 'gz',
                 '--repo', channel, stage/architecture)
             run(*gpg, *unlock, '--local-user', f'{signing}!', '--armor', '--detach-sign',
@@ -84,14 +83,21 @@ def main() -> None:
     parser.add_argument('--channel', choices=('test', 'stable'), required=True)
     parser.add_argument('--sign', type=Path, help='directory of unsigned packages to add')
     parser.add_argument('--keep', type=Path, help='directory of already signed packages to keep')
-    parser.add_argument('--primary-fingerprint', required=True)
-    parser.add_argument('--signing-fingerprint', required=True)
+    parser.add_argument('--primary-fingerprint')
+    parser.add_argument('--signing-fingerprint')
     args = parser.parse_args()
     if args.output.exists():
         parser.error('the output already exists')
     os.umask(0o022)
     new, kept = (sorted(folder.glob('*.rpm')) if folder else [] for folder in (args.sign, args.keep))
-    build(args.output.absolute(), args.channel, new, kept, args.primary_fingerprint, args.signing_fingerprint)
+    if (args.primary_fingerprint is None) != (args.signing_fingerprint is None):
+        parser.error('both fingerprints are required when overriding the channel')
+    if args.primary_fingerprint is None:
+        proof = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/apt-proof.py'))
+        keyring, primary, signing = proof['channel_keys'](args.channel)
+    else:
+        keyring, primary, signing = None, args.primary_fingerprint, args.signing_fingerprint
+    build(args.output.absolute(), args.channel, new, kept, primary, signing, keyring)
     print('Signed DNF repository built locally; no publication performed.')
 
 

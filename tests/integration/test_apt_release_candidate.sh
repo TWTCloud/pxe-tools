@@ -184,16 +184,29 @@ if grep -q 'fixture-passphrase-only' "$fixture/wrong-pass.log"; then
 fi
 keyring_builder="$root/packaging/native/build-archive-keyring.py"
 gpg --homedir "$protected" --batch --export "$primary" > "$fixture/public.gpg"
-python3 "$keyring_builder" "$fixture/public.gpg" "$fixture/keyring.deb" --fingerprint "$primary" --version '1.0~fixture1' --maintainer 'Fixture <fixture@example.invalid>' >/dev/null
+for suite in stable test; do
+    mkdir -p "$fixture/keys/$suite"
+    cp "$fixture/public.gpg" "$fixture/keys/$suite/archive.gpg"
+    printf '%s\n' "$primary" > "$fixture/keys/$suite/primary.txt"
+    printf '%s\n' "$subkey" > "$fixture/keys/$suite/signing.txt"
+done
+python3 "$keyring_builder" "$fixture/keyring.deb" --keys "$fixture/keys" --version '1.0~fixture1' --maintainer 'Fixture <fixture@example.invalid>' >/dev/null
 mkdir "$fixture/keyring-unpacked"
 dpkg-deb -x "$fixture/keyring.deb" "$fixture/keyring-unpacked"
-cmp "$fixture/public.gpg" "$fixture/keyring-unpacked/usr/share/keyrings/pxe-tools-archive-keyring.gpg"
-if python3 "$keyring_builder" "$fixture/public.gpg" "$fixture/mismatch.deb" --fingerprint "$fingerprint" --version 1 --maintainer Fixture > "$fixture/mismatch.log" 2>&1; then
+test "$(dpkg-deb -f "$fixture/keyring.deb" Package)" = twt-deploy-archive-keyring
+test "$(dpkg-deb -f "$fixture/keyring.deb" Architecture)" = all
+for suite in stable test; do
+    cmp "$fixture/public.gpg" "$fixture/keyring-unpacked/usr/share/keyrings/twt-deploy-$suite-archive-keyring.gpg"
+done
+printf '%s\n' "$fingerprint" > "$fixture/keys/test/primary.txt"
+if python3 "$keyring_builder" "$fixture/mismatch.deb" --keys "$fixture/keys" --version 1 --maintainer Fixture > "$fixture/mismatch.log" 2>&1; then
     echo 'Wrong public key unexpectedly accepted' >&2; exit 1
 fi
 test ! -e "$fixture/mismatch.deb"
 gpg --homedir "$protected" --batch --pinentry-mode loopback --passphrase-file "$fixture/passphrase" --export-secret-keys "$primary" > "$fixture/secret.gpg"
-if python3 "$keyring_builder" "$fixture/secret.gpg" "$fixture/secret.deb" --fingerprint "$primary" --version 1 --maintainer Fixture > "$fixture/secret.log" 2>&1; then
+printf '%s\n' "$primary" > "$fixture/keys/test/primary.txt"
+cp "$fixture/secret.gpg" "$fixture/keys/test/archive.gpg"
+if python3 "$keyring_builder" "$fixture/secret.deb" --keys "$fixture/keys" --version 1 --maintainer Fixture > "$fixture/secret.log" 2>&1; then
     echo 'Secret key unexpectedly accepted' >&2; exit 1
 fi
 test ! -e "$fixture/secret.deb"

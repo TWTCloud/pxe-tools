@@ -16,7 +16,7 @@ if spec is None or spec.loader is None:raise RuntimeError('APT proof verifier un
 publisher=importlib.util.module_from_spec(spec);spec.loader.exec_module(publisher)
 
 
-def verify(inrelease: Path, keyring: Path, manifest: dict, primary: str, signing: str,
+def verify(inrelease: Path, keyring: Path, manifest: dict, primary: str, signing: str | None,
            packages: Path | None = None, arm64_packages: Path | None = None) -> None:
     # The signed previous metadata may have expired: it is used only as proof
     # of an earlier publication, not accepted as a currently usable APT index.
@@ -74,11 +74,13 @@ def verify(inrelease: Path, keyring: Path, manifest: dict, primary: str, signing
 
 def main() -> None:
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--inrelease',type=Path,required=True);p.add_argument('--keyring',type=Path,required=True)
-    p.add_argument('--manifest',type=Path,required=True);p.add_argument('--primary-fingerprint',required=True)
-    p.add_argument('--signing-fingerprint',required=True);p.add_argument('--packages',type=Path)
+    p.add_argument('--inrelease',type=Path,required=True);p.add_argument('--keyring',type=Path)
+    p.add_argument('--manifest',type=Path,required=True);p.add_argument('--primary-fingerprint')
+    p.add_argument('--signing-fingerprint');p.add_argument('--packages',type=Path)
     p.add_argument('--arm64-packages',type=Path)
     args=p.parse_args()
+    if args.keyring is None:
+        args.keyring, args.primary_fingerprint, _ = publisher.channel_keys('stable')
     verify(args.inrelease,args.keyring,json.loads(args.manifest.read_text()),
            args.primary_fingerprint,args.signing_fingerprint,args.packages,args.arm64_packages)
     print('Previously published signed provenance matches the approved build and package.')

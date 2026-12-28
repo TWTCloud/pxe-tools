@@ -68,35 +68,33 @@ DHCP. Avec Docker, l’appliance utilise le réseau de l’hôte.
 
 ### APT sur Debian 13
 
-Téléchargez la [clé publique de signature](https://packages.pxetools.com/pxe-tools-archive-keyring.gpg)
-et vérifiez son empreinte principale avant de l’utiliser.
+Téléchargez le trousseau public Stable et comparez toutes les empreintes
+affichées aux fichiers [clé principale](packaging/ci/keys/stable/primary.txt)
+et [sous-clé de signature](packaging/ci/keys/stable/signing.txt) de la version.
+Lors d’un renouvellement, le trousseau peut également contenir la sous-clé
+sortante du même canal. Vérifiez aussi que la somme SHA-256 correspond au
+[fichier binaire Stable](packaging/ci/keys/stable/archive.gpg) du dépôt à cette version.
 
 ```sh
 sudo apt update
 sudo apt install --no-install-recommends ca-certificates curl gpg
-curl -fsSLo pxe-tools-archive-keyring.gpg https://packages.pxetools.com/pxe-tools-archive-keyring.gpg
-gpg --show-keys --fingerprint pxe-tools-archive-keyring.gpg
+curl -fsSLo twt-deploy-stable-archive-keyring.gpg https://packages.pxetools.com/twt-deploy-stable-archive-keyring.gpg
+gpg --show-keys --with-subkey-fingerprint twt-deploy-stable-archive-keyring.gpg
+sha256sum twt-deploy-stable-archive-keyring.gpg
 ```
 
-Empreinte attendue
-
-```text
-1741 0C3B 457E 5742 5728 1551 CFC3 5C53 6A61 C3CF
-```
-
-Sur un serveur neuf, ajoutez le dépôt signé après avoir vérifié l’empreinte.
-Utilisez ces commandes dès que les premiers paquets TWT Deploy sont disponibles
-sur le canal Stable. Si le dépôt est déjà configuré, conservez sa source et sa
-clé de signature et reprenez à `sudo apt update`.
+Après vérification, ajoutez la source dès que les paquets sont disponibles sur Stable. Le paquet `twt-deploy-archive-keyring`,
+installé avec `twt-deploy`, fournit les trousseaux et les met à jour lors des
+mises à niveau APT.
 
 ```sh
-sudo install -D -m 0644 pxe-tools-archive-keyring.gpg /etc/apt/keyrings/pxe-tools-archive-keyring.gpg
+sudo install -D -m 0644 twt-deploy-stable-archive-keyring.gpg /usr/share/keyrings/twt-deploy-stable-archive-keyring.gpg
 sudo tee /etc/apt/sources.list.d/pxe-tools.sources >/dev/null <<'EOF'
 Types: deb
 URIs: https://packages.pxetools.com/apt
 Suites: stable
 Components: main
-Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring.gpg
+Signed-By: /usr/share/keyrings/twt-deploy-stable-archive-keyring.gpg
 EOF
 sudo apt update
 sudo apt install --no-install-recommends twt-deploy
@@ -108,16 +106,25 @@ configuration. Après l’installation du socle, vous pouvez ajouter le
 [module Ansible facultatif](modules/ansible/NATIVE.md) avec
 `sudo apt install --no-install-recommends twt-deploy-ansible`.
 
+Sur un serveur déjà installé avec l’ancien trousseau, relancez
+`curl -fsSL https://www.pxetools.com/install.sh | bash`. Pour Test, conservez
+l’option `bash -s -- --test`.
+
 ### Canal APT Test
 
-Le canal Test reçoit un paquet à chaque changement fusionné dans `main`, avant
-sa validation. Utilisez-le sur un serveur d’essai seulement. Dans la source APT
-existante, indiquez `Suites: test` dans un fichier `.sources` ou remplacez
-`stable main` par `test main` dans un fichier `.list`. Lancez ensuite
-`sudo apt update`. Conservez l’URL du dépôt et la clé de signature. Gardez une
-seule source pour ce dépôt. Si votre console affiche **Paramètres → Mises à jour
-→ Canal de mise à jour**, utilisez plutôt ce réglage. Le retour à Stable conserve
-la version installée jusqu’à ce qu’une version Stable plus récente soit disponible.
+Utilisez Test sur un serveur d’essai. Pour une installation manuelle neuve,
+reprenez les commandes Stable avec `Suites: test` et
+`twt-deploy-test-archive-keyring.gpg` dans l’URL, le nom de fichier et
+`Signed-By`. Vérifiez les empreintes de la
+[clé principale](packaging/ci/keys/test/primary.txt) et de la
+[sous-clé Test](packaging/ci/keys/test/signing.txt), ainsi que la somme du
+[fichier binaire Test](packaging/ci/keys/test/archive.gpg).
+
+Sur un serveur déjà installé, utilisez **Paramètres → Mises à jour → Canal de
+mise à jour**. En ligne de commande, modifiez ensemble la suite et le chemin
+`Signed-By` dans la source existante, puis lancez `sudo apt update`. Gardez une
+seule source pour ce dépôt. Le retour à Stable conserve la version installée
+jusqu’à la disponibilité d’une version Stable plus récente.
 [Guide des canaux APT](docs/operations.md#canaux-apt-et-promotion)
 
 ### Docker Compose sur Linux

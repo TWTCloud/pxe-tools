@@ -244,8 +244,15 @@ def _installer_source_bytes_valid(data):
     one_line = (rb'deb \[arch=amd64 signed-by=/etc/apt/keyrings/pxe-tools-archive-keyring\.gpg\] '
                 rb'https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)? '
                 rb'(?:stable|test) main\n')
+    packaged = (rb'Types: deb\nURIs: https://[A-Za-z0-9][A-Za-z0-9.-]*'
+                rb'(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?\n'
+                rb'Suites: (stable|test)\nComponents: main\n(?:Architectures: (?:amd64|arm64)\n)?'
+                rb'Signed-By: /usr/share/keyrings/twt-deploy-\1-archive-keyring\.gpg\n')
+    packaged_line = (rb'deb \[arch=(?:amd64|arm64) signed-by=/usr/share/keyrings/twt-deploy-(stable|test)-archive-keyring\.gpg\] '
+                     rb'https://[A-Za-z0-9][A-Za-z0-9.-]*(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)? '
+                     rb'\1 main\n')
     return (isinstance(data, bytes) and b'..' not in data and
-            any(re.fullmatch(accepted, data) is not None for accepted in (one_line, pattern)))
+            any(re.fullmatch(accepted, data) for accepted in (one_line, pattern, packaged, packaged_line)))
 
 
 def apt_cleanup_plan(root, *, owner=0, apt_config=None, allow_reviewed=False):
@@ -315,8 +322,13 @@ def apt_cleanup_plan(root, *, owner=0, apt_config=None, allow_reviewed=False):
                 canonical = (b'Types: deb\nURIs: https://packages.pxetools.com/apt\nSuites: %s\n'
                              b'Components: main\nArchitectures: amd64\n'
                              b'Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring.gpg\n')
-                if (not safe_file(source) or source.stat().st_size > len(canonical % b'stable')
-                        or source.read_bytes() not in (canonical % b'stable', canonical % b'test')):
+                if not safe_file(source) or source.stat().st_size > 1024:
+                    return False, False
+                data = source.read_bytes()
+                if data not in (canonical % b'stable', canonical % b'test') and (
+                        b'/usr/share/keyrings/twt-deploy-' not in data
+                        or b'URIs: https://packages.pxetools.com/apt\n' not in data
+                        or not _installer_source_bytes_valid(data)):
                     return False, False
             else:
                 if len(source_anchors) != 1:
@@ -3375,6 +3387,8 @@ def remaining_apt_resources(root, *, source_removed=False, key_removed=False):
                                     '/etc/apt/apt.conf.d/01twt-deploy-ansible') if name != removed]
     if not key_removed:
         candidates.append('/etc/apt/keyrings/pxe-tools-archive-keyring.gpg')
+    candidates.extend(f'/usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg'
+                      for suite in ('stable', 'test'))
     return tuple(path for path in candidates
                  if (root / path.lstrip('/')).exists() or (root / path.lstrip('/')).is_symlink())
 

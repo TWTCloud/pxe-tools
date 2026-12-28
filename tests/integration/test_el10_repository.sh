@@ -21,29 +21,50 @@ trap cleanup EXIT
 
 echo '== Clé jetable, au format du secret de production'
 mkdir -m 0700 "$work/gnupg"
-export APT_SIGNING_PASSPHRASE=fixture-only-passphrase
-gpg=(gpg --homedir "$work/gnupg" --batch --quiet --pinentry-mode loopback --passphrase "$APT_SIGNING_PASSPHRASE")
+export APT_TEST_SIGNING_PASSPHRASE=fixture-only-passphrase
+gpg=(gpg --homedir "$work/gnupg" --batch --quiet --pinentry-mode loopback --passphrase "$APT_TEST_SIGNING_PASSPHRASE")
 fingerprints() { "${gpg[@]}" --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10 }'; }
 "${gpg[@]}" --quick-generate-key 'CI Fixture <fixture@example.invalid>' rsa4096 cert 1d
 primary=$(fingerprints)
 "${gpg[@]}" --quick-add-key "$primary" rsa4096 sign 1d
 signing=$(fingerprints | tail -n 1)
-APT_SIGNING_KEY=$("${gpg[@]}" --armor --export-secret-subkeys "$signing!")
-export APT_SIGNING_KEY
+APT_TEST_SIGNING_KEY=$("${gpg[@]}" --armor --export-secret-subkeys "$signing!")
+export APT_TEST_SIGNING_KEY
 "${gpg[@]}" --export "$primary" > "$work/public.gpg"
+
+export APT_SIGNING_PASSPHRASE="$APT_TEST_SIGNING_PASSPHRASE"
+"${gpg[@]}" --quick-generate-key 'Stable fixture <stable@example.invalid>' rsa4096 cert 1d
+stable_primary=$("${gpg[@]}" --with-colons --list-keys stable@example.invalid | awk -F: '$1 == "fpr" { print $10 }')
+"${gpg[@]}" --quick-add-key "$stable_primary" rsa4096 sign 1d
+stable_signing=$("${gpg[@]}" --with-colons --list-keys stable@example.invalid | awk -F: '$1 == "fpr" { print $10 }' | tail -n 1)
+APT_SIGNING_KEY=$("${gpg[@]}" --armor --export-secret-subkeys "$stable_signing!")
+export APT_SIGNING_KEY
+"${gpg[@]}" --export "$stable_primary" > "$work/stable-public.gpg"
 
 docker build --quiet --tag "$name-tools" -f "$root/packaging/rpm/repository.Dockerfile" "$root/packaging/rpm" >/dev/null
 tools() {
-    docker run --rm --network none --user "$(id -u):$(id -g)" -e APT_SIGNING_KEY -e APT_SIGNING_PASSPHRASE \
-        -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/source:ro" -v "$work:/work" "$name-tools" "$@"
+    docker run --rm --network none --user "$(id -u):$(id -g)" -e APT_TEST_SIGNING_KEY -e APT_TEST_SIGNING_PASSPHRASE \
+        -e APT_SIGNING_KEY -e APT_SIGNING_PASSPHRASE -e PYTHONDONTWRITEBYTECODE=1 -v "$root:/source:ro" -v "$work:/work" "$name-tools" "$@"
 }
 build() {
-    tools python3 /source/packaging/rpm/build-repository.py "/work/$1" "${@:2}" \
-        --primary-fingerprint "$primary" --signing-fingerprint "$signing"
+    local output=$1 suite=$2 pinned_primary=$primary pinned_signing=$signing
+    shift 2
+    if [[ "$suite" == stable ]]; then
+        pinned_primary=$stable_primary
+        pinned_signing=$stable_signing
+    fi
+    tools python3 /source/packaging/rpm/build-repository.py "/work/$output" --channel "$suite" "$@" \
+        --primary-fingerprint "$pinned_primary" --signing-fingerprint "$pinned_signing"
 }
 # The tree of the public site, as the Worker would serve it.
 site() {
-    PYTHONPATH="$root/packaging/ci" python3 - "$@" "$work/public.gpg" "$primary" "$signing" <<'PYTHON'
+    local ring=$work/public.gpg pinned_primary=$primary pinned_signing=$signing
+    if [[ "$2" == stable ]]; then
+        ring=$work/stable-public.gpg
+        pinned_primary=$stable_primary
+        pinned_signing=$stable_signing
+    fi
+    PYTHONPATH="$root/packaging/ci" python3 - "$@" "$ring" "$pinned_primary" "$pinned_signing" <<'PYTHON'
 from pathlib import Path
 import sys
 import rpm_channel
@@ -56,20 +77,24 @@ echo '== Test : première version, puis la suivante ; Stable : la même, promue'
 mkdir "$work/new-1" "$work/new-2" "$work/keep-test" "$work/keep-stable"
 cp "$packages"/twt-deploy-0.0.1~ci1.*.rpm "$work/new-1/"
 cp "$packages"/twt-deploy-0.0.1~ci2.*.rpm "$work/new-2/"
-build test-1 --channel test --sign /work/new-1
+build test-1 test --sign /work/new-1
 cp "$work"/test-1/*/Packages/*.rpm "$work/keep-test/"
-build test-2 --channel test --sign /work/new-2 --keep /work/keep-test
+build test-2 test --sign /work/new-2 --keep /work/keep-test
 for package in "$work"/test-2/*/Packages/*.rpm; do
     if [[ ! -e "$work/keep-test/${package##*/}" ]]; then cp "$package" "$work/keep-stable/"; fi
 done
-build stable --channel stable --keep /work/keep-stable
+refusal=$(build wrong-stable stable --keep /work/keep-stable 2>&1 || true)
+[[ "$refusal" == *'not signed by the expected key'* ]]
+build stable stable --sign /work/keep-stable
 site "$work/first" test "$work/test-1"
 site "$work/second" test "$work/test-2"
 site "$work/second" stable "$work/stable"
 for package in "$work"/stable/*/Packages/*.rpm; do
-    cmp "$package" "$work/test-2/${package#"$work/stable/"}"
+    relative=${package#"$work/"}
+    signature=$(tools rpm -qp --qf '%{RSAHEADER:pgpsig}' "/work/$relative")
+    [[ "${signature^^}" == *"${stable_signing: -16}" ]]
 done
-refusal=$(build unsigned --channel test --keep /work/new-1 2>&1 || true)
+refusal=$(build unsigned test --keep /work/new-1 2>&1 || true)
 [[ "$refusal" == *'not signed by the expected key'* ]]
 
 docker build --quiet --tag "$name-client" - >/dev/null <<'DOCKERFILE'

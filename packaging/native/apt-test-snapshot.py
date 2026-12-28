@@ -36,8 +36,7 @@ POOL = Path('test/pool/main/p/pxe-tools')
 CHANGELOGS = Path('test/changelogs/main')
 DIST = Path('dists/test')
 channel = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/apt_channel.py'))
-PACKAGES = channel['PACKAGE_NAMES']
-EXCHANGE_NAMES = channel['EXCHANGE_NAMES']
+PACKAGE_SETS = channel['PACKAGE_SETS']
 VERSION = r'[0-9][A-Za-z0-9.+~\-]{0,40}'
 
 
@@ -48,11 +47,11 @@ def read_json(path: Path):
 
 
 def validate_manifest(manifest: dict) -> None:
-    if (not isinstance(manifest, dict) or type(manifest.get('schema')) is not int or manifest['schema'] not in (1, 2)
+    if (not isinstance(manifest, dict) or type(manifest.get('schema')) is not int or manifest['schema'] not in PACKAGE_SETS
             or not isinstance(manifest.get('version'), str) or not re.fullmatch(VERSION, manifest['version'])
             or type(manifest.get('sequence')) is not int or manifest['sequence'] < 1
             or type(manifest.get('numbered')) is not bool
-            or not isinstance(manifest.get('packages'), dict) or set(manifest['packages']) != set(EXCHANGE_NAMES if manifest['schema'] == 2 else PACKAGES)):
+            or not isinstance(manifest.get('packages'), dict) or set(manifest['packages']) != set(PACKAGE_SETS[manifest['schema']])):
         raise ValueError('invalid Test package manifest')
     for architecture, package in manifest['packages'].items():
         if (not isinstance(package, dict)
@@ -111,8 +110,8 @@ def copy_package(stage: Path, previous: Path | None, source: Path | None, manife
     shutil.copyfile(origin, target)
     if target.stat().st_size != asset['size'] or static.digest(target) != checksum:
         raise ValueError('Test package differs from manifest')
-    names = EXCHANGE_NAMES if manifest['schema'] == 2 else PACKAGES
-    return (names[architecture], manifest['version'], architecture.removeprefix('transition-'),
+    names = PACKAGE_SETS[manifest['schema']]
+    return (names[architecture], manifest['version'], architecture.split('-')[-1],
             str(relative), checksum, str(asset['size']))
 
 
@@ -226,7 +225,7 @@ def stage_snapshot(output: Path, previous: Path | None = None, manifest: Path | 
             for architecture in proof['packages']:
                 identity = copy_package(stage, previous, packages if selected else None, proof, architecture)
                 expected.add(identity)
-                if proof['numbered']:
+                if proof['numbered'] and architecture != 'keyring-all':
                     copy_changelog(stage, previous, changelogs if selected else None, identity)
         (stage / MANIFEST).write_text(json.dumps(versions, sort_keys=True, indent=2) + '\n', encoding='utf-8')
         stage_indexes(stage, previous, expected)

@@ -23,6 +23,9 @@ class PrepareReleaseTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         self.git('init', '-b', 'main')
+        for index, suite in enumerate(('stable', 'test'), 1):
+            self.put(Path(f'packaging/ci/keys/{suite}/primary.txt'), 'A' * 40 + '\n')
+            self.put(Path(f'packaging/ci/keys/{suite}/signing.txt'), str(index) * 40 + '\n')
         self.git('config', 'user.name', 'Fixture')
         self.git('config', 'user.email', 'fixture@example.invalid')
         self.put(TRACKED_VERSION, '0.1.0~beta8\n')
@@ -115,6 +118,21 @@ class PrepareReleaseTest(unittest.TestCase):
             [line[3:] for line in self.git('status', '--porcelain').splitlines()],
             [str(TRACKED_VERSION), str(CORE), str(MODULE)]
         )
+
+    def test_refuses_a_release_if_both_channels_use_the_same_signing_key(self):
+        self.put(Path('packaging/ci/keys/test/signing.txt'), '1' * 40 + '\n')
+        result = self.cli('--write', check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Stable et Test utilisent encore la même sous-clé de signature', result.stderr)
+        self.assertFalse((self.root / CORE).exists())
+
+    def test_numbered_twt_release_prepares_the_product_and_exchange_notes(self):
+        self.put(TRACKED_VERSION, '0.1.0~beta74\n')
+        self.commit('Prepare renamed release')
+        self.git('tag', 'v0.1.0-beta74')
+        output = self.cli().stdout
+        for name in ('twt-deploy', 'twt-deploy-ansible', 'pxe-tools', 'pxe-tools-ansible'):
+            self.assertIn(f'{name}_0.1.0~beta75_changelog\n{name} (0.1.0~beta75)', output)
 
     def test_existing_changelog_is_untouched(self):
         self.put(MODULE, 'Keep these edits\n')

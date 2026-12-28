@@ -169,26 +169,21 @@ def stable_args(work, destination):
         '--approved-arm64-sha256', assets['arm64']['sha256'],
         '--approved-ansible-sha256', assets['all']['sha256'],
         '--channel-manifest', manifest_path, '--channel-changelogs', work / 'changelogs',
+        *(('--keyring-package', packages / assets['keyring-all']['asset'],
+           assets['keyring-all']['sha256']) if 'keyring-all' in assets else ()),
         *(argument for key in ('transition-amd64', 'transition-arm64', 'transition-all') if key in assets
           for argument in ('--transition-package', packages / assets[key]['asset'], assets[key]['sha256'])),
     ]
 
 
-def sign(work, previous, destination, *, unsigned=False, primary_transition=False):
+def sign(work, previous, destination, *, unsigned=False):
     args = stable_args(work, destination)
     if previous is not None:
         args += ['--previous', previous]
-    if primary_transition:
-        if unsigned or previous is None:
-            raise ValueError('primary transition requires signing with an authenticated previous snapshot')
-        args += ['--previous-keyring', Path('packaging/ci/pxe-tools-public.gpg').resolve(),
-                 '--previous-primary-fingerprint', 'CD8B4493876B4FBD1009FE2DB195E5DE026807EC',
-                 '--previous-signing-fingerprint', '76CA2883C9DACEB52D9E806A1F2D96C9062271AB']
     if unsigned:
         runner = ['python3', publication.NATIVE / 'build-apt-release-candidate.py', '--unsigned']
     else:
-        runner = ['python3', publication.NATIVE / 'ci-sign-apt-candidate.py',
-                  '--primary-fingerprint', channel.PRIMARY, '--signing-fingerprint', channel.SIGNING]
+        runner = ['python3', publication.NATIVE / 'ci-sign-apt-candidate.py']
     subprocess.run([*runner, *args], check=True)
 
 
@@ -245,7 +240,6 @@ def main():
     sign_parser.add_argument('previous', type=Path)
     sign_parser.add_argument('destination', type=Path)
     sign_parser.add_argument('--unsigned', action='store_true')
-    sign_parser.add_argument('--primary-transition', action='store_true')
     archive_parser = commands.add_parser('archive')
     archive_parser.add_argument('snapshot', type=Path)
     archive_parser.add_argument('previous', type=Path)
@@ -267,8 +261,7 @@ def main():
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
             output.write(f'status={status}\nstable={stable}\ntest={test}\nprevious={previous or ""}\n')
     elif args.operation == 'sign':
-        sign(args.work, args.previous, args.destination, unsigned=args.unsigned,
-             primary_transition=args.primary_transition)
+        sign(args.work, args.previous, args.destination, unsigned=args.unsigned)
     elif args.operation == 'archive':
         archive(args.snapshot, args.previous)
     elif args.operation == 'check-before-publish':

@@ -60,6 +60,7 @@ case "$variant" in
         download "$old_core" "$digest"
         download "$old_module" 3b23ebbf0c39bb0ed30a4f1ad60445e2efd495b78e41ed44e214fb5ac86ca28e
         cp -- "$PXE_GUIDED_DEB" "$work/server.deb"
+        cp -- "${PXE_ARCHIVE_KEYRING_DEB:?}" "$work/keyring.deb"
         cp -- "${PXE_GUIDED_ANSIBLE_DEB:?}" "$work/server-ansible.deb"
         cp -- "${PXE_CORE_TRANSITION_DEB:?}" "$work/core-transition.deb"
         cp -- "${PXE_ANSIBLE_TRANSITION_DEB:?}" "$work/module-transition.deb"
@@ -176,7 +177,7 @@ if [ "$variant" = apt ]; then
         set -o pipefail
         # Pull requests can build the same version string as the released package.
         # Reinstall so this fixture always runs the candidate binary.
-        apt-get install -y --no-remove --no-install-recommends /mnt/pxe-fixture/{server,server-ansible,core-transition,module-transition}.deb
+        apt-get install -y --no-remove --no-install-recommends /mnt/pxe-fixture/keyring.deb /mnt/pxe-fixture/{server,server-ansible,core-transition,module-transition}.deb
         for package in pxe-tools pxe-tools-ansible twt-deploy twt-deploy-ansible; do
             test "$(dpkg-query -W -f='${Version}' "$package")" = "$1"
         done

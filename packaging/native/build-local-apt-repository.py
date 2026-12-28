@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -49,7 +50,8 @@ def stage_changelogs(stage: Path, package_versions: dict[Path, tuple[str, str]],
         target.write_text(data, encoding='utf-8')
         published[name, version] = target
     if channel_changelogs is not None:
-        for name in sorted({identity[0] for identity in package_versions.values() if identity[1] == channel_version}):
+        for name in sorted({identity[0] for identity in package_versions.values() if identity[1] == channel_version
+                            and identity[0] != 'twt-deploy-archive-keyring'}):
             source = channel_changelogs / f'{name}_{channel_version}_changelog'
             if source.is_symlink() or not source.is_file():
                 raise ValueError(f'missing verified Test changelog: {source.name}')
@@ -152,11 +154,15 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
           previous_primary_fingerprint: str | None = None,
           previous_signing_fingerprint: str | None = None,
           channel_manifest: Path | None = None, channel_changelogs: Path | None = None,
-          unsigned: bool = False, transition_packages=()) -> None:
+          unsigned: bool = False, transition_packages=(), keyring_package=None) -> None:
     if release_candidate and ((ansible_package is None) != (approved_ansible_sha256 is None)):
         raise ValueError('the production module and its approved SHA256 must be supplied together')
     if approved_ansible_sha256 is not None and (not release_candidate or not re.fullmatch(r'[a-f0-9]{64}', approved_ansible_sha256)):
         raise ValueError('invalid approved module SHA256')
+    if keyring_package is not None and (channel_manifest is None
+            or not re.fullmatch(r'[a-f0-9]{64}', keyring_package[1])):
+        raise ValueError('the archive keyring requires an approved channel manifest and SHA256')
+    keyring_name = 'twt-deploy-archive-keyring'
     renamed = bool(transition_packages)
     if renamed and (not release_candidate or not arm64_package or not ansible_package or channel_manifest is None
                     or len(transition_packages) != 3):
@@ -183,7 +189,8 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
             raise ValueError('complete approved build provenance is required')
     if arm64_package is not None and previous is not None and not release_candidate:
         raise ValueError('the additional arm64 test package requires a new local repository')
-    for candidate in (package, ansible_package, arm64_package, *(path for path, _ in transition_packages)):
+    for candidate in (package, ansible_package, arm64_package,
+                      keyring_package[0] if keyring_package else None, *(path for path, _ in transition_packages)):
         if candidate is not None and (not candidate.is_absolute() or candidate.is_symlink() or not candidate.is_file()):
             raise ValueError('each package must be an absolute regular file')
     if not destination.is_absolute() or not destination.parent.is_dir() or destination.parent.is_symlink():
@@ -206,13 +213,15 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
     if previous is not None and (not previous.is_absolute() or previous.is_symlink() or not previous.is_dir()):
         raise ValueError('previous repository must be an absolute directory')
     previous_identity = (previous_primary_fingerprint, previous_signing_fingerprint)
+    previous_fingerprints = (value for value in previous_identity if value is not None)
     if previous_keyring is not None or any(value is not None for value in previous_identity):
         if (not release_candidate or previous is None or previous_keyring is None
                 or not previous_keyring.is_absolute() or previous_keyring.is_symlink()
                 or not previous_keyring.is_file()
-                or not all(re.fullmatch(r'(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})', value or '')
-                           for value in previous_identity)):
-            raise ValueError('transition requires a previous snapshot, public keyring and full signer fingerprints')
+                or previous_primary_fingerprint is None
+                or not all(re.fullmatch(r'(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})', value)
+                           for value in previous_fingerprints)):
+            raise ValueError('previous snapshot verification requires a public keyring and full fingerprints')
     if not 1 <= valid_days <= 31:
         raise ValueError('validity must be between 1 and 31 days')
     required_tools = ['apt-ftparchive', 'dpkg-deb', 'dpkg']
@@ -247,6 +256,7 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                 (package, base_name, base_architectures),
                 (arm64_package, base_name, ('arm64',)),
                 (ansible_package, module_name, ('all',)),
+                (keyring_package[0] if keyring_package else None, keyring_name, ('all',)),
                 *((path, 'pxe-tools-ansible' if arch == 'all' else 'pxe-tools', (arch,))
                   for arch, (path, _) in transition_entries.items())):
             if candidate is None:
@@ -273,7 +283,9 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
             if field('Package') != expected or architecture not in architectures:
                 raise ValueError(f'expected {expected} for {" or ".join(architectures)}')
             if release_candidate:
-                if renamed and expected in ('pxe-tools', 'pxe-tools-ansible'):
+                if expected == keyring_name:
+                    approved_digest = keyring_package[1]
+                elif renamed and expected in ('pxe-tools', 'pxe-tools-ansible'):
                     approved_digest = transition_entries[architecture][1]
                 else:
                     approved_digest = (approved_ansible_sha256 if expected == module_name
@@ -360,6 +372,8 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                                  f'X-PXE-Package-Version: {versions[base_name]}\n')
             if arm64_package is not None:
                 provenance_fields += f'X-PXE-Arm64-SHA256: {approved_arm64_sha256}\n'
+            if keyring_package is not None:
+                provenance_fields += f'X-PXE-Keyring-SHA256: {keyring_package[1]}\n'
             if ansible_package is not None:
                 provenance_fields += (f'X-PXE-Ansible-SHA256: {approved_ansible_sha256}\n'
                                       f'X-PXE-Ansible-Version: {versions[module_name]}\n')
@@ -381,12 +395,10 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                 cleartext = verify_unsigned_previous(previous)
             elif previous_keyring is not None:
                 verified = Path(temporary) / 'previous-release'
-                status = command('gpgv', '--homedir', temporary, '--keyring', str(previous_keyring),
-                                 '--status-fd', '1', '--output', str(verified), str(old_release)).decode()
-                signatures = [line.split() for line in status.splitlines() if line.startswith('[GNUPG:] VALIDSIG ')]
-                if (len(signatures) != 1 or signatures[0][2].upper() != previous_signing_fingerprint.upper()
-                        or signatures[0][-1].upper() != previous_primary_fingerprint.upper()):
-                    raise ValueError('previous snapshot was not signed by the pinned transition key')
+                proof = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/apt-proof.py'))
+                proof['verify_signature'](previous_keyring, old_release,
+                                          previous_signing_fingerprint.upper() if previous_signing_fingerprint else None,
+                                          previous_primary_fingerprint.upper(), output=verified)
                 cleartext = verified.read_text(encoding='utf-8')
             else:
                 status = command('gpg', '--homedir', str(gnupg_home), '--batch', '--status-fd', '1',
@@ -486,7 +498,7 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                     if relative == PACKAGE_POOL and release_candidate:
                         old_name = command('dpkg-deb', '--field', str(item), 'Package').decode().strip()
                         old_version = command('dpkg-deb', '--field', str(item), 'Version').decode().strip()
-                        if old_name not in ('pxe-tools', 'pxe-tools-ansible', 'twt-deploy', 'twt-deploy-ansible'):
+                        if old_name not in ('pxe-tools', 'pxe-tools-ansible', 'twt-deploy', 'twt-deploy-ansible', keyring_name):
                             raise ValueError('unexpected package in previous release pool')
                         old_arch = command('dpkg-deb', '--field', str(item), 'Architecture').decode().strip()
                         current = current_digests.get((old_name, old_arch))
@@ -509,6 +521,7 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                                            'amd64': approved_package_sha256,
                                            'arm64': approved_arm64_sha256,
                                            'all': approved_ansible_sha256,
+                                           **({'keyring-all': keyring_package[1]} if keyring_package else {}),
                                            **{'transition-' + arch: checksum
                                               for arch, (_, checksum) in transition_entries.items()},
                                        })

@@ -29,6 +29,7 @@ start_apt_container() {
         --hostname "$server_name" --dns-search "$search_domain" \
         --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
         --mount "type=bind,src=${PXE_GUIDED_DEB:?},dst=/var/tmp/pxe-tools.deb,readonly" \
+        --mount "type=bind,src=${PXE_ARCHIVE_KEYRING_DEB:?},dst=/var/tmp/pxe-keyring.deb,readonly" \
         "${PXE_FRESH_APT_IMAGE:?}" /lib/systemd/systemd --unit=basic.target >/dev/null
     for _ in {1..45}; do
         if docker exec "$name" systemctl list-units --no-legend >/dev/null 2>&1; then return; fi
@@ -139,7 +140,7 @@ case "$variant" in
         start_apt_container "$container"
         docker exec -i -e DEBIAN_FRONTEND=noninteractive "$container" bash -es -- "${PXE_TEST_APT_VERSION:-0.1.0~guided1}" <<'APT_GUEST'
             apt-get update -qq
-            apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb
+            apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb /var/tmp/pxe-keyring.deb
             test "$(dpkg-query -W -f='${Version}' twt-deploy)" = "$1"
             systemctl is-active --quiet pxe-tools-admin.target
             systemctl is-active --quiet pxe-tools-worker.service
@@ -1175,7 +1176,7 @@ DIRECT_APT_PURGE
     start_apt_container "$container"
     docker exec -i -e DEBIAN_FRONTEND=noninteractive "$container" bash -es <<'WELCOME_APT'
         apt-get update -qq
-        apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb apt-utils gnupg
+        apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb /var/tmp/pxe-keyring.deb apt-utils gnupg
         systemctl is-active --quiet pxe-tools-pxe-http.service
 WELCOME_APT
     docker cp tests/integration/test_apt_console_update.py "$container:/var/tmp/test_apt_console_update.py"

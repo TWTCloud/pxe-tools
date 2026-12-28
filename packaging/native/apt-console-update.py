@@ -32,6 +32,9 @@ REBOOT_REQUIRED = Path('/run/reboot-required')
 BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 REPOSITORY = 'https://packages.pxetools.com/apt'
 CHANNELS = ('stable', 'test')
+CHANNEL_KEYRINGS = {suite: Path(f'/usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg')
+                    for suite in CHANNELS}
+KEYRING_PACKAGE = 'twt-deploy-archive-keyring'
 VERSION = re.compile(r'[0-9][A-Za-z0-9.+:~\-]{0,127}')
 ENVIRONMENT = {
     **os.environ, 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C',
@@ -54,7 +57,7 @@ def trusted_file(path):
 
 def official_source():
     try:
-        if not (trusted_file(SOURCE) and trusted_file(KEYRING)):
+        if not trusted_file(SOURCE):
             return None
         text = SOURCE.read_text()
     except FileNotFoundError:
@@ -71,25 +74,35 @@ def official_source():
     enabled = fields.pop('enabled', 'yes').lower()
     arches = set(fields.pop('architectures', '').split())
     suite = fields.pop('suites', '')
-    if (arches <= {'amd64', 'arm64'} and uri == REPOSITORY and enabled == 'yes'
+    signed_by = fields.pop('signed-by', '')
+    keyring = CHANNEL_KEYRINGS.get(suite)
+    if signed_by == str(KEYRING):
+        keyring = KEYRING
+    if (keyring is not None and signed_by == str(keyring) and trusted_file(keyring)
+            and arches <= {'amd64', 'arm64'} and uri == REPOSITORY and enabled == 'yes'
             and suite in CHANNELS and fields == {
-                'types': 'deb', 'components': 'main', 'signed-by': str(KEYRING),
+                'types': 'deb', 'components': 'main',
             }):
-        return suite, tuple(sorted(arches))
+        return suite, tuple(sorted(arches)), keyring
     return None
 
 
 def one_line_source():
     try:
-        if not (trusted_file(LIST_SOURCE) and trusted_file(KEYRING)):
+        if not trusted_file(LIST_SOURCE):
             return None
         text = LIST_SOURCE.read_text()
     except FileNotFoundError:
         return None
-    line = (rf'deb \[arch=amd64 signed-by={re.escape(str(KEYRING))}\] '
+    line = (rf'deb \[arch=(amd64|arm64) signed-by=([^\s\]]+)\] '
             rf'{re.escape(REPOSITORY)}/? ({"|".join(CHANNELS)}) main\n')
     match = re.fullmatch(line, text)
-    return (match[1], ('amd64',)) if match else None
+    if match:
+        arch, path, suite = match.groups()
+        keyring = KEYRING if path == str(KEYRING) and arch == 'amd64' else CHANNEL_KEYRINGS[suite]
+        if path == str(keyring) and trusted_file(keyring):
+            return suite, (arch,), keyring
+    return None
 
 
 def legacy_source():
@@ -110,7 +123,7 @@ def legacy_source():
 def recognized_source():
     """Return the suite, architectures and keyring of the server's own PXE Tools source."""
     if source := official_source() or one_line_source():
-        return *source, KEYRING
+        return source
     if source := legacy_source():
         return *source, LEGACY_KEYRING
     return None
@@ -127,7 +140,11 @@ def configured_apt(channel, work, *, standalone=False):
     recognized = recognized_source()
     if recognized is None:
         return None
-    _, architectures, keyring = recognized
+    suite, architectures, keyring = recognized
+    if keyring == CHANNEL_KEYRINGS[suite]:
+        keyring = CHANNEL_KEYRINGS[channel]
+        if not trusted_file(keyring):
+            return None
     # Keep the system file (including any installer ownership proof) intact.
     # The per-operation lists directory cannot contain entries from another suite.
     source = work / 'pxe-tools.sources'
@@ -189,7 +206,7 @@ def system_packages():
         if not match:
             continue  # Newly pulled dependencies have no installed version.
         name, installed, candidate = match.groups()
-        if name.split(':', 1)[0] not in (*RENAMED, *RENAMED.values()) and all(
+        if name.split(':', 1)[0] not in (*RENAMED, *RENAMED.values(), KEYRING_PACKAGE) and all(
                 VERSION.fullmatch(version) for version in (installed, candidate)):
             packages.append({'name': name, 'installed': installed, 'candidate': candidate})
     return sorted(packages, key=lambda package: package['name'])
@@ -268,7 +285,7 @@ class Apt:
     @staticmethod
     def installed(*, include_transitions=False):
         versions = {}
-        for package in (*RENAMED, *RENAMED.values()):
+        for package in (*RENAMED, *RENAMED.values(), KEYRING_PACKAGE):
             query = subprocess.run(
                 ['/usr/bin/dpkg-query', '-W', '-f=${db:Status-Status}\t${Version}', package],
                 env=ENVIRONMENT, text=True, capture_output=True, check=False,

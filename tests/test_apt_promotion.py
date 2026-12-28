@@ -114,7 +114,8 @@ class PromotionTest(unittest.TestCase):
     def prepare(self, stable, stable_tree=None):
         work = self.root / 'work'
         work.mkdir()
-        with (patch.object(channel, 'public_release', side_effect={'stable': stable, 'test': self.test}.__getitem__),
+        with (patch.object(channel, 'require_distinct_keys'),
+              patch.object(channel, 'public_release', side_effect={'stable': stable, 'test': self.test}.__getitem__),
               patch.object(channel, 'fetch', side_effect=self.fetch),
               patch.object(channel, 'release_notes', return_value=self.notes),
               patch.object(channel, 'download_build', side_effect=self.copy_build) as download,

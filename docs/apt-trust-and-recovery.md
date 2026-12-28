@@ -1,65 +1,7 @@
-# Dépôt APT : état de la rotation et reprise des instantanés
+# Dépôt APT · Reprise des instantanés
 
-Ce document décrit l'état de la distribution au 18 novembre 2026 et prépare la
-résolution de [pxetools.com #2](https://github.com/williamboglietti/pxetools.com/issues/2).
-Il ne donne pas l'autorisation d'effectuer une rotation ou une restauration en
-production. Les modifications de clés, secrets, workflows et déploiements
-nécessitent leur propre validation et une autorisation ciblée.
-
-## Rotation de la signature : blocages constatés
-
-La clé publique actuellement servie possède une clé primaire et une sous-clé
-de signature. Le bootstrap du site épingle l'empreinte de la primaire, puis
-l'installateur place la clé vérifiée dans
-`/etc/apt/keyrings/pxe-tools-archive-keyring.gpg` et utilise `Signed-By`. Il ne
-met pas automatiquement à jour cette clé chez les clients existants. Une
-nouvelle sous-clé ajoutée au certificat public n'est donc pas connue d'un
-client qui a conservé l'ancien certificat. Le test isolé ci-dessous démontre ce
-comportement avec des clés jetables :
-
-```sh
-python3 tests/integration/test_apt_signing_rotation.py -v
-```
-
-Le même test confirme que `ci-sign-apt-candidate.py` refuse actuellement un
-trousseau CI contenant deux sous-clés. Par ailleurs :
-
-- `build-local-apt-repository.py` exige que la signature de l'instantané
-  précédent provienne de la **même sous-clé** que celle choisie pour le nouveau ;
-- la récupération de l'instantané, la vérification de provenance et les
-  workflows épinglent les empreintes de la primaire et de la sous-clé courantes ;
-- le désinstallateur suit la provenance du trousseau par une empreinte du
-  contenu. Son comportement après modification du trousseau doit être évalué.
-
-Changer la clé de production, le secret CI ou une seule empreinte entraînerait
-donc un blocage de publication ou des clients incapables de vérifier le dépôt.
-**La rotation transparente n'est pas implémentée et aucune rotation réelle n'a
-été effectuée.** Une nouvelle primaire, une sous-clé renouvelée et une
-compromission exigent des plans distincts ; un certificat compromis ne doit pas
-être utilisé pour authentifier sans examen sa propre relève.
-
-### Travail requis pour une transition sûre
-
-1. Définir le modèle de confiance et la méthode de vérification indépendante
-   des empreintes, y compris la conservation et la révocation des clés. Décider
-   comment les clients existants recevront le nouveau certificat **avant** que
-   le dépôt soit exclusivement signé par la nouvelle sous-clé ; le certificat
-   servi aux nouvelles installations ne modifie pas les clients déjà installés.
-2. Concevoir et revoir une transition explicite : vérifier l'ancien instantané
-   avec l'ancienne identité attendue et signer le suivant avec la nouvelle,
-   sans autoriser un signataire arbitraire. Traiter séparément la récupération,
-   la preuve de provenance, la validation statique, la publication et les
-   chemins client. Préserver les contrôles d'objets immuables et les refus sur
-   toute identité ou provenance inattendue.
-3. Tester avec des clés jetables et de vrais clients APT isolés : ancien client,
-   certificat mis à jour, nouveau client, mauvaise empreinte, sous-clé inconnue,
-   instantané précédent invalide, interruption et reprise. Inclure la
-   cohabitation ou la propagation des versions à l'edge et le comportement du
-   désinstallateur après mise à jour du trousseau.
-4. Préparer les changements précis de code, des deux dépôts, des workflows et
-   des secrets, ainsi que le plan de retour et la réception des clients. La
-   modification des secrets et l'exécution de la transition de production
-   nécessitent une autorisation ciblée ; ne pas contourner les protections.
+Les procédures de [renouvellement et de révocation des sous-clés](../packaging/ci/README.md#clés-de-signature)
+s’appliquent à chaque canal.
 
 ## Instantanés : ce qui est vérifié
 

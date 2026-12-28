@@ -186,16 +186,17 @@ C'est la part la plus sensible : elle partage la clé et le Worker du dépôt AP
   et signe `repomd.xml`. Il tourne dans AlmaLinux 10, sans réseau.
 - `packaging/ci/rpm_channel.py` vérifie, récupère et assemble les canaux. Le fichier
   `.repo` impose `gpgcheck=1` et `repo_gpgcheck=1`.
-- Un RPM est signé une seule fois, à son entrée dans Test. Stable reprend ces mêmes
-  octets et ne signe que son propre index, qui porte le nom du canal.
+- Test signe ses RPM et son index avec sa propre sous-clé. Stable récupère les RPM
+  authentifiés par l’index Test, les signe à nouveau avec la sous-clé Stable puis
+  signe son index. Le contenu applicatif publié provient du paquet vérifié dans Test.
 - Chaque canal garde ses huit dernières versions, soit environ 160 Mo.
-- Pas de nouvelle infrastructure : même Worker, même clé (RSA 4096).
+- Les deux canaux utilisent le même Worker et les sous-clés des canaux APT correspondants.
 
 | Adresse sous `https://packages.pxetools.com/rpm/` | Contenu |
 | --- | --- |
 | `el10/pxe-tools.repo`, `el10/pxe-tools-test.repo` | Configuration DNF de Stable et de Test |
 | `el10/stable/`, `el10/test/` | Un dépôt par architecture : `x86_64` et `aarch64` |
-| `RPM-GPG-KEY-pxe-tools` | Clé publique au format que `rpm` importe |
+| `RPM-GPG-KEY-twt-deploy-stable`, `RPM-GPG-KEY-twt-deploy-test` | Certificats publics propres à chaque dépôt |
 
 Un déploiement remplace tous les fichiers du Worker. Les publications APT recopient
 donc les canaux DNF déjà publics, après contrôle de leur signature. Tant que rien
@@ -280,7 +281,7 @@ et la lecture des éditions sur une vraie ISO Windows.
 
 - [x] Dépôt signé, amd64 et arm64, avec ses deux fichiers `.repo`.
 - [x] CI dans AlmaLinux 10, sur les deux architectures, avec une clé jetable :
-  installation, mise à niveau, promotion des mêmes octets, refus d'un paquet altéré,
+  installation, mise à niveau, promotion du même contenu applicatif, refus d'un paquet altéré,
   d'un index altéré, d'un index sans signature et d'un paquet non signé
   (`tests/integration/test_el10_repository.sh`).
 - [x] Workflow **Publish DNF channel** (`rpm-channel.yml`), inactif.
@@ -334,10 +335,9 @@ ensuite à la main, par William, sur `main`.
 
 1. **Accord.** L'activation signe avec la clé de production et publie. Elle demande un
    accord explicite, comme la première promotion dans Stable.
-2. **Clé et secrets.** Rien à créer : l'environnement `prod` porte déjà
-   `APT_SIGNING_KEY`, `APT_SIGNING_PASSPHRASE`, `PACKAGES_PXETOOLS_COM` et
-   `CLOUDFLARE_ACCOUNT_ID`. Une clé propre au RPM demanderait deux secrets de plus et
-   de nouvelles empreintes dans `rpm_channel.py` et `rpm-channel.yml`.
+2. **Clés et secrets.** Configurez pour chaque canal les mêmes secrets que pour
+   [APT](../packaging/ci/README.md#clés-de-signature), avec
+   `PACKAGES_PXETOOLS_COM` et `CLOUDFLARE_ACCOUNT_ID`.
 3. **Ouvrir la publication :**
 
    ```bash
@@ -353,7 +353,7 @@ ensuite à la main, par William, sur `main`.
    ```
 
 5. **Essayer** sur une machine AlmaLinux ou Rocky 10 neuve. À l'import de la clé, DNF
-   affiche son empreinte : `17410C3B457E574257281551CFC35C536A61C3CF`.
+   affiche l’empreinte à comparer à celle de la [clé principale Test](../packaging/ci/keys/test/primary.txt).
 
    ```bash
    sudo dnf install epel-release

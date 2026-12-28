@@ -65,35 +65,31 @@ the host network. [Network setup guide](docs/network-onboarding.md)
 
 ### APT on Debian 13
 
-Download the [public signing key](https://packages.pxetools.com/pxe-tools-archive-keyring.gpg)
-and check its primary fingerprint before using it.
+Download the Stable public keyring and compare the displayed fingerprints with
+the release’s [primary key](packaging/ci/keys/stable/primary.txt) and
+[signing subkey](packaging/ci/keys/stable/signing.txt). During renewal the keyring
+may also contain the outgoing subkey for the same channel. Check the SHA-256
+against the release’s [Stable binary keyring](packaging/ci/keys/stable/archive.gpg).
 
 ```sh
 sudo apt update
 sudo apt install --no-install-recommends ca-certificates curl gpg
-curl -fsSLo pxe-tools-archive-keyring.gpg https://packages.pxetools.com/pxe-tools-archive-keyring.gpg
-gpg --show-keys --fingerprint pxe-tools-archive-keyring.gpg
+curl -fsSLo twt-deploy-stable-archive-keyring.gpg https://packages.pxetools.com/twt-deploy-stable-archive-keyring.gpg
+gpg --show-keys --with-subkey-fingerprint twt-deploy-stable-archive-keyring.gpg
+sha256sum twt-deploy-stable-archive-keyring.gpg
 ```
 
-Expected fingerprint
-
-```text
-1741 0C3B 457E 5742 5728 1551 CFC3 5C53 6A61 C3CF
-```
-
-On a new server, add the signed repository after verifying the fingerprint.
-Use these commands once the first TWT Deploy packages are available in the
-Stable channel. If the repository is already configured, keep its existing
-source and signing key, and start at `sudo apt update`.
+Once verified, add the source when the packages are available in Stable. The `twt-deploy-archive-keyring` dependency
+supplies the keyrings and updates them during APT upgrades.
 
 ```sh
-sudo install -D -m 0644 pxe-tools-archive-keyring.gpg /etc/apt/keyrings/pxe-tools-archive-keyring.gpg
+sudo install -D -m 0644 twt-deploy-stable-archive-keyring.gpg /usr/share/keyrings/twt-deploy-stable-archive-keyring.gpg
 sudo tee /etc/apt/sources.list.d/pxe-tools.sources >/dev/null <<'EOF'
 Types: deb
 URIs: https://packages.pxetools.com/apt
 Suites: stable
 Components: main
-Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring.gpg
+Signed-By: /usr/share/keyrings/twt-deploy-stable-archive-keyring.gpg
 EOF
 sudo apt update
 sudo apt install --no-install-recommends twt-deploy
@@ -104,16 +100,24 @@ Open the HTTPS link shown by `setup` and enter the setup code. After
 installing the appliance, you can add the [optional Ansible module](modules/ansible/NATIVE.md)
 with `sudo apt install --no-install-recommends twt-deploy-ansible`.
 
+If the server already uses the old keyring, rerun
+`curl -fsSL https://www.pxetools.com/install.sh | bash`. Keep the
+`bash -s -- --test` option for Test.
+
 ### APT Test channel
 
-The Test channel receives a package for each change merged into `main`, before
-it is validated. Use it on a test server only. In the existing APT source, set
-`Suites: test` in a `.sources` file or replace `stable main` with `test main` in a
-`.list` file, then run `sudo apt update`. Keep the repository URL and signing key.
-Keep a single source for the package repository. If your console shows **Paramètres →
-Mises à jour → Canal de mise à jour**, use that setting instead. Going back to
-Stable keeps the installed version until a newer Stable version is available.
-[APT channel guide](docs/apt-channels.md)
+Use Test on a validation server. For a fresh manual installation, follow the
+Stable commands with `Suites: test` and `twt-deploy-test-archive-keyring.gpg` in the
+URL, filename and `Signed-By`. Verify the
+[primary key](packaging/ci/keys/test/primary.txt) and
+[Test subkey](packaging/ci/keys/test/signing.txt) fingerprints and the SHA-256
+of the [Test binary keyring](packaging/ci/keys/test/archive.gpg).
+
+On an installed server, use **Paramètres → Mises à jour → Canal de mise à jour**.
+From the command line, change both the suite and the `Signed-By` path in the
+existing source, then run `sudo apt update`. Keep one source for this repository.
+Switching back to Stable keeps the installed version until a newer Stable
+version becomes available. [APT channel guide](docs/apt-channels.md)
 
 ### Docker Compose on Linux
 

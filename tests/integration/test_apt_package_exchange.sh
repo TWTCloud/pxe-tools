@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "${PXE_GUIDED_DEB:?}" "${PXE_GUIDED_ANSIBLE_DEB:?}" "${PXE_CORE_TRANSITION_DEB:?}" "${PXE_ANSIBLE_TRANSITION_DEB:?}"
+: "${PXE_ARCHIVE_KEYRING_DEB:?}" "${PXE_GUIDED_DEB:?}" "${PXE_GUIDED_ANSIBLE_DEB:?}" "${PXE_CORE_TRANSITION_DEB:?}" "${PXE_ANSIBLE_TRANSITION_DEB:?}"
 : "${PXE_FRESH_APT_IMAGE:?}"
 work=$(mktemp -d)
 container=pxe-exchange-$$
@@ -45,6 +45,7 @@ for package in "pxe-tools_0.1.0-beta71_$arch.deb" pxe-tools-ansible_0.1.0-beta71
     printf '%s  %s\n' "$sha" "$work/old/$package" | sha256sum -c -
 done
 cp "$PXE_GUIDED_DEB" "$work/repo/core.deb"
+cp "$PXE_ARCHIVE_KEYRING_DEB" "$work/repo/keyring.deb"
 cp "$PXE_GUIDED_ANSIBLE_DEB" "$work/repo/module.deb"
 cp "$PXE_CORE_TRANSITION_DEB" "$work/repo/core-transition.deb"
 cp "$PXE_ANSIBLE_TRANSITION_DEB" "$work/repo/module-transition.deb"

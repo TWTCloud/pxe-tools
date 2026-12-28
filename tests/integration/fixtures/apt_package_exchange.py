@@ -194,7 +194,7 @@ def apt_exchange(*args, env=None):
 
 
 def assert_exchange(version, *, mixed=False, retried=False):
-    for package in (OLD, CORE):
+    for package in (OLD, CORE, 'twt-deploy-archive-keyring'):
         assert installed(package) == version
     if MODULE:
         assert installed(OLD+'-ansible') == (OLD_VERSION if mixed else version)
@@ -375,7 +375,7 @@ def run(scenario, version):
         raise AssertionError('The download was not interrupted')
     elif scenario == 'transition':
         # dpkg reports the deconfigured old package as an error until its transition package arrives.
-        for name in ('core', *(['module'] if MODULE else [])):
+        for name in ('keyring', 'core', *(['module'] if MODULE else [])):
             subprocess.run(['dpkg', '--auto-deconfigure', '--install', FIXTURE/f'repo/{name}.deb'], check=False)
         assert installed(CORE) == version
         verify_data()

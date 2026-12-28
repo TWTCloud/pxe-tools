@@ -61,7 +61,8 @@ def validate_tree(root, suite, *, allow_expired=False):
     if suite not in ('stable', 'test'):
         raise ValueError('invalid APT suite')
     validator = runpy.run_path(str(NATIVE / 'prepare-static-apt.py'))['validate']
-    validator(root, channel.KEYRING, channel.PRIMARY, channel.SIGNING,
+    keyring, primary, _ = channel.channel_keys(suite)
+    validator(root, keyring, primary, None,
               suite=suite, allow_expired=allow_expired)
 
 
@@ -134,7 +135,7 @@ def recover_test(destination, operation=None):
 
 def stable_snapshot(destination):
     recovery = runpy.run_path(str(Path(__file__).with_name('worker-snapshot.py')))
-    recovery['recover'](destination, False, key='new', read_only=True)
+    recovery['recover'](destination, False, read_only=True)
     return destination / 'snapshot'
 
 
@@ -194,9 +195,7 @@ def test_plan(work, protected_tip, run_id, source):
 
 
 def stage_assets(stable, test, output, rpm):
-    args = ['python3', str(NATIVE / 'prepare-static-apt.py'), str(stable), str(output),
-            '--keyring', str(channel.KEYRING), '--primary-fingerprint', channel.PRIMARY,
-            '--signing-fingerprint', channel.SIGNING]
+    args = ['python3', str(NATIVE / 'prepare-static-apt.py'), str(stable), str(output)]
     if test is not None:
         args += ['--test-snapshot', str(test)]
     subprocess.run(args, check=True)
