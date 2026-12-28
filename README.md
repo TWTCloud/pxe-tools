@@ -54,7 +54,8 @@ and the [Windows Server guide](docs/windows-server.md).
 - Accounts with permissions, API tokens, and OpenID Connect sign-in. OpenID
   Connect is tested with Keycloak only.
 - With the Ansible module, a playbook can run after a Debian or Windows Server
-  installation.
+  installation. After a timeout, check that work on the target has finished
+  before retrying. [Ansible module guide](modules/ansible/NATIVE.md)
 
 ## Install
 

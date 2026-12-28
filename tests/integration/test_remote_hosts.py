@@ -322,7 +322,7 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
         with patch.multiple(worker, PLAYBOOK_TIMEOUT_S=1, PLAYBOOK_STOP_GRACE_S=1):
             done = self.run_job('provision')
         self.assertEqual(done['status'], 'failed')
-        self.assertIn(worker.PLAYBOOK_TIMED_OUT, done['message'])
+        self.assertIn('Une commande déjà lancée sur « vps-1 » peut encore être en cours.', done['message'])
 
     def test_what_the_server_prints_is_cleaned_and_bounded(self):
         (self.home / 'answer').write_text(READY + 'pxe:os_name="\x1b[2J' + 'x' * 500 + '"\npxe:state=ready\n')

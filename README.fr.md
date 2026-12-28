@@ -56,7 +56,8 @@ et le [guide Windows Server](docs/windows-server.md).
 - Comptes avec droits, jetons d’API et connexion OpenID Connect. OpenID Connect
   est essayé avec Keycloak seulement.
 - Avec le module Ansible, un playbook peut s’exécuter après une installation de
-  Debian ou de Windows Server.
+  Debian ou de Windows Server. Après un dépassement de délai, vérifiez que les
+  tâches sont terminées sur la cible avant de relancer. [Guide du module Ansible](modules/ansible/NATIVE.md)
 
 ## Installation
 

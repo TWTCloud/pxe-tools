@@ -64,10 +64,13 @@ déléguées à un autre hôte, de collecte de faits (`setup`) ou locales (`debu
 pour cela son greffon `pxe_provision_receipt` devant les chemins de greffons
 que donne `ansible-config` : ceux de l’`ansible.cfg` du dépôt restent chargés.
 
-Un playbook encore en cours au bout de 30 minutes est arrêté avec tous les
-processus qu’il a lancés sur le serveur, et son exécution passe en échec, après
-une installation comme à la relance. Cette limite n’arrête rien sur la machine
-cible : une commande qui y est déjà lancée peut encore s’y terminer.
+Au bout de 30 minutes, TWT Deploy arrête les processus du playbook sur son
+serveur et marque l’exécution en échec, après une installation comme à la
+relance. Une commande déjà lancée sur la cible peut continuer sous Debian,
+Enterprise Linux ou Windows Server. Consultez le journal Ansible, puis
+vérifiez sur la cible que la tâche est terminée avant de relancer. Si le
+playbook a délégué la tâche, vérifiez l’hôte où elle a été lancée. Laissez
+toute mise à jour en cours se terminer.
 
 Le nom d’hôte d’un appareil doit être celui d’une machine de l’inventaire :
 le playbook n’agit que sur elle. Il ne contient que des lettres, chiffres, `.`,
