@@ -1052,6 +1052,12 @@ fn another_person_signed_in_at_the_provider_is_asked_to_identify_again_once() {
     assert_eq!(bench.session_user(&refused), None);
 }
 
+#[test]
+fn a_second_answer_for_another_person_names_the_cause() {
+    let reply = refused(&one_auth::Error::WrongAccount);
+    assert!(matches!(reply.extensions().get::<Outcome>(), Some(Outcome::Failed("person"))));
+}
+
 #[tokio::test]
 async fn the_last_local_administrator_keeps_password_access() {
     let bench = confirmation_bench();

@@ -1087,9 +1087,9 @@ pub(super) fn finish_oidc_sign_in(
             return Some(OidcStep::Confirm(provider, flow));
         }
         return reply(oidc::failure(
-            "invalid",
+            "expired",
             StatusCode::BAD_REQUEST,
-            "La confirmation des groupes est invalide ou a expiré. Si une autre personne est connectée chez ce fournisseur d’identité, déconnectez-la, puis recommencez.",
+            "La confirmation des groupes est invalide ou a expiré. Recommencez la connexion.",
         ));
     }
 

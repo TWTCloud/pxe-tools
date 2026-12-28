@@ -11,6 +11,7 @@ const ECHECS = {
   denied: "L’annuaire a refusé la connexion",
   expired: "Cette tentative n’est plus valable",
   invalid: "La réponse reçue est inutilisable",
+  person: "Une autre personne est connectée",
   changed: "Votre compte vient de changer",
   busy: "La console est occupée",
   groups: "Vos groupes sont illisibles",

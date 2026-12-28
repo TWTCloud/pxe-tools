@@ -40,6 +40,7 @@ const CAUSES: Record<Cause, { titre: string; texte: string; recommencer?: boolea
   denied: { titre: "L’annuaire a refusé la connexion", texte: "Votre organisation ne vous autorise peut-être pas à ouvrir PXE Tools. Voyez avec la personne qui gère ces accès.", recommencer: true },
   expired: { titre: "Cette tentative n’est plus valable", texte: "Elle a expiré, a déjà servi, ou a commencé dans un autre navigateur.", recommencer: true },
   invalid: { titre: "La réponse reçue est inutilisable", texte: "Recommencez. Si cela se répète, un administrateur doit vérifier le réglage de l’annuaire.", recommencer: true },
+  person: { titre: "Une autre personne est connectée", texte: "Une session est déjà ouverte chez cet annuaire pour quelqu’un d’autre. Fermez-la, puis recommencez.", recommencer: true },
   groups: { titre: "Vos groupes sont illisibles", texte: "PXE Tools en déduit vos droits. Un administrateur doit corriger la liste de groupes envoyée par l’annuaire." },
   disabled: { titre: "Votre compte est désactivé", texte: "Un administrateur de PXE Tools peut le réactiver, dans Réglages, Comptes et droits." },
   changed: { titre: "Votre compte vient de changer", texte: "Il a été modifié pendant la connexion. Recommencez.", recommencer: true },

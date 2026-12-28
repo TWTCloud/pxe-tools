@@ -484,26 +484,7 @@ impl SignIn {
             }),
             Err(error) => {
                 eprintln!("OIDC sign-in with {provider} refused: {error}");
-                Err(match error {
-                    one_auth::Error::Denied { .. } => {
-                        failure("denied", StatusCode::FORBIDDEN, "Le fournisseur d’identité a refusé la connexion.")
-                    }
-                    one_auth::Error::Unreachable { .. }
-                    | one_auth::Error::Status { .. }
-                    | one_auth::Error::Unreadable { .. } => failure("unreachable", StatusCode::BAD_GATEWAY, UNREACHABLE),
-                    // Unreadable groups refuse the sign-in rather than grant none: the rights
-                    // they carry must not lapse or linger because of a broken mapping.
-                    one_auth::Error::InvalidGroups => failure(
-                        "groups",
-                        StatusCode::FORBIDDEN,
-                        "Les groupes transmis par le fournisseur d’identité sont illisibles : la connexion est refusée. Un administrateur doit corriger le fournisseur (liste de noms attendue ; Entra ID n’en transmet plus au-delà de 200).",
-                    ),
-                    _ => failure(
-                        "invalid",
-                        StatusCode::BAD_REQUEST,
-                        "La réponse du fournisseur d’identité est invalide. Recommencez la connexion.",
-                    ),
-                })
+                Err(refused(&error))
             }
         }
     }
@@ -595,6 +576,35 @@ pub(super) enum Outcome {
     Failed(&'static str),
     Unknown(String),
     Opened(String),
+}
+
+/// The page shown when a provider's answer is not accepted.
+fn refused(error: &one_auth::Error) -> Reply {
+    match error {
+        one_auth::Error::Denied { .. } => {
+            failure("denied", StatusCode::FORBIDDEN, "Le fournisseur d’identité a refusé la connexion.")
+        }
+        one_auth::Error::Unreachable { .. }
+        | one_auth::Error::Status { .. }
+        | one_auth::Error::Unreadable { .. } => failure("unreachable", StatusCode::BAD_GATEWAY, UNREACHABLE),
+        // Unreadable groups refuse the sign-in rather than grant none: the rights
+        // they carry must not lapse or linger because of a broken mapping.
+        one_auth::Error::InvalidGroups => failure(
+            "groups",
+            StatusCode::FORBIDDEN,
+            "Les groupes transmis par le fournisseur d’identité sont illisibles : la connexion est refusée. Un administrateur doit corriger le fournisseur (liste de noms attendue ; Entra ID n’en transmet plus au-delà de 200).",
+        ),
+        one_auth::Error::WrongAccount => failure(
+            "person",
+            StatusCode::BAD_REQUEST,
+            "Une autre personne est connectée chez ce fournisseur d’identité. Déconnectez-la, puis recommencez.",
+        ),
+        _ => failure(
+            "invalid",
+            StatusCode::BAD_REQUEST,
+            "La réponse du fournisseur d’identité est invalide. Recommencez la connexion.",
+        ),
+    }
 }
 
 pub(super) fn failure(cause: &'static str, status: StatusCode, message: &str) -> Reply {
