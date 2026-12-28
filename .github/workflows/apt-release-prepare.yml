@@ -33,7 +33,7 @@ jobs:
       ready: ${{ steps.manifest.outputs.ready }}
       prepared: ${{ steps.recovery.outputs.prepared }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -251,7 +251,7 @@ jobs:
             "${module_args[@]}" "${arm_args[@]}"
       - name: Retain signed snapshot for publication
         if: steps.manifest.outputs.ready == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pxe-apt-snapshot
           path: ${{ runner.temp }}/candidate/
@@ -268,10 +268,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pxe-apt-snapshot
           path: ${{ runner.temp }}/candidate
@@ -291,7 +291,7 @@ jobs:
           args=()
           if [[ -d "$test_snapshot" ]]; then args=(--test "$test_snapshot"); fi
           python3 packaging/ci/apt_channel_publish.py stage "$RUNNER_TEMP/candidate/snapshot" "$RUNNER_TEMP/assets" "${args[@]}"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
       - name: Test Worker bundle without deployment

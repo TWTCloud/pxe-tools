@@ -2,7 +2,7 @@
 
 use super::{catalog_rejection, invalid, ROUTE, TRANSFERS};
 use crate::{
-    connect, iso_storage, media,
+    connect, imported_media::MediaKey, iso_storage, media,
     web::{
         admin::escape,
         setup::redirect,
@@ -64,6 +64,10 @@ pub(super) fn series(db: &Connection, root: &Path) -> Result<Vec<CatalogSeries>,
             }
             offered += 1;
             if let Some(job) = jobs.get(&(version.to_owned(), language.to_owned())) {
+                let removed = match &job.iso_sha256 {
+                    Some(sha) => MediaKey::WindowsIso(sha.clone()).removed_since(db, job.id)?,
+                    None => false,
+                };
                 let ready_language = job
                     .iso_sha256
                     .as_deref()
@@ -71,7 +75,7 @@ pub(super) fn series(db: &Connection, root: &Path) -> Result<Vec<CatalogSeries>,
                 ready += usize::from(ready_language);
                 preparing |= job.status == "running";
                 pending |= job.status == "pending";
-                failed |= !ready_language && matches!(job.status.as_str(), "failed" | "success");
+                failed |= !ready_language && !removed && matches!(job.status.as_str(), "failed" | "success");
             }
         }
         let state = match (preparing, pending, ready, failed) {

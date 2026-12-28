@@ -2,7 +2,9 @@
 
 use super::{catalog_rejection, invalid, REDHAT_ROUTE, TRANSFERS};
 use crate::{
-    connect, iso_storage,
+    connect,
+    imported_media::{self, MediaKey},
+    iso_storage,
     media::{self, RhelDvd},
     web::{
         admin::escape,
@@ -25,6 +27,7 @@ const UNAVAILABLE: &str = "Choisissez un DVD de la liste du catalogue RHEL.";
 pub(super) fn series(db: &Connection) -> Result<Vec<CatalogSeries>, ErrorBox> {
     let root = iso_storage::http_root();
     let jobs = media::rhel_job_states(db)?;
+    let removing = imported_media::removing(db)?;
     let mut versions = Vec::<CatalogVersion>::new();
     for dvd in &media::RHEL_DVDS {
         if versions.last().is_none_or(|row| row.version != dvd.version) {
@@ -35,10 +38,15 @@ pub(super) fn series(db: &Connection) -> Result<Vec<CatalogSeries>, ErrorBox> {
                 cells: [None, None],
             });
         }
-        let job = jobs.get(dvd.sha256).map(|(_, status)| status.as_str());
+        let key = MediaKey::Rhel(dvd.sha256.into());
+        let job = match jobs.get(dvd.sha256) {
+            Some((job, status)) if !key.removed_since(db, *job)? => Some(status.as_str()),
+            _ => None,
+        };
         let state = match job {
             Some("pending") => CatalogState::Pending,
             Some("running") => CatalogState::Preparing,
+            _ if removing.contains(&key) => CatalogState::Deleting,
             _ if rhel_catalog_ready(&root, dvd) => CatalogState::Downloaded,
             Some("failed" | "success") => CatalogState::Failed,
             _ => CatalogState::Available,

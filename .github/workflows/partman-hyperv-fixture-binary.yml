@@ -24,7 +24,7 @@ jobs:
       # A branch or short SHA could move between the request and the build.
       - name: Require a full commit SHA
         run: '[[ "$PXE_SOURCE" =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.PXE_SOURCE }}
           persist-credentials: false
@@ -65,7 +65,7 @@ jobs:
           } > "$manifest"
           cd "$fixture"
           sha256sum --check SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pxe-hyperv-rust-amd64
           path: ${{ runner.temp }}/pxe-hyperv-fixture/

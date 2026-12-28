@@ -51,6 +51,19 @@ reconstruit les chargeurs et les menus avant d’annoncer la nouvelle adresse.
 Si l’interface est absente ou si plusieurs adresses sont possibles, la console
 reste disponible et indique que le démarrage PXE est suspendu.
 
+## Réserver un réseau au démarrage PXE
+
+Le démarrage par le réseau n'identifie pas les appareils par un secret et ses échanges
+(noyau, menus, scripts et réponses d'installation) ne sont pas chiffrés. Réservez-lui un
+réseau ou un VLAN où seuls se branchent les appareils à installer et ce serveur, et
+n'activez ce réseau que pendant les opérations si d'autres personnes y ont accès.
+
+PXE Tools compare la carte réseau qui répond avec celles relevées par l'inventaire de
+l'appareil. En cas d'écart, la demande est refusée et le journal de l'appareil l'indique :
+
+- après un changement de carte réseau, supprimez la fiche puis relancez l'inventaire ;
+- avec un relais DHCP, cette comparaison ne s'applique pas : réservez un réseau séparé.
+
 ## Console et services de démarrage
 
 Sur une instance neuve, `sudo pxe-tools setup` fournit un lien HTTPS vers

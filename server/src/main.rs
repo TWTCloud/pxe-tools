@@ -11,6 +11,7 @@ mod dhcp_server;
 mod disk_identity;
 mod grub;
 mod images;
+mod imported_media;
 mod install;
 mod iso_storage;
 mod instance_secrets;
@@ -417,9 +418,22 @@ fn handle(
         ) => {
             let args = parse_query(query.as_bytes());
             let mut db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            // Ces demandes viennent de l’appareil, sur son réseau de démarrage.
+            if matches!(path, "/api/discovery" | "/api/discovery-action" | "/api/machine-ready")
+                && !(ip.is_some_and(|ip| ip.is_loopback() || is_mapped_loopback(ip))
+                    || in_subnet(ip, &request.subnet(&db)?))
+            {
+                return json_response(failure(403, "forbidden"));
+            }
             if path == "/api/discovery" {
                 let phase = param(&args, "phase");
                 if !phase.is_empty() && phase != "0" {
+                    if pxe::neighbor::refused(&db, ip, param(&args, "mac"))? {
+                        return json_response(failure(403, "unknown network card"));
+                    }
+                    if pxe::shared_card(&db, param(&args, "mac"))? {
+                        return json_response(failure(409, "network card shared by several devices"));
+                    }
                     let body = pxe::discovery_phase(&mut db, phase, param(&args, "mac"))?;
                     return json_response(Ok((200, body)));
                 }
@@ -481,6 +495,14 @@ fn handle(
             let result = match path {
                 "/api/discovery" => {
                     discovery::report(&mut db, ip, &body, arg(&form, "b64"), arg(&args, "b64"))
+                }
+                "/api/discovery-action" | "/api/machine-ready"
+                    if pxe::neighbor::refused(&db, ip, mac)? =>
+                {
+                    failure(403, "unknown network card")
+                }
+                "/api/machine-ready" if pxe::shared_card(&db, mac)? => {
+                    failure(409, "network card shared by several devices")
                 }
                 "/api/discovery-action" => discovery::poll(&mut db, mac),
                 "/api/install-start" => install::start(
@@ -640,8 +662,8 @@ fn handle(
             let db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             let status = install::phase_for_request(
                 &db,
+                bearer(request),
                 param(&args, "task"),
-                decimal(param(&args, "id")),
                 param(&args, "mac"),
                 param(&args, "phase"),
                 arg(&args, "status").unwrap_or("running"),
@@ -706,7 +728,7 @@ fn handle(
             )
         }
         (Method::Get, path) if path.starts_with("/pxe/postboot/") => {
-            let db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             serve_postboot(&db, ip, path, request.network, &request.subnet(&db)?)
         }
         (method, path) => Ok(not_found(&method, path)),
@@ -736,6 +758,10 @@ fn serve_postboot(
     let id = decimal(id);
     if id <= 0 || !in_subnet(ip, subnet) || !install::application_file_allowed(db, id)? {
         return Ok(not_found());
+    }
+    let machine = db.query_row("SELECT machine_id FROM actions WHERE id = ?", [id], |row| row.get(0))?;
+    if pxe::neighbor::foreign(db, ip, machine)? {
+        return Ok(response(403, TEXT, pxe::neighbor::REFUSED));
     }
     let root = std::env::var_os("POSTBOOT_OUTPUT_DIR")
         .map(std::path::PathBuf::from)

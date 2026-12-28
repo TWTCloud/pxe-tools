@@ -4,7 +4,7 @@
  */
 import type { ComponentType } from "react";
 import type {
-  AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
+  AffectationWindows, AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
   ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, ConfirmationPartition, DemandePartition, ModelePropose, NouveauModele,
   VerificationPartition, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
@@ -38,6 +38,11 @@ export interface Source {
   commander(id: string, commande: Commande): Promise<DemandeAcceptee>;
   /** Annule la demande en attente (redémarrage, arrêt, récupération). */
   annulerDemande(id: string): Promise<void>;
+  /** L’écran d’un appareil en découverte affiche un bandeau pendant une minute. */
+  identifier(id: string): Promise<void>;
+  retirerReservation(id: string): Promise<void>;
+  affectationWindows(id: string): Promise<AffectationWindows>;
+  retirerWindows(id: string): Promise<void>;
   testerDisques(id: string, test: TestDisques): Promise<OperationCreee>;
   annulerTest(id: string): Promise<void>;
   effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
@@ -73,6 +78,8 @@ export interface Source {
   activerSysteme(id: string, enabled: boolean): Promise<void>;
   telechargerSysteme(id: string): Promise<void>;
   supprimerSysteme(id: string): Promise<void>;
+  usagesMedia(cle: string): Promise<UsagesSysteme>;
+  retirerMedia(cle: string): Promise<void>;
   preparerService(): Promise<void>;
   catalogue(): Promise<Catalogue>;
   choisirImages(images: string[]): Promise<void>;
@@ -127,6 +134,8 @@ export interface Source {
   essayerPort(port: number): Promise<PortConsole>;
   annulerEssai(): Promise<PortConsole>;
   /** Rejette avec une erreur 404 quand les mises à jour ne passent pas par les paquets (conteneur). */
+  /** Le serveur ne cherche que si le réglage le demande et que la dernière recherche est ancienne. */
+  verifierMisesAJour(): Promise<void>;
   misesAJour(): Promise<EtatMisesAJour>;
   rechercherMisesAJour(): Promise<unknown>;
   installerMisesAJour(plan: string): Promise<unknown>;

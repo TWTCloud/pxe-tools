@@ -34,3 +34,18 @@ test("une empreinte mal formée bloque l’envoi et s’explique", async ({ page
   await empreinte.fill("0".repeat(64));
   await expect(fenetre.getByRole("button", { name: "Envoyer" })).toBeEnabled();
 });
+
+for (const { nom, origine } of [
+  { nom: "Windows", origine: "Évaluation de Windows Server, chez Microsoft" },
+  { nom: "Red Hat Enterprise Linux", origine: "Chez Red Hat, avec mon jeton" },
+])
+  test(`« ${origine} » : le choix tient à 320 px, et rien ne part incomplet`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 720 });
+    await ouvrir(page, "/systemes/catalogue", "Catalogue");
+    await page.getByRole("button", { name: `Ajouter ${nom}` }).click();
+    const fenetre = page.getByRole("dialog", { name: `Ajouter ${nom}` });
+    await fenetre.getByRole("radio", { name: origine }).click();
+    await expect(fenetre.getByRole("checkbox").first()).toBeVisible();
+    await sansDebordement(page);
+    await expect(fenetre.getByRole("button", { name: "Télécharger et préparer" })).toBeDisabled();
+  });

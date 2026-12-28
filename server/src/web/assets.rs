@@ -20,8 +20,26 @@ use std::{
 use tokio::{
     fs::{self, File},
     io::{AsyncReadExt, AsyncSeekExt},
+    sync::Semaphore,
+    task::{spawn_blocking, JoinError},
 };
 use tokio_util::io::ReaderStream;
+
+/// The blocking threads that ISO requests may hold while their volume has not answered. The
+/// others stay free for menus, answer files and static files before it is known to be mute.
+static ISO_THREADS: Semaphore = Semaphore::const_new(6);
+
+async fn on_iso_thread<T: Send + 'static>(
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, JoinError> {
+    let permit = ISO_THREADS.acquire().await.expect("never closed");
+    // The thread keeps the permit even if the request is given up meanwhile.
+    spawn_blocking(move || {
+        let _permit = permit;
+        read()
+    })
+    .await
+}
 
 pub(super) struct Assets {
     root: PathBuf,
@@ -246,9 +264,7 @@ impl Assets {
         let result = if mime == "application/x-iso9660-image" {
             let root = self.root.clone();
             let image = base.join(path).parent()?.to_owned();
-            match tokio::task::spawn_blocking(move || crate::iso_storage::open_retained(&root, &image))
-                .await
-            {
+            match on_iso_thread(move || crate::iso_storage::open_retained(&root, &image)).await {
                 Ok(Ok(Some(iso))) => {
                     let size = iso.len();
                     Some((Content::Retained(iso), size))
@@ -325,7 +341,7 @@ fn verified(iso: RetainedIso, start: u64, length: u64) -> impl Stream<Item = std
     futures_util::stream::iter(start / BLOCK..end.div_ceil(BLOCK)).then(move |index| {
         let iso = iso.clone();
         async move {
-            let block = tokio::task::spawn_blocking(move || iso.block(index))
+            let block = on_iso_thread(move || iso.block(index))
                 .await
                 .map_err(std::io::Error::other)?
                 .inspect_err(|error| eprintln!("Unable to serve a retained ISO: {error}"))?;

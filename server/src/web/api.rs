@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+mod ansible;
 #[cfg(test)]
 mod tests;
 
 use super::{
     access::{self, Bearer, Permission},
     activity, console_api,
+    device_ansible,
     device_operations::Operation,
     devices::{self, deployment, Refusal},
     jobs::json_reply,
@@ -21,7 +23,7 @@ use hyper::{
     Method, StatusCode,
 };
 use rusqlite::{params, Connection, OpenFlags, Row, Transaction, TransactionBehavior};
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use std::{path::Path, sync::Arc, time::Duration};
 use tokio::time::timeout;
@@ -91,6 +93,14 @@ enum Action {
     Follow,
     Cancel,
     Describe,
+    RemoteHosts,
+    RemoteHost,
+    AddRemoteHost,
+    VerifyRemoteHost,
+    RunRemoteHost,
+    RemoteRuns,
+    RemoteRun,
+    DeviceAnsible(device_ansible::Action),
 }
 
 struct Route {
@@ -111,6 +121,10 @@ const fn post(path: &'static str, permissions: &'static [Permission], action: Ac
 /// Le suivi montre qui a demandé et ce que l’appareil a signalé. Avec la seule lecture de
 /// l’activité, un jeton émis avant l’ouverture des installations y aurait gagné un accès.
 const FOLLOW: &[Permission] = &[Permission::ActivityRead, Permission::Deploy];
+
+/// Jouer un playbook sur un serveur distant. Le droit Ansible seul ne concernait jusqu’ici que les
+/// machines installées par PXE Tools : il n’ouvre pas ces serveurs.
+const RUN_REMOTE: &[Permission] = &[Permission::RemoteRead, Permission::Ansible];
 
 /// Toutes les adresses de l’API, avec les droits que chacune demande.
 static ROUTES: &[Route] = &[
@@ -133,19 +147,28 @@ static ROUTES: &[Route] = &[
     get("jobs/{id}", &[Permission::JobsRead], Action::Get(Resource::Jobs)),
     get("images", &[Permission::ImagesRead], Action::List(Resource::Images)),
     get("images/{id}", &[Permission::ImagesRead], Action::Get(Resource::Images)),
+    post("devices/{id}/ansible/redeploy", &[Permission::Ansible], Action::DeviceAnsible(device_ansible::Action::Redeploy)),
+    post("devices/{id}/ansible/retry", &[Permission::Ansible], Action::DeviceAnsible(device_ansible::Action::Retry)),
+    get("remote-hosts", &[Permission::RemoteRead], Action::RemoteHosts),
+    post("remote-hosts", &[Permission::RemoteAdd], Action::AddRemoteHost),
+    get("remote-hosts/{id}", &[Permission::RemoteRead], Action::RemoteHost),
+    post("remote-hosts/{id}/verify", RUN_REMOTE, Action::VerifyRemoteHost),
+    get("remote-hosts/{id}/runs", &[Permission::RemoteRead], Action::RemoteRuns),
+    post("remote-hosts/{id}/runs", RUN_REMOTE, Action::RunRemoteHost),
+    get("remote-hosts/{id}/runs/{run}", &[Permission::RemoteRead], Action::RemoteRun),
     get("openapi.json", &[], Action::Describe),
 ];
 
 impl Route {
-    /// La route et l’identifiant porté par l’adresse, zéro si elle n’en a pas.
-    fn find(path: &str, method: &Method) -> Result<(&'static Self, i64), StatusCode> {
+    /// La route et les identifiants portés par l’adresse, zéro pour ceux qu’elle n’a pas.
+    fn find(path: &str, method: &Method) -> Result<(&'static Self, [i64; 2]), StatusCode> {
         let path = path.strip_prefix(PREFIX).ok_or(StatusCode::NOT_FOUND)?;
         let wanted = if method == Method::HEAD { &Method::GET } else { method };
         let mut failure = StatusCode::NOT_FOUND;
         for route in ROUTES {
-            if let Some(id) = route.matches(path) {
+            if let Some(ids) = route.matches(path) {
                 if route.method == *wanted {
-                    return Ok((route, id));
+                    return Ok((route, ids));
                 }
                 failure = StatusCode::METHOD_NOT_ALLOWED;
             }
@@ -153,14 +176,14 @@ impl Route {
         Err(failure)
     }
 
-    fn matches(&self, path: &str) -> Option<i64> {
-        let mut id = 0;
+    fn matches(&self, path: &str) -> Option<[i64; 2]> {
+        let mut ids = [0; 2];
         let (mut expected, mut found) = (self.path.split('/'), path.split('/'));
         loop {
             match (expected.next(), found.next()) {
-                (None, None) => return Some(id),
-                (Some("{id}"), Some(segment)) => {
-                    id = segment.parse().ok().filter(|id| *id > 0)?;
+                (None, None) => return Some(ids),
+                (Some(name @ ("{id}" | "{run}")), Some(segment)) => {
+                    ids[usize::from(name == "{run}")] = segment.parse().ok().filter(|id| *id > 0)?;
                 }
                 (Some(expected), Some(found)) if expected == found => {}
                 _ => return None,
@@ -181,6 +204,7 @@ struct Call {
     route: &'static Route,
     token: String,
     id: i64,
+    run: i64,
     page: u32,
     key: Option<String>,
     body: Bytes,
@@ -193,7 +217,7 @@ pub(super) async fn serve(
     catalog: Arc<Catalog>,
 ) -> Result<Reply, ErrorBox> {
     let head = parts.method == Method::HEAD;
-    let (route, id) = match Route::find(parts.uri.path(), &parts.method) {
+    let (route, [id, run]) = match Route::find(parts.uri.path(), &parts.method) {
         Ok(found) => found,
         Err(code) => {
             return error(
@@ -241,7 +265,7 @@ pub(super) async fn serve(
         Bytes::new()
     };
     let key = single(&parts.headers, IDEMPOTENCY_KEY).map(str::to_owned);
-    let call = Call { route, token, id, page, key, body };
+    let call = Call { route, token, id, run, page, key, body };
     let config = config.to_owned();
     let result = tokio::task::spawn_blocking(move || -> Result<Reply, ErrorBox> {
         let path = configured_database(&config).ok_or("SQLite database required")?;
@@ -335,6 +359,14 @@ fn answer(
         },
         Action::Launch => launch(path, call),
         Action::Follow => follow(db, path, bearer, catalog, id),
+        Action::RemoteHosts => ansible::list(db, call.page),
+        Action::RemoteHost => ansible::show(db, id),
+        Action::AddRemoteHost => ansible::add(path, call),
+        Action::VerifyRemoteHost => ansible::verify(path, call),
+        Action::RunRemoteHost => ansible::provision(path, call),
+        Action::RemoteRuns => ansible::runs(db, id, call.page),
+        Action::RemoteRun => ansible::show_run(db, id, call.run),
+        Action::DeviceAnsible(action) => ansible::device(path, call, action),
         Action::Describe => json_reply(StatusCode::OK, serde_json::from_str::<Value>(DESCRIPTION)?),
         Action::Cancel => {
             if !is_empty_object(&call.body) {
@@ -383,51 +415,63 @@ fn created(collection: &str, status: StatusCode, id: i64) -> Result<Reply, Error
     Ok(reply)
 }
 
-fn launch(path: &Path, call: &Call) -> Result<Reply, ErrorBox> {
+/// La clé d’unicité, propre à ce que `purpose` nomme.
+fn unique_key<'a>(call: &'a Call, purpose: &str) -> Result<&'a str, Reply> {
     let Some(key) = call.key.as_deref() else {
-        return Ok(console_api::error(
+        return Err(console_api::error(
             StatusCode::BAD_REQUEST,
             "idempotency_key_required",
-            "Envoyez un en-tête « Idempotency-Key », propre à cette installation.",
+            &format!("Envoyez un en-tête « Idempotency-Key », propre à {purpose}."),
             None,
         ));
     };
     if !(1..=128).contains(&key.len()) || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Ok(console_api::error(
+        return Err(console_api::error(
             StatusCode::BAD_REQUEST,
             "invalid_idempotency_key",
             "La clé d’unicité compte de 1 à 128 caractères ASCII, sans espace.",
             None,
         ));
     }
-    let request = match serde_json::from_slice::<deployment::Request>(&call.body) {
-        Ok(request) => request,
-        Err(error) if error.is_data() => {
-            return Ok(console_api::error(
+    Ok(key)
+}
+
+fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Reply> {
+    let request = serde_json::from_slice::<T>(body).map_err(|error| {
+        if error.is_data() {
+            console_api::error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "invalid_request",
                 &format!("La demande contient un champ inconnu, manquant ou d’un type inattendu : {error}."),
                 None,
-            ))
+            )
+        } else {
+            console_api::error(StatusCode::BAD_REQUEST, "invalid_json", "Le contenu envoyé est illisible.", None)
         }
-        Err(_) => {
-            return Ok(console_api::error(
-                StatusCode::BAD_REQUEST,
-                "invalid_json",
-                "Le contenu envoyé est illisible.",
-                None,
-            ))
-        }
+    })?;
+    // Un tableau se lirait par position : une inversion entre deux champs passerait inaperçue.
+    if body.trim_ascii_start().starts_with(b"{") {
+        Ok(request)
+    } else {
+        Err(unnamed("La demande est un objet JSON, avec le nom de chaque champ."))
+    }
+}
+
+fn unnamed(message: &str) -> Reply {
+    console_api::error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", message, None)
+}
+
+fn launch(path: &Path, call: &Call) -> Result<Reply, ErrorBox> {
+    let key = match unique_key(call, "cette installation") {
+        Ok(key) => key,
+        Err(refusal) => return Ok(refusal),
     };
-    // Un tableau se lirait par position : une inversion entre le modèle et l’image passerait inaperçue.
-    let named: Value = serde_json::from_slice(&call.body)?;
-    if !(named.is_object() && named["disk"].is_object()) {
-        return Ok(console_api::error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_request",
-            "La demande et son disque sont des objets JSON, avec le nom de chaque champ.",
-            None,
-        ));
+    let request: deployment::Request = match parse(&call.body) {
+        Ok(request) => request,
+        Err(refusal) => return Ok(refusal),
+    };
+    if !serde_json::from_slice::<Value>(&call.body)?["disk"].is_object() {
+        return Ok(unnamed("Le disque est un objet JSON, avec le nom de chaque champ."));
     }
     write(path, call, |tx, bearer| {
         let launched = match deployment::launch(tx, bearer, key, &request)? {
@@ -496,8 +540,21 @@ fn item(db: &Connection, resource: &Resource, id: i64) -> Result<Reply, ErrorBox
     }
 }
 
+const SIZE: u32 = 100;
+
+/// Une page d’une collection déjà lue en entier.
+fn paged(items: Vec<Value>, page: u32) -> Result<Reply, ErrorBox> {
+    let pages = items.len().div_ceil(SIZE as usize);
+    let items: Vec<_> = items
+        .into_iter()
+        .skip((page as usize - 1).saturating_mul(SIZE as usize))
+        .take(SIZE as usize)
+        .collect();
+    let next = Some(page).filter(|page| (*page as usize) < pages).map(|page| page + 1);
+    json_reply(StatusCode::OK, json!({"items":items,"page":page,"next_page":next}))
+}
+
 fn list(db: &Connection, resource: &Resource, page: u32) -> Result<Reply, ErrorBox> {
-    const SIZE: u32 = 100;
     let mut query = db.prepare(&format!(
         "{} ORDER BY id DESC LIMIT ?1 OFFSET ?2",
         resource.query()

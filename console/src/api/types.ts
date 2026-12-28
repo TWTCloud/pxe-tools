@@ -14,6 +14,8 @@ export type Permission =
   | "disks.diagnose"
   | "disks.wipe"
   | "ansible.run"
+  | "remote_hosts.read"
+  | "remote_hosts.write"
   | "activity.read"
   | "activity.close"
   | "jobs.read"
@@ -112,6 +114,8 @@ export type EtatAppareil =
 /** Ce que la coquille et la recherche affichent d’un appareil. */
 export interface AppareilResume {
   id: string;
+  /** Le numéro d’appareil, affiché (« Appareil 42 », `#42`) sur la machine en découverte et tapé dans la recherche. */
+  number: number;
   hostname: string | null;
   mac: string;
   /** Adresse relevée au dernier inventaire. */
@@ -160,8 +164,9 @@ export interface AppareilListe extends AppareilResume {
 }
 
 /**
- * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série),
- * `group` (une clé de `counts`), `state` (un `EtatAppareil`), `sort` (`state`, `name`, `recent`),
+ * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série ; `#42` ne
+ * retient que l’appareil 42, `42` le place en tête), `group` (une clé de `counts`), `state` (un `EtatAppareil`),
+ * `sort` (`state`, `name`, `recent`, `seen` : dernière apparition),
  * `page`, `per_page` (25, 50 ou 100). Une valeur inconnue est ignorée.
  */
 export interface ListeAppareils {
@@ -189,7 +194,7 @@ export interface RequeteListe {
   q?: string;
   group?: "ready" | "attention" | "running" | "installed" | "failed";
   state?: EtatAppareil;
-  sort: "state" | "name" | "recent";
+  sort: "state" | "name" | "recent" | "seen";
   page: number;
   per_page: number;
 }
@@ -220,6 +225,8 @@ export interface ActionsAppareil {
   rediscover: ActionAppareil | null;
   rescue: ActionAppareil | null;
   rescue_exit: ActionAppareil | null;
+  /** « Identifier » : permis pour un appareil en découverte seulement ; son écran affiche alors un bandeau. */
+  identify: ActionAppareil | null;
   disktest: ActionAppareil | null;
   cancel_disktest: ActionAppareil | null;
   wipe: ActionAppareil | null;
@@ -282,8 +289,11 @@ export interface DisqueAppareil {
   transport: string | null;
   rotational: boolean | null;
   size_bytes: number | null;
-  /** Identité qui permet de viser ce disque sans se tromper. */
-  identity: { kind: "serial" | "wwid"; value: string | null; status: "valid" | "ambiguous" | "missing" };
+  /**
+   * Identité qui permet de viser ce disque sans se tromper. `single` : le seul disque de l’appareil, sans numéro de
+   * série ni WWID ; `value` est alors sa taille en octets, à renvoyer telle quelle mais pas à montrer.
+   */
+  identity: { kind: "serial" | "wwid" | "single"; value: string | null; status: "valid" | "ambiguous" | "missing" };
   smart: {
     verdict: "passed" | "failed" | null;
     power_on_hours: number | null;
@@ -446,7 +456,7 @@ export interface HistoriqueAppareil {
         ended_at: string | null;
       }[]
     | null;
-  /** Par disque identifié par son numéro de série ; les vingt derniers tests de chacun. */
+  /** Par disque identifié par son numéro de série ou son WWID ; les vingt derniers tests de chacun. */
   disk_history: {
     serial: string;
     path: string;
@@ -521,7 +531,7 @@ export type ModeTest =
   | "badblocks_long_rw";
 
 /*
- * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est un numéro de série
+ * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est
  * valide : `${path}:${identity.value}`.
  */
 
@@ -734,7 +744,7 @@ export interface DemandePartition {
   network_scope?: "cards";
   /** L’adresse MAC, sans deux-points, de la carte principale. */
   network_primary?: string;
-  /** `wipe_disk_N` : « mode:chemin:numéro de série ». `opt_…` : un réglage fin. `net_<MAC>_…` : une carte. */
+  /** `wipe_disk_N` : « mode:chemin:identité ». `opt_…` : un réglage fin. `net_<MAC>_…` : une carte. */
   [champ: `wipe_disk_${number}` | `opt_${string}` | `net_${string}`]: string;
 }
 
@@ -867,8 +877,8 @@ export interface VerificationGroupee {
     reasons: string[];
     disks: { path: string; serial: string; size_mb: number }[];
     pre_wipe: { name?: string; mode?: string }[];
-    /** Réseau du modèle, tel que le moteur l’appliquera. */
-    network?: unknown;
+    /** Une ligne par carte quand le modèle fixe une adresse, un VLAN ou un agrégat ; vide sinon. */
+    network_lines: string[];
     fingerprint?: string;
   }[];
   ready_count: number;
@@ -1078,6 +1088,22 @@ export interface Systeme {
   actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
 }
 
+/** Un média de Proxmox VE, Red Hat ou Windows présent sur le serveur, même incomplet. */
+export interface MediaImporte {
+  /** Reprise telle quelle dans l’adresse de l’API : `proxmox/9.2-1/amd64`. */
+  key: string;
+  family: "proxmox" | "rhel" | "windows";
+  title: string;
+  version: string | null;
+  arch: string;
+  editions: string[];
+  state: "ready" | "missing" | "deleting";
+  /** Place rendue par son retrait. */
+  size_bytes: number | null;
+  /** `null` : le compte n’a pas ce droit, ou le retrait est déjà demandé. */
+  delete: ActionSysteme | null;
+}
+
 export interface PreparationMedia {
   job: string;
   title: string;
@@ -1090,7 +1116,7 @@ export interface PreparationMedia {
 
 export interface Systemes {
   images: Systeme[];
-  windows: { title: string; editions: string[] }[];
+  media: MediaImporte[];
   preparations: PreparationMedia[];
   service: { version: string; state: "ready" | "preparing" | "failed" | "pending"; job: string | null } | null;
   active: boolean;
@@ -1182,6 +1208,8 @@ export interface OffresMedias {
     versions: { version: string; state: EtatCatalogue; languages: string[] }[];
     languages: { code: string; label: string }[];
   };
+  /** Hôtes autorisés en plus de ceux de Microsoft pour un import par lien. */
+  hosts: string[];
 }
 
 export interface ImportMedia {
@@ -1235,6 +1263,8 @@ export interface FicheModele {
   ansible: { role: string; vars: string } | null;
   git: { configured: boolean; conflict: string | null };
   devices: number;
+  /** Les images qui manquent pour installer ce modèle, à demander au catalogue. Nul s’il ne manque rien. */
+  media: { ready: boolean; missing: { image: string; version: string; arch: string }[] } | null;
 }
 
 export interface Choix {
@@ -1281,6 +1311,8 @@ export interface ReglagesDebian {
     interfaces: { name: string; mac: string }[];
     /** `BIOS` ou `UEFI` ; nul sans appareil de référence. */
     boot_mode: string | null;
+    /** L’adresse MAC de la carte du démarrage PXE ; nulle sans appareil de référence ou sans relevé. */
+    boot_mac: string | null;
   } | null;
 }
 
@@ -1443,7 +1475,7 @@ export interface ReglagesAnsible {
     token_saved: boolean;
   };
   /** Nul si aucune approbation n’est exigée. */
-  approval: { candidate: SourcesAApprouver | null } | null;
+  approval: { candidate: SourcesAApprouver | null; variables: VariablesAApprouver[] } | null;
   /** Un mot de passe du coffre attend la prochaine exécution. */
   vault_pending: boolean;
 }
@@ -1459,6 +1491,20 @@ export interface SourcesAApprouver {
     /** Ce qui diffère de la dernière approbation ; nul s’il n’y en a pas eu. */
     changes: { added: string[]; modified: string[]; removed: string[] } | null;
   }[];
+}
+
+/** Les variables supplémentaires d’un modèle ou d’un appareil. */
+export interface VariablesAApprouver {
+  playbook: string;
+  /** « modèle … » ou « appareil … ». */
+  used_by: string[];
+  /** L’objet JSON qu’Ansible recevra, ou le texte saisi s’il ne s’approuve pas. Hors ASCII : `\u{…}`. */
+  text: string;
+  /** À renvoyer avec l’approbation : elle ne vaut que pour le texte montré. */
+  digest: string;
+  /** Faux si elles ne forment pas un objet JSON simple. */
+  approvable: boolean;
+  approved: boolean;
 }
 
 export interface SaisieGit {

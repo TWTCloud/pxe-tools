@@ -252,6 +252,28 @@ async fn les_choix_d_installation_suivent_le_contrat() {
 }
 
 #[tokio::test]
+async fn groupee_montre_l_adresse_fixee_par_le_modele() {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch(
+            r#"UPDATE presets SET network_mode='static',static_ip='192.0.2.80',static_cidr=24,
+                 static_gateway='192.0.2.1',static_dns='192.0.2.1' WHERE id=1;
+               UPDATE machines SET inventory_json=json_set(inventory_json,'$.boot_mac','02:00:00:00:00:07',
+                 '$.interfaces',json('[{"name":"eno1","mac":"02:00:00:00:00:07"}]')) WHERE id=7;"#,
+        )
+        .unwrap();
+    let preview =
+        accepted(&bench, "POST", "/bulk/preflight", json!({"preset_id": "1", "machine_ids": ["7"]}), 200).await;
+    assert_eq!(
+        preview["targets"][0]["network_lines"],
+        json!(["02:00:00:00:00:07 · 192.0.2.80/24 · Passerelle 192.0.2.1 · DNS 192.0.2.1"]),
+        "{preview}"
+    );
+}
+
+#[tokio::test]
 async fn groupee_verifie_les_empreintes() {
     let bench = bench();
     let models = get(&bench, ROOT, "/admin/api/bulk/models").await;

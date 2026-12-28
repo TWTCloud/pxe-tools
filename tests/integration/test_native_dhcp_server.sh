@@ -165,6 +165,10 @@ ip -n "$client_namespace" addr add "$reserved/24" dev pxe-dhcp-peer
 ip netns exec "$client_namespace" curl -fsS --max-time 5 "$seed?mac=$mac" > "$fixture/reserved.cfg"
 grep -Fxq "d-i netcfg/choose_interface select $mac" "$fixture/reserved.cfg"
 if grep -Fq 'netcfg/disable_autoconfig boolean true' "$fixture/reserved.cfg"; then exit 1; fi
+# The other device answers with its own card: the plan is not given to this one.
+test "$(ip netns exec "$client_namespace" curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$seed?mac=02:00:00:63:00:02")" = 403
+ip -n "$client_namespace" link set dev pxe-dhcp-peer address 02:00:00:63:00:02
+ip neigh flush dev "$server_interface"
 ip netns exec "$client_namespace" curl -fsS --max-time 5 "$seed?mac=02:00:00:63:00:02" > "$fixture/fixed.cfg"
 grep -Fxq 'd-i netcfg/disable_autoconfig boolean true' "$fixture/fixed.cfg"
 grep -Fxq 'd-i netcfg/get_ipaddress string 192.0.2.41' "$fixture/fixed.cfg"

@@ -231,6 +231,10 @@ fn handle(
     let Some(machine) = install::machine(&tx, &mac, false)? else {
         return Ok(missing());
     };
+    if pxe::neighbor::foreign(&tx, Some(IpAddr::V4(peer)), machine.id)? {
+        tx.commit()?;
+        return Ok(missing());
+    }
     if !plan.valid()
         || plan.client != peer
         || plan.arch != arch

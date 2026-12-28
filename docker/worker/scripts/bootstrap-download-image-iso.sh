@@ -105,6 +105,11 @@ publish_error() {
         2>/dev/null || true
 }
 
+if ! web_address "$iso_url" || { [ -n "$firmware_url" ] && ! web_address "$firmware_url"; }; then
+    publish_error 'Adresse de téléchargement invalide'
+    exit 1
+fi
+
 human_size() {
     local b="${1:-0}"
     awk -v b="$b" 'BEGIN {
@@ -152,7 +157,7 @@ if [ -z "$iso_size" ] || [ "$iso_size" = "0" ]; then
     iso_size=$(curl -sL --max-time 10 -D - -o /dev/null -H "Range: bytes=0-0" "$iso_url" 2>/dev/null \
         | awk 'tolower($1) == "content-range:" { print $NF }' | awk -F/ '{gsub("\r","",$2); print $2}' | tail -1)
 fi
-iso_size=${iso_size:-0}
+[[ "$iso_size" =~ ^[1-9][0-9]{0,14}$ ]] || iso_size=0
 echo "[download-image-iso]   taille upstream : $(human_size "$iso_size")"
 if [ "$iso_size" -gt "$(( $(stat -f -c '%a*%S' "$iso_stage_dir") ))" ]; then
     publish_error "Espace insuffisant pour télécharger l’image ($(human_size "$iso_size") nécessaires)"
@@ -163,7 +168,9 @@ fi
 # 2. Download avec progress live (50% du job)
 # ------------------------------------------------------------------------
 publish "$label · téléchargement…" 2
-wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" &
+# 16 Gio et 12 h : large marge pour une ISO d'installation.
+( bounded_download 16777216 43200 \
+    wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" ) &
 wget_pid=$!
 
 while kill -0 "$wget_pid" 2>/dev/null; do
@@ -280,7 +287,8 @@ publish "$label · noyau et initrd extraits ($(human_size "$extracted_size"))" 8
 # ------------------------------------------------------------------------
 if [ -n "${firmware_url:-}" ]; then
     publish "$label · téléchargement des pilotes réseau…" 90
-    if wget -q --tries=3 --timeout=60 --connect-timeout=10 -O "$stage_dir/firmware.cpio.gz" "$firmware_url"; then
+    if ( bounded_download 2097152 14400 \
+            wget -q --tries=3 --timeout=60 --connect-timeout=10 -O "$stage_dir/firmware.cpio.gz" "$firmware_url" ); then
         # F-05 : le firmware est un 2e initrd chargé au boot → un cpio trafiqué =
         # exécution de code en initramfs. Vérif obligatoire ; échec = fatal.
         if verify_firmware "$stage_dir/firmware.cpio.gz" "$firmware_url"; then

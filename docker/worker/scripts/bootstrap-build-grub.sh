@@ -56,8 +56,9 @@ fi
 # templates Jinja2 et scripts shell pas encore renommés.
 export PXE_IP ORCHESTRATOR_IP="$PXE_IP"
 
-WORK_DIR="$MOK_DIR"
-EARLY_CFG="$WORK_DIR/grub-early.cfg"
+. "$BOOTSTRAP_SCRIPTS_DIR/lib-mok-dir.sh"
+enter_mok_dir "$MOK_DIR"
+EARLY_CFG=grub-early.cfg
 
 mkdir -p "$TFTP_ROOT"
 
@@ -79,7 +80,7 @@ GRUB_MODULES=(all_video boot cat chain configfile echo efifwsetup efinet ext2 fa
 build_one_arch() {
     local grub_arch="$1" out_name="$2" sign="$3"
     local out_path="$TFTP_ROOT/$out_name"
-    local unsigned="$WORK_DIR/${out_name}.unsigned"
+    local unsigned="${out_name}.unsigned"
     local pkg_dir="$4"
 
     if [ ! -d "$pkg_dir" ]; then
@@ -100,8 +101,8 @@ build_one_arch() {
         echo "[bootstrap-grub] Building $out_name ($grub_arch, TFTP from $PXE_IP)..."
         local -a sbat_args=()
         if [ "$sign" = "1" ]; then
-            python3 "$BOOTSTRAP_SCRIPTS_DIR/extract-grub-sbat.py" "${sbat_source_args[@]}" > "$WORK_DIR/grub-sbat.csv"
-            sbat_args=(--sbat "$WORK_DIR/grub-sbat.csv")
+            python3 "$BOOTSTRAP_SCRIPTS_DIR/extract-grub-sbat.py" "${sbat_source_args[@]}" > grub-sbat.csv
+            sbat_args=(--sbat grub-sbat.csv)
         fi
         "$grub_mkimage" \
             -O "$grub_arch" \
@@ -115,12 +116,12 @@ build_one_arch() {
         if [ "$sign" = "1" ]; then
             echo "[bootstrap-grub] Signing $out_name with MOK..."
             sbsign \
-                --key "$MOK_DIR/MOK.key" \
-                --cert "$MOK_DIR/MOK.pem" \
+                --key MOK.key \
+                --cert MOK.pem \
                 --output "$out_path" \
                 "$unsigned"
             echo "[bootstrap-grub] Verifying signature $out_name..."
-            sbverify --cert "$MOK_DIR/MOK.pem" "$out_path"
+            sbverify --cert MOK.pem "$out_path"
         else
             # A move would keep the work directory's SELinux type, unreadable by dnsmasq.
             cp "$unsigned" "$out_path.new"
@@ -209,7 +210,7 @@ if [[ "$arm_secure_boot" == 1 ]]; then
     module_version=$(cat "$arm_stage/grub.version")
     sbat_source_args=(--signed-efi "$arm_stage/grubnetaa64.efi.signed" --module-version "$module_version")
     build_one_arch arm64-efi grubaa64.efi 1 "$arm_stage/arm64-efi"
-    sbverify --cert "$MOK_DIR/MOK.pem" "$TFTP_ROOT/grubaa64.efi"
+    sbverify --cert MOK.pem "$TFTP_ROOT/grubaa64.efi"
     python3 "$BOOTSTRAP_SCRIPTS_DIR/prepare-debian-shim.py" --publish-pair "$arm_stage" "$TFTP_ROOT" \
         --architecture arm64
 else

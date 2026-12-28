@@ -48,6 +48,8 @@ pub(super) enum Permission {
     SettingsRead = 16,
     SettingsEdit = 17,
     Logs = 18,
+    RemoteRead = 19,
+    RemoteAdd = 20,
     Admin = 62,
 }
 
@@ -94,7 +96,19 @@ const SCOPES: &[(Permission, &str, &str, bool)] = &[
         Ansible,
         "ansible.run",
         "Exécuter des opérations Ansible",
-        false,
+        true,
+    ),
+    (
+        RemoteRead,
+        "remote_hosts.read",
+        "Consulter les serveurs distants",
+        true,
+    ),
+    (
+        RemoteAdd,
+        "remote_hosts.write",
+        "Ajouter des serveurs distants",
+        true,
     ),
     (
         ActivityRead,
@@ -188,6 +202,15 @@ impl Account {
 
     pub(super) fn is_external(&self) -> bool {
         self.external
+    }
+
+    /// Le nom qui désigne ce compte au journal des accès.
+    pub(super) fn recorded_name(&self) -> String {
+        if self.external {
+            format!("sso:{}", self.username)
+        } else {
+            self.username.clone()
+        }
     }
 
     pub(super) fn permission_keys(&self) -> Vec<&'static str> {
@@ -329,12 +352,7 @@ pub(super) fn record(
     action: &str,
     target: &str,
 ) -> rusqlite::Result<()> {
-    let name = if actor.external {
-        format!("sso:{}", actor.username)
-    } else {
-        actor.username.clone()
-    };
-    record_as(db, &name, action, target)
+    record_as(db, &actor.recorded_name(), action, target)
 }
 
 pub(super) fn record_as(
@@ -350,12 +368,12 @@ pub(super) fn record_as(
     Ok(())
 }
 
-/// Les derniers accès, avec leur part pour les actions de l’API : un programme actif ne chasse pas
-/// les changements de comptes, de droits et de jetons de l’écran.
+/// Les derniers accès, avec leur part pour les actions de l’API et des serveurs distants : un
+/// programme actif ne chasse pas les changements de comptes, de droits et de jetons de l’écran.
 pub(super) const RECENT_EVENTS: &str = "access_events WHERE id IN (
-      SELECT * FROM (SELECT id FROM access_events WHERE operation NOT LIKE 'api.%' ORDER BY id DESC LIMIT 30)
+      SELECT * FROM (SELECT id FROM access_events WHERE operation NOT LIKE 'api.%' AND operation NOT LIKE 'remote.%' ORDER BY id DESC LIMIT 30)
       UNION ALL
-      SELECT * FROM (SELECT id FROM access_events WHERE operation LIKE 'api.%' ORDER BY id DESC LIMIT 30))
+      SELECT * FROM (SELECT id FROM access_events WHERE operation LIKE 'api.%' OR operation LIKE 'remote.%' ORDER BY id DESC LIMIT 30))
     ORDER BY id DESC";
 
 fn token_hash(secret: &str) -> [u8; 32] {

@@ -2,7 +2,8 @@
 
 use crate::disk_identity;
 use crate::pxe::{
-    interface_macs, is_php_array, log_event, machine_for_mac, normalize_mac, set_machine_status,
+    card_macs, interface_macs, is_php_array, log_event, machine_for_mac, neighbor, normalize_mac,
+    set_machine_status, shared_card,
 };
 use crate::{failure, ApiResult};
 use base64::{
@@ -20,6 +21,9 @@ const MAX_BASE64: usize = 4 * MAX_JSON.div_ceil(3);
 const CONFLICT: &str = "Conflit de découverte multi-NIC : plusieurs fiches correspondent aux MAC déclarées. Vérifiez leur identité avant rapprochement manuel.";
 
 pub const WAIT_KEY: &str = "discovery_wait_minutes";
+
+/// Code de l’événement qu’écrit « Identifier » : il porte la demande, qui s’éteint avec lui.
+pub const IDENTIFY: &str = "identify_requested";
 
 pub fn wait_minutes(db: &Connection) -> rusqlite::Result<i64> {
     Ok(match crate::setting(db, WAIT_KEY)?.as_str() {
@@ -112,6 +116,19 @@ fn too_deep(value: &Value, depth: usize) -> bool {
         && (depth >= 64 || crate::pxe::array_values(value).any(|item| too_deep(item, depth + 1)))
 }
 
+fn note_first_inventory(
+    db: &Connection,
+    machine: i64,
+    peer: Option<IpAddr>,
+    expected: &str,
+) -> rusqlite::Result<()> {
+    let Some(card) = neighbor::other_card(peer, expected) else {
+        return Ok(());
+    };
+    let message = format!("Premier inventaire reçu de la carte {card}, et non de {expected} : vérifiez-le avant de choisir une action.");
+    log_event(db, machine, "warning", &message, None, None)
+}
+
 pub fn report(
     db: &mut Connection,
     ip: Option<IpAddr>,
@@ -136,6 +153,7 @@ pub fn report(
     let macs: HashSet<_> = std::iter::once(mac.clone())
         .chain(interface_macs(&data["interfaces"]))
         .collect();
+    let peer = ip;
     let ip = ip.map(|ip| ip.to_string());
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let started: String = tx.query_row(
@@ -182,9 +200,24 @@ pub fn report(
                 params![mac, inventory, wait_minutes(&tx)?, boot_arch],
             )?;
             let machine = tx.last_insert_rowid();
+            note_first_inventory(&tx, machine, peer, &mac)?;
             (machine, json!({"status":"created", "machine_id":machine}))
         }
         [(machine, primary, status)] => {
+            let recorded: Option<String> = tx.query_row(
+                "SELECT inventory_json FROM machines WHERE id = ?",
+                [machine],
+                |row| row.get(0),
+            )?;
+            // Le premier inventaire apprend les cartes ; les suivants viennent de l’une d’elles.
+            if !card_macs(recorded.as_deref()).is_empty() {
+                if neighbor::foreign(&tx, peer, *machine)? {
+                    tx.commit()?;
+                    return failure(403, "unknown network card");
+                }
+            } else {
+                note_first_inventory(&tx, *machine, peer, primary)?;
+            }
             tx.execute(
                 "UPDATE machines SET inventory_json = ?, last_seen_at = CURRENT_TIMESTAMP,
                  awaiting_action_until = datetime('now', ? || ' minutes'), boot_arch = COALESCE(?, boot_arch)
@@ -244,6 +277,10 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
         ));
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if shared_card(&tx, &mac)? {
+        tx.commit()?;
+        return failure(409, "network card shared by several devices");
+    }
     let Some(machine) = machine_for_mac(&tx, &mac)? else {
         let minutes = wait_minutes(&tx)?;
         tx.execute(
@@ -251,13 +288,14 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
              VALUES (?,'discovered',CURRENT_TIMESTAMP,datetime('now',? || ' minutes'))",
             params![mac, minutes],
         )?;
-        log_event(&tx, tx.last_insert_rowid(), "warning",
+        let machine = tx.last_insert_rowid();
+        log_event(&tx, machine, "warning",
             "Appareil réinscrit dans l’inventaire après suppression. Choisissez une action ou attendez l’arrêt automatique.",
             None, None)?;
         tx.commit()?;
         return Ok((
             200,
-            json!({"action":"wait","remaining_seconds":minutes * 60}),
+            json!({"action":"wait","remaining_seconds":minutes * 60,"device":machine}),
         ));
     };
     let (action, mut deadline): (Option<String>, Option<String>) = tx.query_row(
@@ -265,7 +303,16 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
         [machine],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    let mut reply = json!({"action":"wait","remaining_seconds":0});
+    let mut reply = json!({"action":"wait","remaining_seconds":0,"device":machine});
+    // Le numéro de la demande : une nouvelle, même pendant le bandeau, ramène la machine sur son écran.
+    if let Some(request) = tx.query_row(
+        "SELECT MAX(id) FROM machine_events WHERE machine_id = ? AND checkpoint = ?
+         AND created_at > datetime('now','-60 seconds')",
+        params![machine, IDENTIFY],
+        |row| row.get::<_, Option<i64>>(0),
+    )? {
+        reply["identify"] = json!(request);
+    }
     if let Some(action) = action.filter(|s| !s.is_empty() && s != "0") {
         tx.execute("UPDATE machines SET next_action = NULL,
                     awaiting_action_until = CASE WHEN ? = 'poweroff' THEN CURRENT_TIMESTAMP END WHERE id = ?",
@@ -441,5 +488,30 @@ mod wait_tests {
         assert_eq!(poll(&mut writer, MAC).unwrap().1["action"], "wait");
         drop(writer);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn poll_names_the_device_and_relays_identify() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        let (_, registered) = poll(&mut db, MAC).unwrap();
+        let id: i64 = db
+            .query_row("SELECT id FROM machines", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(registered["device"], id);
+        let (_, waiting) = poll(&mut db, MAC).unwrap();
+        assert_eq!(waiting["device"], id);
+        assert!(waiting.get("identify").is_none());
+        log_event(&db, id, "action", "Identification", Some(IDENTIFY), None).unwrap();
+        let first = poll(&mut db, MAC).unwrap().1["identify"].as_i64().unwrap();
+        log_event(&db, id, "action", "Identification", Some(IDENTIFY), None).unwrap();
+        assert!(poll(&mut db, MAC).unwrap().1["identify"].as_i64().unwrap() > first);
+        db.execute(
+            "UPDATE machine_events SET created_at=datetime('now','-61 seconds')",
+            [],
+        )
+        .unwrap();
+        assert!(poll(&mut db, MAC).unwrap().1.get("identify").is_none());
     }
 }
