@@ -1,0 +1,134 @@
+---
+- name: Gérer une application TWT Deploy
+  hosts: all
+  gather_facts: true
+  gather_subset: [min]
+  become: true
+  tasks:
+    - name: Vérifier la cible et les chemins du contrôleur
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - not ansible_check_mode
+          - ansible_facts.distribution == 'Debian'
+          - ansible_facts.distribution_major_version == '13'
+          - ansible_facts.architecture in ['x86_64', 'aarch64']
+          - applications_request is defined and applications_request is match('^/')
+          - applications_result is defined and applications_result is match('^/')
+
+    - name: Examiner la demande et la destination sur le contrôleur
+      become: false
+      delegate_to: localhost
+      no_log: true
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+        get_checksum: false
+        get_attributes: false
+        get_mime: false
+      loop:
+        - "{{ applications_request }}"
+        - "{{ applications_result }}"
+      register: application_io
+
+    - name: Vérifier les droits de la demande et la destination disponible
+      ansible.builtin.assert:
+        that:
+          - application_io.results[0].stat.isreg | default(false)
+          - application_io.results[0].stat.mode == '0600'
+          - not application_io.results[1].stat.exists
+        fail_msg: Fournissez une demande JSON à droits 0600 et un nouveau chemin de résultat.
+
+    - name: Installer Docker et Compose depuis Debian
+      ansible.builtin.apt:
+        name: [ca-certificates, docker.io, docker-compose]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Activer le démarrage de Docker
+      ansible.builtin.systemd_service:
+        name: docker.service
+        enabled: true
+        state: started
+
+    - name: Préparer le dossier privé de l’opération
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: pxe-tools-applications-
+      register: application_work
+      changed_when: false
+
+    - name: Exécuter la demande
+      block:
+        - name: Transmettre la demande
+          no_log: true
+          changed_when: false
+          ansible.builtin.copy:
+            src: "{{ applications_request }}"
+            dest: "{{ application_work.path }}/request.json"
+            mode: '0600'
+
+        - name: Transmettre le module
+          changed_when: false
+          ansible.builtin.copy:
+            src: "{{ item }}/"
+            dest: "{{ application_work.path }}/{{ item }}/"
+            mode: preserve
+          loop: [common, catalogue]
+
+        - name: Indiquer le chemin du journal JSONL sur la cible
+          ansible.builtin.debug:
+            msg: "{{ application_work.path }}/progress.jsonl"
+
+        - name: Appliquer l’action
+          no_log: true
+          changed_when: false
+          failed_when: false
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -B
+              - "{{ application_work.path }}/common/manage.py"
+              - "{{ application_work.path }}/request.json"
+              - "{{ application_work.path }}/result.json"
+              - "{{ application_work.path }}/progress.jsonl"
+          register: application_run
+
+        - name: Lire les étapes de l’opération
+          ansible.builtin.slurp:
+            src: "{{ application_work.path }}/progress.jsonl"
+          register: application_progress
+
+        - name: Journal de progression
+          ansible.builtin.debug:
+            msg: "{{ item | from_json }}"
+          loop: "{{ (application_progress.content | b64decode).splitlines() }}"
+
+        - name: Signaler l’échec éventuel
+          ansible.builtin.assert:
+            that: application_run.rc == 0
+            fail_msg: "{{ application_run.stdout | default('Vérifiez la dernière étape du journal.', true) }}"
+
+        - name: Récupérer le résultat privé
+          no_log: true
+          ansible.builtin.slurp:
+            src: "{{ application_work.path }}/result.json"
+          register: application_outcome
+
+        - name: Écrire le résultat privé sur le contrôleur
+          no_log: true
+          become: false
+          delegate_to: localhost
+          ansible.builtin.copy:
+            content: "{{ application_outcome.content | b64decode }}"
+            dest: "{{ applications_result }}"
+            mode: '0600'
+          changed_when: (application_outcome.content | b64decode | from_json).changed
+
+      always:
+        - name: Supprimer les fichiers temporaires sur la cible
+          changed_when: false
+          ansible.builtin.file:
+            path: "{{ application_work.path }}"
+            state: absent

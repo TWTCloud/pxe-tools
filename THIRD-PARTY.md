@@ -22,6 +22,14 @@ La comparaison du fichier htmx a été faite avec le fichier amont du tag v1.9.1
 Le texte Tailwind a été obtenu depuis le tag v4.3.3. Le texte CC0 provient du
 projet Simple Icons ; il ne couvre pas automatiquement les marques ou chaque
 icône, qui peuvent avoir des conditions propres.
+
+Le module d’applications télécharge les images officielles de [Nextcloud](https://github.com/nextcloud/docker),
+[Dolibarr](https://github.com/Dolibarr/dolibarr-docker), [DocuSeal](https://github.com/docusealco/docuseal),
+[PostgreSQL](https://github.com/docker-library/postgres), [MariaDB](https://github.com/MariaDB/mariadb-docker),
+[Valkey](https://github.com/valkey-io/valkey-container) et [Caddy](https://github.com/caddyserver/caddy-docker).
+Chaque image est référencée par version et empreinte dans le catalogue. Le module
+utilise les images amont et conserve la mention d’origine de DocuSeal, conformément
+aux [conditions additionnelles du projet](https://github.com/docusealco/docuseal/blob/master/LICENSE_ADDITIONAL_TERMS).
 Aucune des recherches automatiques ne remplace la revue des contenus et des
 licences des fichiers effectivement publiés.
 

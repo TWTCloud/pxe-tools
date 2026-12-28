@@ -1,0 +1,376 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import fcntl
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+from edge import Edge
+from runtime import (NETWORK, PROJECT, Refusal, archive, compose, extract, facade,
+                     private_json, request, run, save, settings)
+
+ROOT = Path('/var/lib/pxe-tools-applications')
+CATALOGUE = Path(__file__).resolve().parents[1] / 'catalogue'
+ACTION_FIELDS = {
+    'install': {'settings', 'facade', 'version'},
+    'update': {'version'},
+    'backup': {'backup'},
+    'restore': {'backup', 'facade'},
+    'reset-access': set(),
+    'remove': {'purge'},
+}
+
+
+def password():
+    return secrets.token_urlsafe(36) + 'aA9!'
+
+
+def select_version(manifest, target, previous=None, stepwise=False):
+    if target is None:
+        target = manifest['version']
+    if not isinstance(target, str) or target not in manifest['images']['web']:
+        raise Refusal('Choisissez une version du catalogue.')
+    if previous is not None:
+        old, new = (tuple(map(int, item.split('.'))) for item in (previous, target))
+        if new < old or (stepwise and new[0] > old[0] + 1):
+            raise Refusal('Le passage à cette version est refusé.')
+    return target
+
+
+def read_request(path):
+    payload = private_json(path)
+    if not isinstance(payload, dict):
+        raise Refusal('Le fichier de demande doit contenir un objet JSON.')
+    action = payload.get('action')
+    app_id = payload.get('application')
+    if not isinstance(action, str) or action not in ACTION_FIELDS:
+        raise Refusal('Choisissez une action du module.')
+    if not isinstance(app_id, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,30}', app_id):
+        raise Refusal('Indiquez un identifiant d’application du catalogue.')
+    if not (CATALOGUE / app_id / 'application.json').is_file():
+        raise Refusal('Choisissez une application du catalogue.')
+    if payload.keys() - ACTION_FIELDS[action] - {'action', 'application'}:
+        raise Refusal('La demande contient un champ inconnu.')
+    if 'purge' in payload and type(payload['purge']) is not bool:
+        raise Refusal('Indiquez explicitement true ou false pour purge.')
+    if action in ('backup', 'restore'):
+        backup = payload.get('backup')
+        if not isinstance(backup, str) or not Path(backup).is_absolute():
+            raise Refusal('Indiquez le chemin absolu de la sauvegarde sur la cible.')
+        path = Path(backup)
+        if path.is_symlink() or path.resolve().is_relative_to(ROOT / 'apps'):
+            raise Refusal('Placez la sauvegarde en dehors des dossiers des applications.')
+    return payload
+
+
+class App:
+    def __init__(self, app_id, progress):
+        self.id = app_id
+        self.progress = progress
+        self.source = CATALOGUE / app_id
+        self.path = ROOT / 'apps' / app_id
+        self.record = self.path / 'state.json'
+        self.pending = ROOT / f'{app_id}.pending.json'
+        self.project = f'{PROJECT}-{app_id}'
+        self.edge = Edge(ROOT)
+        self.manifest = json.loads((self.source / 'application.json').read_text())
+        spec = importlib.util.spec_from_file_location('adapter', self.source / 'adapter.py')
+        self.adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.adapter)
+        self.state = private_json(self.record) if self.record.exists() else None
+
+    @property
+    def values(self):
+        return self.state['settings']
+
+    @property
+    def url(self):
+        return 'https://' + self.values['hostname']
+
+    @property
+    def login(self):
+        return self.values.get('admin_login', self.values['admin_email'])
+
+    @property
+    def route(self):
+        return {'hostname': self.values['hostname'], 'port': self.adapter.PORT, 'deny': self.adapter.DENY}
+
+    def command(self, *args, **kwargs):
+        return compose(self.path, self.project, *args, **kwargs)
+
+    def cli(self, *args, data=None):
+        return self.command('exec', '-T', *args, data=data).stdout
+
+    def http(self, path):
+        container = self.command('ps', '-q', 'web').stdout.strip()
+        address = run(['docker', 'inspect', '-f',
+                       '{{(index .NetworkSettings.Networks "' + self.project + '_default").IPAddress}}',
+                       container], check=False).stdout.strip()
+        if not address:
+            raise OSError('Service indisponible')
+        return request(address, self.adapter.PORT, self.values['hostname'], path)
+
+    def images(self, version):
+        return dict(self.manifest['images'], web=self.manifest['images']['web'][version])
+
+    def configure(self):
+        self.path.mkdir(exist_ok=True)
+        (self.path / 'data').mkdir(exist_ok=True)
+        (self.path / 'support').mkdir(exist_ok=True)
+        (self.path / 'support').chmod(0o755)
+        for source in (self.source / 'support').glob('*'):
+            shutil.copyfile(source, self.path / 'support' / source.name)
+            (self.path / 'support' / source.name).chmod(0o644)
+        services = self.adapter.services(self)
+        for definition in services.values():
+            for volume in definition['volumes']:
+                source = volume.split(':', 1)[0]
+                if source.startswith('./data/'):
+                    (self.path / source).mkdir(parents=True, exist_ok=True)
+        services['web']['networks'] = {'default': {}, 'edge': {'aliases': [self.id]}}
+        services['web']['depends_on'] = {
+            unit: {'condition': 'service_healthy' if 'healthcheck' in definition else 'service_started'}
+            for unit, definition in services.items() if unit != 'web'
+        }
+        save(self.path / 'compose.json', {
+            'services': services,
+            'networks': {'edge': {'external': True, 'name': NETWORK}},
+        })
+        save(self.record, self.state)
+
+    def start(self, first_password=None, upgrade=False):
+        self.edge.ensure(self.state['facade'], self.state['images']['caddy'])
+        self.progress('base', 'en_cours')
+        units = ['db']
+        if 'cache' in self.state['images']:
+            units.append('cache')
+        self.command('up', '-d', '--wait', '--wait-timeout', '95', *units)
+        self.progress('base')
+        self.progress('application', 'en_cours')
+        self.adapter.start(self, first_password, upgrade)
+        self.progress('application')
+
+    def activate(self, first_password=None, upgrade=False):
+        self.start(first_password, upgrade)
+        self.edge.route(self.id, self.route)
+        self.edge.verify(self.route, self.state['facade'], self.adapter.LOGIN_PATH, self.progress)
+        self.state['active'] = True
+        save(self.record, self.state)
+
+    def stop(self):
+        if (self.path / 'compose.json').is_file():
+            self.command('down', '--timeout', '60', '--remove-orphans')
+
+    def snapshot(self, destination, restart):
+        if destination.exists():
+            raise Refusal('Choisissez un nouveau fichier de sauvegarde.')
+        db = self.command('ps', '-aq', 'db').stdout.strip()
+        try:
+            self.command('stop', '--timeout', '60', 'web', timeout=75)
+            self.command('stop', '--timeout', '60', timeout=150)
+            if db and run(['docker', 'inspect', '-f', '{{.State.ExitCode}}', db]).stdout.strip() != '0':
+                raise Refusal('La base doit s’arrêter proprement avant la sauvegarde.')
+            archive(self.path, destination)
+            self.progress('base', 'sauvegardee')
+            self.progress('application', 'sauvegardee')
+        finally:
+            if restart and self.state['active']:
+                self.activate()
+
+    def before_replace(self):
+        rollback = None
+        if self.state is not None:
+            backups = ROOT / 'backups'
+            rollback = backups / f'{self.id}-{secrets.token_hex(8)}.tar'
+            try:
+                self.snapshot(rollback, restart=False)
+            except Exception:
+                if self.state['active']:
+                    self.activate()
+                raise
+        save(self.pending, {'backup': str(rollback) if rollback else None})
+
+    def recover(self):
+        pending = private_json(self.pending)
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as temp:
+            restored = Path(temp)
+            if pending['backup']:
+                extract(pending['backup'], restored)
+            self.edge.route(self.id, None)
+            self.stop()
+            if self.path.is_dir():
+                shutil.rmtree(self.path)
+            self.state = None
+            if pending['backup']:
+                restored.rename(self.path)
+                self.state = private_json(self.record)
+                if self.state['active']:
+                    self.activate()
+        self.pending.unlink()
+
+    def abandon(self):
+        try:
+            self.recover()
+        except Exception:
+            raise Refusal('La reprise a échoué. Les données de retour arrière sont conservées.') from None
+
+    def install(self, payload):
+        values = None
+        if self.state is None or 'settings' in payload:
+            values = settings(self.manifest['fields'], payload.get('settings', {}))
+            self.adapter.validate(values)
+        if self.state is not None:
+            if values is not None and values != self.values:
+                raise Refusal('Réutilisez les réglages de l’application déjà installée.')
+            if 'facade' in payload and facade(payload['facade']) != self.state['facade']:
+                raise Refusal('Réutilisez le réglage de la façade de cette application.')
+            self.edge.check(self.id, self.values['hostname'], self.state['facade'])
+            self.activate()
+            return None
+        config = facade(payload.get('facade'))
+        self.edge.check(self.id, values['hostname'], config)
+        version = select_version(self.manifest, payload.get('version'))
+        self.before_replace()
+        self.state = {
+            'id': self.id, 'version': version, 'images': self.images(version),
+            'settings': values, 'facade': config, 'db_password': password(),
+            'app_key': secrets.token_hex(64), 'active': False,
+        }
+        first_password = password()
+        try:
+            self.configure()
+            self.activate(first_password)
+        except Exception:
+            self.abandon()
+            raise
+        self.pending.unlink()
+        return {'login': self.login, 'password': first_password}
+
+    def update(self, payload):
+        version = select_version(self.manifest, payload.get('version'), self.state['version'], self.adapter.STEPWISE)
+        if version == self.state['version']:
+            self.activate()
+            return
+        self.edge.check(self.id, self.values['hostname'], self.state['facade'])
+        self.before_replace()
+        try:
+            self.edge.route(self.id, None)
+            self.state.update(version=version, images=self.images(version), active=False)
+            self.configure()
+            self.activate(upgrade=True)
+        except Exception:
+            self.abandon()
+            raise Refusal('La mise à jour a échoué. La version précédente a été restaurée.') from None
+        self.pending.unlink()
+
+    def restore(self, payload):
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as temp:
+            restored = Path(temp)
+            extract(payload['backup'], restored)
+            candidate = private_json(restored / 'state.json')
+            if candidate['id'] != self.id or not (restored / 'compose.json').is_file():
+                raise Refusal('Cette sauvegarde ne correspond pas à l’application.')
+            candidate['facade'] = facade(payload['facade']) if 'facade' in payload else candidate['facade']
+            self.edge.check(self.id, candidate['settings']['hostname'], candidate['facade'])
+            self.before_replace()
+            try:
+                self.edge.route(self.id, None)
+                self.stop()
+                if self.path.exists():
+                    shutil.rmtree(self.path)
+                restored.rename(self.path)
+                self.state = candidate
+                self.activate()
+            except Exception:
+                self.abandon()
+                raise
+            self.pending.unlink()
+
+    def remove(self, purge):
+        if self.state is None:
+            return
+        self.edge.route(self.id, None)
+        self.stop()
+        if purge:
+            shutil.rmtree(self.path)
+            self.state = None
+        else:
+            self.state['active'] = False
+            save(self.record, self.state)
+        self.progress('application', 'retiree')
+
+    def execute(self, payload):
+        if self.pending.exists():
+            self.recover()
+        action = payload['action']
+        if action in ('update', 'backup', 'reset-access') and not (self.state and self.state['active']):
+            raise Refusal('Installez d’abord l’application.')
+        result = {'changed': True}
+        if action == 'install':
+            result['changed'] = not (self.state and self.state['active'])
+            access = self.install(payload)
+            if access:
+                result['access'] = access
+        if action == 'update':
+            result['changed'] = payload.get('version', self.manifest['version']) != self.state['version']
+            self.update(payload)
+        if action == 'backup':
+            self.snapshot(Path(payload['backup']), restart=True)
+            result['backup'] = payload['backup']
+        if action == 'restore':
+            self.restore(payload)
+        if action == 'reset-access':
+            fresh = password()
+            self.adapter.reset(self, fresh)
+            self.progress('application')
+            result['access'] = {'login': self.login, 'password': fresh}
+        if action == 'remove':
+            result['changed'] = bool(self.state and (self.state['active'] or payload.get('purge')))
+            self.remove(payload.get('purge', False))
+        result['address'] = self.url if self.state and self.state['active'] else None
+        result['version'] = self.state['version'] if self.state else None
+        return result
+
+
+def main():
+    os.umask(0o077)
+    payload_file, result_file, progress_file = map(Path, sys.argv[1:])
+    stage = 'machine'
+
+    def progress(step, status='ok'):
+        nonlocal stage
+        stage = step
+        print(json.dumps({'etape': step, 'etat': status}), file=events, flush=True)
+
+    with progress_file.open('x') as events:
+        try:
+            payload = read_request(payload_file)
+            ROOT.mkdir(exist_ok=True)
+            if ROOT.is_symlink() or stat.S_IMODE(ROOT.stat().st_mode) != 0o700 or ROOT.stat().st_uid != 0:
+                raise Refusal('Le dossier du module doit appartenir à root et avoir les droits 0700.')
+            (ROOT / 'apps').mkdir(exist_ok=True)
+            with (ROOT / 'lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                progress('machine')
+                save(result_file, App(payload['application'], progress).execute(payload))
+        except Refusal as error:
+            progress(stage, 'echec')
+            print(error)
+            return 1
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError):
+            progress(stage, 'echec')
+            print('L’opération a échoué. Consultez la dernière étape signalée.')
+            return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

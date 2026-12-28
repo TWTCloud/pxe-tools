@@ -1,0 +1,80 @@
+name: Applications fournies
+
+on:
+  pull_request:
+    paths:
+      - 'modules/applications/**'
+      - docs/plan-applications.md
+      - tests/ci/applications.Dockerfile
+      - tests/unit/test_applications.py
+      - tests/integration/test_applications_lifecycle.py
+      - .github/workflows/applications-ci.yml
+  push:
+    branches: [main]
+    paths:
+      - 'modules/applications/**'
+      - docs/plan-applications.md
+      - tests/ci/applications.Dockerfile
+      - tests/unit/test_applications.py
+      - tests/integration/test_applications_lifecycle.py
+      - .github/workflows/applications-ci.yml
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  applications:
+    name: ${{ matrix.application }} · ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        application: [nextcloud, dolibarr, docuseal]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: Récupérer le candidat
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Préparer Debian 13
+        run: docker build --tag pxe-tools-applications-ci --file tests/ci/applications.Dockerfile tests/ci
+      - name: Vérifier le contrat et le playbook
+        run: |
+          docker run --rm --network none --volume "$GITHUB_WORKSPACE:/source:ro" --workdir /source \
+            pxe-tools-applications-ci bash -ec '
+              python3 -B tests/unit/test_applications.py
+              ansible-playbook -i localhost, --syntax-check modules/applications/applications.yml
+            '
+      - name: Essayer le cycle complet et restaurer sur une Debian neuve
+        env:
+          APPLICATION: ${{ matrix.application }}
+        run: |
+          set -euo pipefail
+          start_machine() {
+            docker run --detach --rm --name "$1" --privileged --cgroupns=private \
+              --tmpfs /run --tmpfs /run/lock --tmpfs /tmp --volume /var/lib/docker \
+              --volume "$GITHUB_WORKSPACE:/source:ro" pxe-tools-applications-ci \
+              /lib/systemd/systemd --unit=basic.target
+            for attempt in {1..30}; do
+              if docker exec "$1" systemctl list-units --no-legend >/dev/null 2>&1; then
+                return
+              fi
+              sleep 1
+            done
+            docker logs "$1"
+            return 1
+          }
+          trap 'docker rm --force pxe-sauvegarde pxe-restauration >/dev/null 2>&1 || true' EXIT
+          start_machine pxe-sauvegarde
+          docker exec pxe-sauvegarde python3 -B /source/tests/integration/test_applications_lifecycle.py lifecycle "$APPLICATION"
+          start_machine pxe-restauration
+          docker exec pxe-restauration mkdir -p /var/tmp/pxe-tools-applications-ci
+          docker cp pxe-sauvegarde:/var/tmp/pxe-tools-applications-ci/export - \
+            | docker cp - pxe-restauration:/var/tmp/pxe-tools-applications-ci
+          docker rm --force pxe-sauvegarde
+          docker exec pxe-restauration python3 -B /source/tests/integration/test_applications_lifecycle.py restore "$APPLICATION"

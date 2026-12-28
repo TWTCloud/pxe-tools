@@ -1,0 +1,152 @@
+{
+  "id": "dolibarr",
+  "name": "Dolibarr",
+  "version": "24.0.4",
+  "previous_version": "23.0.4",
+  "images": {
+    "web": {
+      "24.0.4": "dolibarr/dolibarr:24.0.4@sha256:e99d28ab21eac13e46ee708c351a061e651bda1c432d59f133816954281b8cd7",
+      "23.0.4": "dolibarr/dolibarr:23.0.4@sha256:2bf038a7347b84ac73a3ee5c908f0055081b613cff3975075681b7b5b715f353"
+    },
+    "db": "mariadb:11.8.10-noble@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8",
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+  },
+  "recommended": {
+    "memory_mib": 2048,
+    "disk_gib": 10
+  },
+  "fields": [
+    {
+      "name": "hostname",
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Nom d’hôte",
+        "en": "Hostname"
+      }
+    },
+    {
+      "name": "admin_login",
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Identifiant de connexion",
+        "en": "Login name"
+      },
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$"
+    },
+    {
+      "name": "admin_name",
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Nom de la première personne",
+        "en": "First administrator’s name"
+      }
+    },
+    {
+      "name": "admin_email",
+      "type": "email",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse e-mail de la première personne",
+        "en": "First administrator’s email"
+      }
+    },
+    {
+      "name": "language",
+      "type": "select",
+      "required": false,
+      "secret": false,
+      "default": "fr",
+      "label": {
+        "fr": "Langue",
+        "en": "Language"
+      },
+      "choices": [
+        "fr",
+        "en"
+      ],
+      "choice_labels": {
+        "fr": {
+          "fr": "Français",
+          "en": "French"
+        },
+        "en": {
+          "fr": "Anglais",
+          "en": "English"
+        }
+      }
+    },
+    {
+      "name": "company",
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Nom de l’entreprise",
+        "en": "Company name"
+      }
+    },
+    {
+      "name": "country",
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "default": "FR",
+      "label": {
+        "fr": "Pays (code ISO à deux lettres)",
+        "en": "Country (two-letter ISO code)"
+      },
+      "pattern": "^[A-Z]{2}$"
+    },
+    {
+      "name": "modules",
+      "type": "list",
+      "required": false,
+      "secret": false,
+      "default": [
+        "Societe",
+        "Propale",
+        "Facture"
+      ],
+      "label": {
+        "fr": "Modules",
+        "en": "Modules"
+      },
+      "choices": [
+        "Societe",
+        "Propale",
+        "Facture",
+        "Stock"
+      ],
+      "choice_labels": {
+        "Societe": {
+          "fr": "Clients",
+          "en": "Customers"
+        },
+        "Propale": {
+          "fr": "Devis",
+          "en": "Quotes"
+        },
+        "Facture": {
+          "fr": "Factures",
+          "en": "Invoices"
+        },
+        "Stock": {
+          "fr": "Stock",
+          "en": "Inventory"
+        }
+      }
+    }
+  ]
+}

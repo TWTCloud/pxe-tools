@@ -1,0 +1,308 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import copy
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from jsonschema import Draft202012Validator, ValidationError
+
+MODULE = Path(__file__).resolve().parents[2] / 'modules/applications'
+sys.path.insert(0, str(MODULE / 'common'))
+import edge
+import manage
+import runtime
+
+
+def definitions():
+    for path in sorted((MODULE / 'catalogue').glob('*/application.json')):
+        yield path.parent.name, json.loads(path.read_text())
+
+
+class Catalogue(unittest.TestCase):
+    def test_schema_and_negative_examples(self):
+        schema = json.loads((MODULE / 'application.schema.json').read_text())
+        Draft202012Validator.check_schema(schema)
+        validator = Draft202012Validator(schema)
+        for app_id, manifest in definitions():
+            with self.subTest(application=app_id):
+                validator.validate(manifest)
+                invalid = copy.deepcopy(manifest)
+                invalid['images']['db'] = 'postgres:latest'
+                with self.assertRaises(ValidationError):
+                    validator.validate(invalid)
+                invalid = copy.deepcopy(manifest)
+                invalid['fields'][0]['label'].pop('en')
+                with self.assertRaises(ValidationError):
+                    validator.validate(invalid)
+                invalid = copy.deepcopy(manifest)
+                invalid['fields'][0].update(type='string', secret=True, default='example')
+                with self.assertRaises(ValidationError):
+                    validator.validate(invalid)
+
+    def test_versions_fields_and_defaults(self):
+        expected = {'nextcloud', 'dolibarr', 'docuseal'}
+        self.assertTrue(expected <= {item[0] for item in definitions()})
+        for app_id, manifest in definitions():
+            with self.subTest(application=app_id):
+                self.assertEqual(app_id, manifest['id'])
+                self.assertEqual(manifest['version'], manage.select_version(manifest, None))
+                self.assertEqual(set(manifest['images']['web']), {manifest['version'], manifest['previous_version']})
+                self.assertLess(manifest['previous_version'], manifest['version'])
+                for version, image in manifest['images']['web'].items():
+                    self.assertRegex(image, r':' + version.replace('.', r'\.') + r'(?:-apache)?@sha256:[0-9a-f]{64}$')
+                fields = manifest['fields']
+                self.assertEqual(len(fields), len({field['name'] for field in fields}))
+                for field in fields:
+                    if 'choices' in field:
+                        self.assertEqual(set(field['choices']), set(field['choice_labels']))
+                    if field['default'] is not None:
+                        self.assertEqual(runtime.settings([field], {})[field['name']], field['default'])
+                with self.assertRaises(runtime.Refusal):
+                    runtime.settings(fields, {'unknown': 'value'})
+
+    def test_nextcloud_upgrade_cannot_skip_a_major_or_downgrade(self):
+        manifest = dict(definitions())['nextcloud']
+        next_release = manifest['version']
+        self.assertEqual(manage.select_version(manifest, next_release, manifest['previous_version'], True), next_release)
+        with self.assertRaises(runtime.Refusal):
+            manage.select_version(manifest, next_release, '32.0.1', True)
+        with self.assertRaises(runtime.Refusal):
+            manage.select_version(manifest, manifest['previous_version'], next_release, True)
+
+    def test_password_has_no_default_and_is_distinct(self):
+        passwords = {manage.password() for _ in range(32)}
+        self.assertEqual(32, len(passwords))
+        for value in passwords:
+            self.assertGreaterEqual(len(value), 36)
+            self.assertLess(len(value), 72)
+
+
+class Deployment(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        apps = self.root / 'apps'
+        apps.mkdir()
+        root = patch.object(manage, 'ROOT', self.root)
+        root.start()
+        self.addCleanup(root.stop)
+
+    def test_private_input(self):
+        path = self.root / 'input.json'
+        path.write_text('{"action":"remove","application":"docuseal"}')
+        path.chmod(0o644)
+        with self.assertRaises(runtime.Refusal):
+            manage.read_request(path)
+        path.chmod(0o600)
+        self.assertEqual(manage.read_request(path)['action'], 'remove')
+        link = self.root / 'link.json'
+        link.symlink_to(path)
+        with self.assertRaises(OSError):
+            manage.read_request(link)
+
+    def test_compose_specs_use_private_network_and_only_pinned_images(self):
+        for app_id, manifest in definitions():
+            with self.subTest(application=app_id):
+                app = manage.App(app_id, lambda *_: None)
+                supplied = dict(hostname=f'{app_id}.example.test', admin_email='tester@example.test',
+                                admin_name='Compte de test', admin_login='tester', company='Exemple')
+                values = runtime.settings(manifest['fields'], {
+                    field['name']: supplied[field['name']]
+                    for field in manifest['fields'] if field['name'] in supplied
+                })
+                app.state = dict(facade={'mode': 'lan', 'bind': '127.0.0.1'}, version=manifest['version'],
+                                 settings=values, images=app.images(manifest['version']),
+                                 db_password=manage.password(), app_key=manage.password())
+                app.configure()
+                compose = runtime.private_json(app.path / 'compose.json')
+                for service in compose['services'].values():
+                    self.assertNotIn('ports', service)
+                    self.assertEqual(service['restart'], 'unless-stopped')
+                    self.assertRegex(service['image'], r'@sha256:[a-f0-9]{64}$')
+                self.assertNotIn('networks', compose['services']['db'])
+                self.assertEqual(compose['services']['web']['networks']['edge']['aliases'], [app_id])
+                self.assertEqual(compose['services']['web']['depends_on']['db']['condition'], 'service_healthy')
+                self.assertEqual((app.path / 'support').stat().st_mode & 0o777, 0o755)
+                self.assertEqual((app.path / 'compose.json').stat().st_mode & 0o777, 0o600)
+                if shutil.which('docker-compose'):
+                    app.command('config', '--quiet')
+
+    def test_facade_modes_and_installers(self):
+        routes = {'docuseal': {'hostname': 'sign.example.test', 'port': 3000, 'deny': '(?i)^/+setup([/.;]|$)'}}
+        public = runtime.facade({'mode': 'public'})
+        behind = runtime.facade({'mode': 'behind'})
+        local = runtime.facade({'mode': 'lan', 'bind': '192.168.10.20'})
+        self.assertEqual(edge.listeners(public), ['80:80', '443:443'])
+        self.assertEqual(edge.listeners(behind), ['127.0.0.1:8080:8080'])
+        self.assertEqual(edge.listeners(local), ['192.168.10.20:80:80', '192.168.10.20:443:443'])
+        self.assertIn('sign.example.test {', edge.caddyfile(routes, 'public'))
+        self.assertIn('http://sign.example.test:8080 {', edge.caddyfile(routes, 'behind'))
+        self.assertIn('header_up X-Forwarded-Proto https', edge.caddyfile(routes, 'behind'))
+        self.assertIn('tls internal', edge.caddyfile(routes, 'lan'))
+        self.assertIn('respond @setup 404', edge.caddyfile(routes, 'lan'))
+        with self.assertRaises(runtime.Refusal):
+            runtime.facade({'mode': 'lan', 'bind': '0.0.0.0'})
+        self.assertFalse(runtime.hostname('name.example.test\nrespond 200'))
+        front = edge.Edge(self.root)
+        with patch.object(edge, 'run') as docker, patch.object(edge, 'compose'):
+            docker.return_value.returncode = 0
+            front.ensure(local, dict(definitions())['docuseal']['images']['caddy'])
+        runtime.save(front.index, routes)
+        with self.assertRaises(runtime.Refusal):
+            front.check('nextcloud', 'sign.example.test', local)
+        with self.assertRaises(runtime.Refusal):
+            front.check('nextcloud', 'files.example.test', behind)
+        if shutil.which('docker-compose'):
+            runtime.compose(front.path, runtime.PROJECT, 'config', '--quiet')
+
+    def test_smtp_and_company_settings_reach_the_official_images(self):
+        for app_id, address, sender in [('nextcloud', 'SMTP_HOST', 'MAIL_FROM_ADDRESS'),
+                                        ('docuseal', 'SMTP_ADDRESS', 'SMTP_FROM')]:
+            app = manage.App(app_id, lambda *_: None)
+            fields = app.manifest['fields']
+            values = runtime.settings(fields, {
+                'hostname': 'app.example.test', 'admin_name': 'Compte de test',
+                'admin_email': 'tester@example.test', 'smtp_host': 'mail.example.test',
+                'smtp_from': 'expediteur@example.test', 'smtp_user': 'compte-smtp',
+                'smtp_password': 'exemple$fixture',
+                **({'admin_login': 'tester'} if app_id == 'nextcloud' else {'company': 'Exemple'}),
+            })
+            app.state = dict(settings=values, images=app.images(app.manifest['version']),
+                             db_password=manage.password(), app_key=manage.password())
+            app.adapter.validate(values)
+            env = app.adapter.services(app)['web']['environment']
+            self.assertEqual(env[address], 'mail.example.test')
+            expected_sender = 'expediteur' if app_id == 'nextcloud' else 'expediteur@example.test'
+            self.assertEqual(env[sender], expected_sender)
+            self.assertEqual(env['SMTP_PASSWORD'], 'exemple$$fixture')
+            with self.assertRaises(runtime.Refusal):
+                app.adapter.validate(dict(values, smtp_from=None))
+        app = manage.App('dolibarr', lambda *_: None)
+        values = runtime.settings(app.manifest['fields'], {
+            'hostname': 'app.example.test', 'admin_login': 'tester', 'admin_name': 'Compte de test',
+            'admin_email': 'tester@example.test', 'company': 'Exemple', 'country': 'BE',
+            'modules': ['Societe', 'Facture', 'Stock'],
+        })
+        app.state = dict(settings=values, images=app.images(app.manifest['version']),
+                         db_password=manage.password(), app_key=manage.password())
+        env = app.adapter.services(app)['web']['environment']
+        self.assertEqual(env['DOLI_COMPANY_NAME'], 'Exemple')
+        self.assertEqual(env['DOLI_COMPANY_COUNTRYCODE'], 'BE')
+        self.assertEqual(env['DOLI_ENABLE_MODULES'], 'Societe,Facture,Stock')
+
+    def test_nextcloud_initial_settings_use_the_application_cli(self):
+        app = Mock()
+        app.path = self.root
+        app.login = 'tester'
+        app.values = dict(hostname='app.example.test', quota_gib=2, calendar=True, contacts=True,
+                          language='fr', admin_name='Compte de test', admin_email='tester@example.test')
+        app.state = {'db_password': 'exemple', 'version': '34.0.7'}
+        app.http.return_value = (200, b'{"installed":true,"versionstring":"34.0.7"}')
+        adapter = manage.App('nextcloud', lambda *_: None).adapter
+        with patch.object(adapter.os, 'chown'):
+            adapter.start(app, 'exemple', False)
+        calls = [call.args[5:] for call in app.cli.call_args_list if call.args[4] == '/var/www/html/occ']
+        self.assertIn(('config:app:set', 'files', 'default_quota', '--value=2 GB'), calls)
+        self.assertIn(('app:install', 'calendar'), calls)
+        self.assertIn(('app:install', 'contacts'), calls)
+        self.assertIn(('config:system:set', 'default_language', '--value=fr'), calls)
+
+    def test_no_route_before_application_check_and_failed_check_removes_state(self):
+        app = manage.App('docuseal', lambda *_: None)
+        payload = {'settings': {'hostname': 'docuseal.example.test', 'admin_email': 'tester@example.test',
+                                'admin_name': 'Compte de test', 'company': 'Exemple'},
+                   'facade': {'mode': 'lan', 'bind': '127.0.0.1'}}
+        with (patch.object(app, 'start', side_effect=runtime.Refusal('contrôle')) as start,
+              patch.object(app.edge, 'route') as route, patch.object(app, 'stop')):
+            with self.assertRaises(runtime.Refusal):
+                app.install(payload)
+            start.assert_called_once()
+            route.assert_called_once_with('docuseal', None)
+            self.assertFalse(app.path.exists())
+            self.assertFalse(app.pending.exists())
+
+    def test_archive_roundtrip_and_existing_archive(self):
+        source, target = self.root / 'source', self.root / 'extracted'
+        source.mkdir(mode=0o700)
+        target.mkdir(mode=0o700)
+        runtime.save(source / 'state.json', {'version': '2.0.0'})
+        (source / 'link').symlink_to('state.json')
+        archive = self.root / 'backup.tar'
+        runtime.archive(source, archive)
+        with self.assertRaises(FileExistsError):
+            runtime.archive(source, archive)
+        runtime.extract(archive, target)
+        self.assertEqual(runtime.private_json(target / 'state.json'), {'version': '2.0.0'})
+        self.assertEqual((target / 'link').readlink(), Path('state.json'))
+
+    def test_backup_stops_web_before_database_and_restarts_on_error(self):
+        app = manage.App('docuseal', lambda *_: None)
+        app.state = {'active': True}
+        with (patch.object(app, 'command') as command, patch.object(app, 'activate') as activate,
+              patch.object(manage, 'run') as run,
+              patch.object(manage, 'archive', side_effect=OSError('Disque plein'))):
+            command.return_value.stdout = 'db-container'
+            run.return_value.stdout = '0'
+            with self.assertRaises(OSError):
+                app.snapshot(self.root / 'archive.tar', restart=True)
+            self.assertEqual([call.args for call in command.call_args_list], [
+                ('ps', '-aq', 'db'), ('stop', '--timeout', '60', 'web'), ('stop', '--timeout', '60'),
+            ])
+            activate.assert_called_once()
+
+    def test_interrupted_replacement_uses_saved_files_and_configuration(self):
+        app = manage.App('docuseal', lambda *_: None)
+        app.path.mkdir()
+        before = {'id': app.id, 'version': '3.4.4', 'active': True}
+        runtime.save(app.record, before)
+        fixture = app.path / 'fixture'
+        fixture.write_text('data before update')
+        backup = self.root / 'before.tar'
+        runtime.archive(app.path, backup)
+        runtime.save(app.pending, {'backup': str(backup)})
+        runtime.save(app.record, dict(before, version='3.4.5'))
+        fixture.write_text('data after unsuccessful update')
+        with (patch.object(app.edge, 'route'), patch.object(app, 'stop'), patch.object(app, 'activate') as activate):
+            app.recover()
+            activate.assert_called_once()
+        self.assertEqual(fixture.read_text(), 'data before update')
+        self.assertEqual(runtime.private_json(app.record), before)
+        self.assertFalse(app.pending.exists())
+
+    def test_extract_refuses_path_escape(self):
+        archive = self.root / 'backup.tar'
+        with tarfile.open(archive, 'w') as stream:
+            entry = tarfile.TarInfo('../outside')
+            entry.size = 3
+            stream.addfile(entry, io.BytesIO(b'bad'))
+        archive.chmod(0o600)
+        with self.assertRaises(tarfile.FilterError):
+            runtime.extract(archive, self.root / 'apps')
+        self.assertFalse((self.root / 'outside').exists())
+
+    def test_dolibarr_launcher_passes_password_and_sql_outside_argv(self):
+        path = MODULE / 'catalogue/dolibarr/support/start.sh'
+        body = path.read_text().split('source /usr/local/bin/docker-run.sh')[0]
+        client = self.root / 'mysql'
+        client.write_text('#!/bin/bash\nprintf "%s\\n" "$@" "$MYSQL_PWD"\ncat\n')
+        client.chmod(0o700)
+        env = dict(os.environ, PATH=str(self.root) + ':' + os.environ['PATH'])
+        result = subprocess.run(
+            ['bash'], env=env, input=body + "\nDOLI_DB_PASSWORD=fixture_password\n"
+            "mysql -u app -pfixture_password -e 'SELECT fixture_value'\n",
+            text=True, capture_output=True, check=True,
+        )
+        self.assertEqual(result.stdout.splitlines(), ['-u', 'app', 'fixture_password', 'SELECT fixture_value;'])
+
+
+if __name__ == '__main__':
+    unittest.main()
