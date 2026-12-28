@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           start_machine() {
             docker run --detach --rm --name "$1" --privileged --cgroupns=private \
-              --tmpfs /run --tmpfs /run/lock --tmpfs /tmp --volume /var/lib/docker --volume /var/lib/containers \
+              --tmpfs /run --tmpfs /run/lock --tmpfs /tmp --volume /var/lib/docker --volume /var/lib/containerd \
               --volume "$GITHUB_WORKSPACE:/source:ro" pxe-tools-applications-ci \
               /lib/systemd/systemd --unit=basic.target
             for attempt in {1..30}; do

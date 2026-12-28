@@ -60,7 +60,7 @@ et le [guide Windows Server](docs/windows-server.md).
   Fedora ou RHEL.
 - Le dépôt fournit des installations Ansible de Nextcloud, Dolibarr et
   DocuSeal sur Debian 13, Ubuntu 24.04 et 26.04, et Fedora 43 à 45.
-  Fedora utilise Podman et Compose des dépôts Fedora. [Exécuter le playbook](modules/applications/README.md) ·
+  Les six versions utilisent Docker et Compose des dépôts de leur distribution. [Exécuter le playbook](modules/applications/README.md) ·
   [Installer les applications par l’API](docs/access-api.md#installer-une-application-par-lapi)
 
 ## Installation

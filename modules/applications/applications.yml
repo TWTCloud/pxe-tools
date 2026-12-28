@@ -18,7 +18,7 @@
           - ansible_facts.architecture in ['x86_64', 'aarch64']
           - applications_request is defined and applications_request is match('^/')
           - applications_result is defined and applications_result is match('^/')
-        fail_msg: Vérifiez les chemins et la cible. Les applications demandent un moteur et Compose des dépôts officiels d’un système pris en charge.
+        fail_msg: Vérifiez les chemins et la cible. Les applications demandent Docker et Compose des dépôts officiels d’un système pris en charge.
 
     - name: Examiner la demande et la destination sur le contrôleur
       become: false
@@ -43,6 +43,21 @@
           - not application_io.results[1].stat.exists
         fail_msg: Fournissez une demande JSON à droits 0600 et un nouveau chemin de résultat.
 
+    - name: Refuser le paquet podman-docker sur Fedora
+      when: system_id == 'fedora'
+      block:
+        - name: Vérifier si podman-docker est installé
+          ansible.builtin.command:
+            argv: [rpm, -q, --quiet, podman-docker]
+          changed_when: false
+          register: application_docker_alias
+          failed_when: application_docker_alias.rc not in [0, 1] or application_docker_alias.stderr != ''
+
+        - name: Vérifier que docker-cli peut être installé
+          ansible.builtin.assert:
+            that: application_docker_alias.rc == 1
+            fail_msg: Le paquet podman-docker entre en conflit avec docker-cli. Retirez-le avant de relancer.
+
     - name: Installer Docker et Compose depuis Debian ou Ubuntu
       when: system_id in ['debian', 'ubuntu']
       ansible.builtin.apt:
@@ -53,10 +68,10 @@
         update_cache: true
         cache_valid_time: 3600
 
-    - name: Installer Podman et Compose depuis les dépôts Fedora
+    - name: Installer Docker et Compose depuis les dépôts Fedora
       when: system_id == 'fedora'
       ansible.builtin.dnf:
-        name: [ca-certificates, podman, podman-compose]
+        name: [ca-certificates, moby-engine, docker-cli, docker-compose]
         disablerepo: ['*']
         enablerepo: [fedora, updates]
         state: present
@@ -64,16 +79,16 @@
     - name: Vérifier la provenance des paquets Fedora installés
       when: system_id == 'fedora'
       ansible.builtin.command:
-        argv: [rpm, -q, --queryformat, '%{VENDOR}\n', podman, podman-compose]
+        argv: [rpm, -q, --queryformat, '%{VENDOR}\n', moby-engine, docker-cli, docker-compose]
       changed_when: false
       register: application_packages
-      failed_when: application_packages.rc != 0 or application_packages.stdout_lines != ['Fedora Project', 'Fedora Project']
+      failed_when: application_packages.rc != 0 or application_packages.stdout_lines != ['Fedora Project'] * 3
 
-    - name: Activer le redémarrage des conteneurs
+    - name: Activer et démarrer Docker
       ansible.builtin.systemd_service:
-        name: "{{ 'podman-restart.service' if system_id == 'fedora' else 'docker.service' }}"
+        name: docker.service
         enabled: true
-        state: "{{ 'started' if system_id != 'fedora' else omit }}"
+        state: started
 
     - name: Préparer le dossier privé de l’opération
       ansible.builtin.tempfile:

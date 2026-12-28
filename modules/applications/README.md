@@ -2,11 +2,15 @@
 
 Vous pouvez exécuter ce module depuis les sources avec Ansible Core. Ciblez
 une seule machine amd64 ou arm64 et utilisez un compte qui peut devenir root.
-Le module installe Docker et Compose sur Debian 13 et Ubuntu 24.04 ou 26.04.
-Sur Fedora 43 à 45, il utilise Podman et Compose des dépôts Fedora, avec SELinux
-et l’étiquetage des dossiers montés. Sur AlmaLinux, Rocky Linux, CentOS Stream
-et RHEL, vous pouvez programmer un playbook personnel après l’installation.
-L’assistant y indique pourquoi le catalogue d’applications est indisponible.
+Le module installe Docker et Compose depuis les dépôts de Debian 13, Ubuntu
+24.04 et 26.04, ou Fedora 43 à 45. Il utilise `docker-compose` sur Debian
+et `docker compose` sur Ubuntu et Fedora. Les montages portent l’option
+`z` pour partager leur étiquette SELinux.
+
+Sur Fedora, retirez `podman-docker` avant de lancer le playbook. Ce paquet
+entre en conflit avec `docker-cli`. Podman peut rester installé.
+Sur AlmaLinux, Rocky Linux, CentOS Stream et RHEL, les dépôts officiels ne
+fournissent pas Compose. Vous pouvez y programmer un playbook personnel.
 
 ## Demander une action
 

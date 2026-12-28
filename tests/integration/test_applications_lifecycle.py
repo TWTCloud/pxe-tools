@@ -3,6 +3,7 @@
 import concurrent.futures
 import json
 import os
+import platform
 import re
 import shutil
 import stat
@@ -27,9 +28,6 @@ FACADE = {'mode': 'lan', 'bind': '127.0.0.1'}
 LOGIN = {'nextcloud': '/login', 'dolibarr': '/', 'docuseal': '/sign_in'}
 FILES = {'nextcloud': 'data/nextcloud/data', 'dolibarr': 'data/documents', 'docuseal': 'data/docuseal/attachments'}
 ACCOUNT_NAME = 'Compte de qualification'
-SYSTEM = next(line[3:].strip('"') for line in Path('/etc/os-release').read_text().splitlines() if line.startswith('ID='))
-ENGINE = 'podman' if SYSTEM == 'fedora' else 'docker'
-COMPOSE = {'debian': ('docker-compose',), 'ubuntu': ('docker', 'compose'), 'fedora': ('podman-compose',)}[SYSTEM]
 
 
 class Forms(HTMLParser):
@@ -61,6 +59,8 @@ def require(condition, message):
 
 class Lifecycle:
     def __init__(self, app):
+        system = platform.freedesktop_os_release()['ID']
+        self.compose_command = ('docker-compose',) if system == 'debian' else ('docker', 'compose')
         self.app = app
         self.host = f'{app}.example.test'
         self.url = f'https://{self.host}'
@@ -187,7 +187,7 @@ class Lifecycle:
                     require(session.get(self.url + path, timeout=10).status_code == 404, 'Dolibarr expose son installateur.')
 
     def compose(self, *args, data=None, check=True):
-        return shell(*COMPOSE, '-p', self.project, '-f', str(self.instance / 'compose.json'),
+        return shell(*self.compose_command, '-p', self.project, '-f', str(self.instance / 'compose.json'),
                      *args, data=data, check=check).stdout
 
     def sql(self, sql):
@@ -240,14 +240,13 @@ class Lifecycle:
 
     def check_network_and_reboot(self):
         for container in self.compose('ps', '-q').splitlines():
-            inspected = json.loads(shell(ENGINE, 'inspect', container).stdout)[0]
+            inspected = json.loads(shell('docker', 'inspect', container).stdout)[0]
             bindings = inspected['HostConfig']['PortBindings']
             require(not bindings, 'Un service d’application publie un port.')
             require(inspected['HostConfig']['RestartPolicy']['Name'] == 'unless-stopped', 'Redémarrage Docker absent.')
-        service = 'podman-restart.service' if ENGINE == 'podman' else 'docker.service'
-        require(shell('systemctl', 'is-enabled', service).stdout.strip() == 'enabled',
+        require(shell('systemctl', 'is-enabled', 'docker.service').stdout.strip() == 'enabled',
                 'Le démarrage des conteneurs n’est pas activé.')
-        shell('systemctl', 'restart', service)
+        shell('systemctl', 'restart', 'docker.service')
         for _ in range(45):
             try:
                 with self.browser() as session:

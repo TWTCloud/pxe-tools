@@ -80,6 +80,9 @@ l'application le permet.
 
 ## Installation sur la machine
 
+- **Docker et Compose des dépôts de la distribution.** Debian 13 utilise `docker-compose`.
+  Ubuntu 24.04 et 26.04 ainsi que Fedora 43 à 45 utilisent `docker compose`.
+  Sur Fedora, les paquets `moby-engine`, `docker-cli` et `docker-compose` viennent des dépôts Fedora.
 - **Images officielles** de chaque projet, à version fixée et vérifiée par empreinte. Pas de version `latest`.
 - **Un dossier et une base de données par application.** Retirer l'une ne touche pas les autres.
 - **Un seul serveur web en façade**, qui reçoit les adresses et gère les certificats. Trois cas : certificat public

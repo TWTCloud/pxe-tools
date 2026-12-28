@@ -57,7 +57,7 @@ and the [Windows Server guide](docs/windows-server.md).
   Windows Server, AlmaLinux, Rocky Linux, CentOS Stream, Fedora or RHEL.
 - The source tree includes Ansible installations for Nextcloud, Dolibarr and
   DocuSeal on Debian 13, Ubuntu 24.04 and 26.04, and Fedora 43 to 45.
-  Fedora uses Podman and Compose from the Fedora repositories. [Applications playbook](modules/applications/README.md) ·
+  All six releases use Docker and Compose from their distribution repositories. [Applications playbook](modules/applications/README.md) ·
   [Install applications through the API](docs/access-api.md#installer-une-application-par-lapi)
 
 ## Install

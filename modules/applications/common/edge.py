@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import ssl
 
-from runtime import ENGINE, NETWORK, PROJECT, Refusal, compose, hostname, private_json, request, run, save, service, start_services, wait_for, write
+from runtime import NETWORK, PROJECT, Refusal, compose, hostname, private_json, request, run, save, service, start_services, wait_for, write
 
 
 def caddyfile(routes, mode):
@@ -54,8 +54,8 @@ class Edge:
                 directory.mkdir(parents=True, exist_ok=True)
         else:
             saved = private_json(self.config)
-        if run([ENGINE, 'network', 'inspect', NETWORK], check=False).returncode:
-            run([ENGINE, 'network', 'create', NETWORK])
+        if run(['docker', 'network', 'inspect', NETWORK], check=False).returncode:
+            run(['docker', 'network', 'create', NETWORK])
         save(self.path / 'compose.json', {
             'services': {'caddy': service(saved['image'], [
                 './etc:/etc/caddy:ro', './data:/data', './config:/config',

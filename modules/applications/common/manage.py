@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 from edge import Edge
-from runtime import (ENGINE, NETWORK, PROJECT, Refusal, archive, compose, extract, facade,
+from runtime import (NETWORK, PROJECT, Refusal, archive, compose, extract, facade,
                      private_json, project_logs, redact, request, run, save, settings, start_services,
                      state_secrets, write)
 
@@ -134,7 +134,7 @@ class App:
 
     def http(self, path):
         container = self.command('ps', '-q', 'web').stdout.strip()
-        address = run([ENGINE, 'inspect', '-f',
+        address = run(['docker', 'inspect', '-f',
                        '{{(index .NetworkSettings.Networks "' + self.project + '_default").IPAddress}}',
                        container], check=False).stdout.strip()
         if not address:
@@ -203,7 +203,7 @@ class App:
         try:
             self.command('stop', '--timeout', '60', 'web', timeout=75)
             self.command('stop', '--timeout', '60', timeout=150)
-            if db and run([ENGINE, 'inspect', '-f', '{{.State.ExitCode}}', db]).stdout.strip() != '0':
+            if db and run(['docker', 'inspect', '-f', '{{.State.ExitCode}}', db]).stdout.strip() != '0':
                 raise Refusal('La base doit s’arrêter proprement avant la sauvegarde.')
             archive(self.path, destination)
             self.progress('base', 'sauvegardee')

@@ -106,9 +106,9 @@ pub(crate) fn unavailable(distro: &str, version: &str) -> Option<&'static str> {
     }
     Some(match distro {
         "almalinux" | "rocky" | "centos" | "rhel" =>
-            "Compose n’est pas fourni avec Docker ou Podman dans les dépôts officiels de ce système. Vous pouvez choisir un playbook Ansible.",
+            "Compose n’est pas disponible dans les dépôts officiels de ce système. Vous pouvez choisir un playbook Ansible.",
         "ubuntu" => "Les applications demandent Ubuntu 24.04 ou 26.04. Vous pouvez choisir un playbook Ansible.",
-        "fedora" => "Le module Applications prend en charge les paquets Podman et Compose de Fedora 43 à 45. Vous pouvez choisir un playbook Ansible.",
+        "fedora" => "Le module Applications utilise Docker et Compose des dépôts officiels de Fedora 43 à 45. Vous pouvez choisir un playbook Ansible.",
         _ => "Le module Applications ne prend pas en charge ce système.",
     })
 }

@@ -314,9 +314,11 @@ fn applications_follow_the_supported_system_versions() {
     ] {
         assert!(unavailable(distro, version)
             .unwrap()
-            .contains("dépôts officiels"));
+            .contains("Compose n’est pas disponible dans les dépôts officiels"));
     }
     assert!(unavailable("ubuntu", "22.04.5").is_some());
     assert!(unavailable("ubuntu", "24.040").is_some());
-    assert!(unavailable("fedora", "42").is_some());
+    assert!(unavailable("fedora", "42")
+        .unwrap()
+        .contains("Docker et Compose des dépôts officiels de Fedora 43 à 45"));
 }
