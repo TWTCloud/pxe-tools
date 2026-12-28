@@ -60,7 +60,9 @@ def build(output: Path, channel: str, new: list[Path], kept: list[Path], primary
         run(*rpmkeys, '--import', public)
         stage = Path(temporary)/'repository'
         for package, architecture in architectures([*signed, *kept]).items():
-            if run(*rpmkeys, '--checksig', package) != f'{package}: digests signatures OK\n':
+            # rpmkeys also exits with an error for a signature by an unknown key.
+            checked = subprocess.run([*rpmkeys, '--checksig', package], check=False, stdout=subprocess.PIPE)
+            if checked.stdout.decode() != f'{package}: digests signatures OK\n':
                 raise ValueError(f'package is not signed by the expected key: {package.name}')
             with package.open('rb') as stream:
                 checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
