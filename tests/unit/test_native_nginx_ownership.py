@@ -270,6 +270,9 @@ class PackageFixture:
             ' module.prepare(base=root / "var/lib", journal=store, '
             'after_create=initialize if "--initialize-instance" in sys.argv else None)\n')
         python.chmod(0o755)
+        sysusers = bin_dir / 'systemd-sysusers'
+        sysusers.write_text('#!/bin/sh\nexit 0\n')
+        sysusers.chmod(0o755)
         env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get('PATH', ''),
                    NGINX_FIXTURE_ROOT=str(self.root), PYTHONDONTWRITEBYTECODE='1',
                    DPKG_ROOT=str(self.root), DPKG_MAINTSCRIPT_PACKAGE='pxe-tools', DPKG_MAINTSCRIPT_NAME='postinst')

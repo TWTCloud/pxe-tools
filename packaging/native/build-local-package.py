@@ -168,7 +168,7 @@ set -eu
 if [ "$1" = configure ]; then
     # An interrupted removal must be resolved before nginx or services change.
     python3 /usr/lib/pxe-tools/native/upgrade-lifecycle.py check-removal
-    systemd-sysusers --root="${DPKG_ROOT:-/}" --inline \\
+    systemd-sysusers ${DPKG_ROOT:+--root="$DPKG_ROOT"} --inline \\
         'u pxe-tools-remote - "PXE Tools remote SSH" /nonexistent /usr/sbin/nologin'
 fi
 if [ "$1" = configure ] && [ -n "${2:-}" ]; then

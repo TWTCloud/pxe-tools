@@ -28,7 +28,8 @@ ACCOUNT = 'pxe-tools-remote'
 SSH = '/usr/bin/ssh'
 CLIENT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'remote_ssh.py')
 SSH_ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
-COMMAND_LIMIT = 128 * 1024
+# Linux accepts 128 KiB for the command; JSON can double it.
+COMMAND_LIMIT = 256 * 1024 + 3
 SCAN_ATTEMPTS = 3
 SCAN_PAUSE_S = 2
 PROBE_LIMIT_S = 60
@@ -152,6 +153,10 @@ class Session:
         return os.path.join(self.directory, 'ansible', 's')
 
     @property
+    def control(self) -> str:
+        return os.path.join(self.directory, 'control', 's')
+
+    @property
     def options(self) -> list[str]:
         """SSH keeps the first value given to an option: these come before any other."""
         # KnownHostsCommand accepts keys on its own; OpenSSH before 8.5 does not know it.
@@ -217,7 +222,8 @@ class Session:
             os.chmod(address, 0o660)
             listener.listen(1)
             process = subprocess.Popen(
-                [sys.executable, '-I', os.path.abspath(__file__), 'serve', str(listener.fileno()), *self.ssh_command()],
+                [sys.executable, '-I', os.path.abspath(__file__), 'serve', str(listener.fileno()), self.control,
+                 *self.ssh_command()],
                 cwd='/', env=SSH_ENV, stdin=subprocess.PIPE, start_new_session=True,
                 pass_fds=(listener.fileno(),), **self.process_options)
         try:
@@ -250,40 +256,101 @@ def session(host: dict, host_key: str, private_key: str, uid: int, gid: int, pro
         private = os.path.dirname(opened.key)
         os.mkdir(private, 0o700)
         os.mkdir(os.path.dirname(opened.inventory), 0o700)
+        os.mkdir(os.path.dirname(opened.control), 0o700)
         _write(opened.key, private_key, gid, uid=uid, mode=0o400)
         _write(opened.known_hosts, f"{SESSION_PREFIX}{host['id']} {host_key}\n", gid)
         if os.geteuid() == 0:
             os.chown(private, 0, gid)
             os.chmod(private, 0o750)
+            os.chown(os.path.dirname(opened.control), uid, gid)
             os.chmod(directory, 0o711)
         yield opened
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
 
-def _serve_connection(channel: socket.socket, ssh: list[str], lifetime: int = 0) -> None:
+class SharedConnection:
+    """The SSH connection that carries every command of a run: Ansible starts several for each
+    task, and a server may refuse connections that follow each other too quickly."""
+
+    def __init__(self, ssh: list[str], control: str):
+        self.ssh, self.control = ssh, control
+        self.process = None
+
+    def command(self, remote: str) -> list[str]:
+        return [self.ssh[0], '-S', self.control, *self.ssh[1:], remote]
+
+    def open(self, abandoned) -> bytes | None:
+        """Connect unless it is done, again if the server restarted. Returns what SSH says of a failure."""
+        if self.process and self.process.poll() is None and os.path.exists(self.control):
+            return None
+        self.close()
+        # ControlPersist would detach SSH from the process group that the worker stops.
+        self.process = subprocess.Popen([self.ssh[0], '-M', '-N', '-S', self.control, *self.ssh[1:]],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        while not os.path.exists(self.control):
+            if self.process.poll() is not None:
+                return self.process.stderr.read()
+            if abandoned(0.05):
+                return b''
+        return None
+
+    def close(self) -> None:
+        if self.process:
+            self.process.kill()
+            self.process.wait()
+            self.process.stderr.close()
+            self.process = None
+        with suppress(FileNotFoundError):
+            os.unlink(self.control)
+
+
+def _requested(line: bytes) -> str | None:
+    """The remote command, or None to close the shared connection."""
+    if not line.endswith(b'\n'):
+        raise ValueError('commande distante trop longue')
+    command = json.loads(line.decode('utf-8', 'surrogateescape'))
+    if command is not None and (not isinstance(command, str) or not command or '\0' in command):
+        raise ValueError('commande distante invalide')
+    return command
+
+
+def _serve_connection(channel: socket.socket, connection: SharedConnection, lifetime: int = 0) -> None:
     # The listener and SSH arguments were set by the worker. The client supplies only the
     # remote command and its standard streams. EOF on the worker pipe ends the session.
     channel.settimeout(2)
+
+    def abandoned(delay: float) -> bool:
+        return bool(select.select([channel, lifetime], [], [], delay)[0])
+
     _, descriptors, flags, _ = socket.recv_fds(channel, 1, 3)
     try:
         if len(descriptors) != 3 or flags & socket.MSG_CTRUNC:
             return
         with channel.makefile('rb') as request:
-            line = request.readline(COMMAND_LIMIT + 1)
-        if not line.endswith(b'\n') or len(line) > COMMAND_LIMIT:
+            line = request.readline(COMMAND_LIMIT)
+        try:
+            command = _requested(line)
+        except ValueError as error:
+            os.write(descriptors[2], f'PXE Tools : {error}.\n'.encode())
+            channel.sendall(b'255\n')
             return
-        command = json.loads(line)
-        if not isinstance(command, str) or not command or '\0' in command:
+        if command is None:
+            connection.close()
+            channel.sendall(b'0\n')
             return
-        process = subprocess.Popen([*ssh, command], stdin=descriptors[0],
+        if (failure := connection.open(abandoned)) is not None:
+            os.write(descriptors[2], failure)
+            channel.sendall(b'255\n')
+            return
+        process = subprocess.Popen(connection.command(command), stdin=descriptors[0],
                                    stdout=descriptors[1], stderr=descriptors[2])
     finally:
         for descriptor in descriptors:
             os.close(descriptor)
     try:
         while process.poll() is None:
-            if select.select([channel, lifetime], [], [], 0.1)[0]:
+            if abandoned(0.1):
                 return
         channel.sendall(f'{process.returncode if process.returncode >= 0 else 255}\n'.encode())
     finally:
@@ -292,18 +359,19 @@ def _serve_connection(channel: socket.socket, ssh: list[str], lifetime: int = 0)
         process.wait()
 
 
-def _serve(descriptor: str, *ssh: str) -> None:
-    with socket.socket(fileno=int(descriptor)) as listener:
-        while True:
-            readable, _, _ = select.select([listener, 0], [], [])
-            if 0 in readable:
-                return
-            channel, _ = listener.accept()
-            with channel:
-                try:
-                    _serve_connection(channel, list(ssh))
-                except (OSError, ValueError):
-                    pass
+def _serve(descriptor: str, control: str, *ssh: str) -> None:
+    connection = SharedConnection(list(ssh), control)
+    try:
+        with socket.socket(fileno=int(descriptor)) as listener:
+            while True:
+                readable, _, _ = select.select([listener, 0], [], [])
+                if 0 in readable:
+                    return
+                channel, _ = listener.accept()
+                with channel, suppress(OSError):
+                    _serve_connection(channel, connection)
+    finally:
+        connection.close()
 
 
 def _printable(text: str, limit: int) -> str:

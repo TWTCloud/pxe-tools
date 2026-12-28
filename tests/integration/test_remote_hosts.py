@@ -206,6 +206,9 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
             self.assertEqual(stat.S_IMODE(inventory.parent.stat().st_mode), 0o750)
             self.assertEqual(file_owners[inventory.stat().st_ino], (0, ansible_gid))
             self.assertNotIn(opened.key, inventory.read_text())
+            control = Path(opened.control).parent
+            self.assertEqual(directory_owners[control], (remote_uid, remote_gid))
+            self.assertEqual(stat.S_IMODE(control.stat().st_mode), 0o700)
 
     def test_a_missing_condition_leaves_the_server_unusable(self):
         for removed, reason in (('pxe:sudo=yes\n', 'sudo'), ('pxe:python=3.13.5\n', 'Python'),
@@ -329,19 +332,99 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
         self.assertLessEqual(len(checks['os_name']), 100)
         self.assertNotIn('state', checks)
 
+    def shared(self, body: str) -> remote_hosts.SharedConnection:
+        """A connection whose SSH notes each opening, then runs `body` for each command."""
+        client = self.home / 'shared-ssh'
+        client.write_text(f'''#!{sys.executable} -I
+import os, pathlib, sys, time
+if sys.argv[1] == '-M':
+    with open({str(self.home / 'openings')!r}, 'a') as openings:
+        print(os.getpid(), file=openings)
+    pathlib.Path(sys.argv[4]).touch()
+    time.sleep(60)
+{body}
+''')
+        client.chmod(0o700)
+        connection = remote_hosts.SharedConnection([str(client)], str(self.home / 'control'))
+        self.addCleanup(connection.close)
+        return connection
+
+    def ask(self, connection, request) -> tuple[int, str]:
+        client, server = socket.socketpair()
+        read, write = os.pipe()
+        with client, server, os.fdopen(read, 'rb') as lifetime, os.fdopen(write, 'wb'), \
+                open(os.devnull, 'r+b') as null, (self.home / 'said').open('w+b') as said:
+            socket.send_fds(client, [b'\x00'], [null.fileno(), null.fileno(), said.fileno()])
+            client.sendall(json.dumps(request).encode() + b'\n')
+            remote_hosts._serve_connection(server, connection, lifetime.fileno())
+            said.seek(0)
+            return int(client.recv(16)), said.read().decode()
+
+    def openings(self) -> list[int]:
+        return [int(line) for line in (self.home / 'openings').read_text().splitlines()]
+
+    def test_the_commands_of_a_run_share_one_connection(self):
+        connection = self.shared('sys.exit(int(sys.argv[-1]))')
+        self.assertEqual([self.ask(connection, code)[0] for code in ('0', '3', '4')], [0, 3, 4])
+        self.assertEqual(len(self.openings()), 1)
+        # The server restarted.
+        connection.process.kill()
+        connection.process.wait()
+        self.assertEqual(self.ask(connection, '5')[0], 5)
+        self.assertEqual(len(self.openings()), 2)
+        # Ansible asked for a new connection, for example after a change of groups.
+        self.assertEqual(self.ask(connection, None)[0], 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.openings()[-1], 0)
+        self.assertEqual(self.ask(connection, '6')[0], 6)
+        self.assertEqual(len(self.openings()), 3)
+
+    def test_a_refused_connection_or_command_says_why(self):
+        client = self.home / 'refused-ssh'
+        client.write_text('#!/bin/sh\necho "deploy@192.0.2.10: Permission denied" >&2\nexit 255\n')
+        client.chmod(0o700)
+        connection = remote_hosts.SharedConnection([str(client)], str(self.home / 'control'))
+        self.assertEqual(self.ask(connection, 'true'), (255, 'deploy@192.0.2.10: Permission denied\n'))
+        connection.close()
+        with patch.object(remote_hosts, 'COMMAND_LIMIT', 64):
+            code, said = self.ask(connection, 'x' * 64)
+        self.assertEqual(code, 255)
+        self.assertIn('trop longue', said)
+
+    def test_a_stopped_session_closes_the_shared_connection(self):
+        connection = self.shared('')
+        with tempfile.TemporaryDirectory(dir='.') as directory, socket.socket(socket.AF_UNIX) as listener:
+            address = os.path.relpath(Path(directory) / 's')
+            try:
+                listener.bind(address)
+            except PermissionError:
+                self.skipTest('création d’un socket Unix interdite dans cet environnement')
+            listener.listen(1)
+            relay = subprocess.Popen(
+                [sys.executable, '-I', remote_hosts.__file__, 'serve', str(listener.fileno()), connection.control,
+                 *connection.ssh], stdin=subprocess.PIPE, pass_fds=(listener.fileno(),))
+            with open(os.devnull, 'r+b') as null, socket.socket(socket.AF_UNIX) as channel:
+                channel.connect(address)
+                socket.send_fds(channel, [b'\x00'], [null.fileno()] * 3)
+                channel.sendall('"é"\n'.encode())
+                self.assertEqual(int(channel.recv(16)), 0)
+            relay.stdin.close()
+            self.assertEqual(relay.wait(timeout=5), 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.openings()[0], 0)
+
     def test_transport_returns_the_streams_and_status_of_ssh(self):
         client, server = socket.socketpair()
         read, write = os.pipe()
-        command = [sys.executable, '-I', '-c',
-                   'import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()); '
-                   'print(sys.argv[1], file=sys.stderr); sys.exit(7)']
+        connection = self.shared('sys.stdout.buffer.write(sys.stdin.buffer.read()); '
+                                 'print(sys.argv[-1], file=sys.stderr); sys.exit(7)')
         with client, server, os.fdopen(read, 'rb') as lifetime, os.fdopen(write, 'wb'), \
                 (self.home / 'stdin').open('w+b') as stdin, (self.home / 'stdout').open('w+b') as stdout, \
                 (self.home / 'stderr').open('w+b') as stderr, ThreadPoolExecutor(max_workers=1) as tasks:
             stdin.write(b'\x00fixture\n\xff')
             stdin.seek(0)
             client.settimeout(5)
-            run = tasks.submit(remote_hosts._serve_connection, server, command, lifetime.fileno())
+            run = tasks.submit(remote_hosts._serve_connection, server, connection, lifetime.fileno())
             try:
                 socket.send_fds(client, [b'\x00'], [stdin.fileno(), stdout.fileno(), stderr.fileno()])
                 client.sendall(b'"remote-command"\n')
@@ -358,11 +441,10 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
         client, server = socket.socketpair()
         read, write = os.pipe()
         started = self.home / 'started'
-        command = [sys.executable, '-I', '-c',
-                   f'import os, pathlib, time; pathlib.Path({str(started)!r}).write_text(str(os.getpid())); time.sleep(60)']
+        connection = self.shared(f'pathlib.Path({str(started)!r}).write_text(str(os.getpid())); time.sleep(60)')
         with client, server, os.fdopen(read, 'rb') as lifetime, open(os.devnull, 'r+b') as null, \
                 ThreadPoolExecutor(max_workers=1) as tasks:
-            run = tasks.submit(remote_hosts._serve_connection, server, command, lifetime.fileno())
+            run = tasks.submit(remote_hosts._serve_connection, server, connection, lifetime.fileno())
             try:
                 socket.send_fds(client, [b'\x00'], [null.fileno()] * 3)
                 client.sendall(b'"remote-command"\n')
@@ -376,7 +458,7 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
             os.kill(int(started.read_text()), 0)
 
     def test_a_task_for_another_server_never_opens_the_session(self):
-        for command in (['192.0.2.99', 'true'], ['-O', 'check', '192.0.2.10']):
+        for command in (['192.0.2.99', 'true'], ['-O', 'stop', '192.0.2.99']):
             with self.subTest(command=command), patch.object(remote_ssh.socket, 'socket') as opened:
                 self.assertEqual(remote_ssh.run(['--session', str(self.home / 's'), '192.0.2.10', *command]), 255)
                 opened.assert_not_called()
@@ -398,6 +480,7 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
         # A local stand-in for the server shell. Its temporary files stay in the fixture.
         client.write_text(f'''#!/bin/sh
 printf '%s\\n' "$@" >> {shlex.quote(str(calls))}
+if [ "$1" = -M ]; then touch "$4"; exec sleep 60; fi
 for command do :; done
 cd {shlex.quote(str(self.home))}
 export HOME=$PWD
@@ -426,6 +509,7 @@ exec /bin/sh -c "$command"
         self.assertIn('HostKeyAlias=pxe-remote-5', used)
         self.assertIn('192.0.2.10', used)
         self.assertIn('dd of=', used)
+        self.assertEqual(used.splitlines().count('-M'), 1)
         self.assertNotIn('LogLevel=QUIET', used)
 
     @unittest.skipUnless(shutil.which('ansible-inventory') and shutil.which('ssh'), 'ansible-core absent')

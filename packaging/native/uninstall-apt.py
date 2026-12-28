@@ -4157,6 +4157,7 @@ def main(argv):
     print('WARNING: removal destroys the PXE Tools database, configuration, local keys, certificates,')
     print('boot files and local upgrade snapshots in recognised paths. Keep a verified external backup.')
     print('Package removal: pxe-tools-ansible and pxe-tools; dependencies are retained.')
+    print('The pxe-tools-remote system account is retained.')
     if preview['legacy']:
         print('LEGACY INSTALLATION: listed paths have no creation proof; explicit operator approval is required.')
         print('The existing Ansible account and group will be preserved.')

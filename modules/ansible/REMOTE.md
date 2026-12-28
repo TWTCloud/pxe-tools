@@ -62,7 +62,8 @@ L’approbation des sources et des variables, la limite de durée et le contrôl
 nom s’appliquent comme pour un redéploiement. L’approbation se donne dans la
 console. Quand elle est exigée, un inventaire explicite hors du dépôt l’est aussi.
 
-Les transferts de fichiers passent par SSH et utilisent `dd` sur le serveur.
+Une exécution garde une seule connexion SSH, rouverte si le serveur redémarre.
+Les transferts de fichiers l’empruntent aussi et utilisent `dd` sur le serveur.
 Ansible garde chaque fichier transféré en mémoire : pour un gros fichier, préférer
 un téléchargement depuis le serveur (`get_url`). Le module `synchronize` n’est pas
 pris en charge.
