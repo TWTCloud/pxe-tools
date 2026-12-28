@@ -119,6 +119,14 @@ pub(super) enum Action {
 }
 
 impl Action {
+    fn follows_media_import(&self, db: &Connection) -> rusqlite::Result<bool> {
+        match self {
+            Self::Jobs(view) => view.is_media_import(db),
+            Self::ApiJobs(route) => route.is_media_import(db),
+            _ => Ok(false),
+        }
+    }
+
     fn permission(&self, method: &hyper::Method) -> Option<Permission> {
         use super::{
             activity::View as Activity, devices::bulk::Route as Bulk, jobs::View as Job,
@@ -760,7 +768,7 @@ impl Console {
                     .permission(&method)
                     .is_some_and(|permission| !account.allows(permission))
                     && !(account.allows(Permission::ImagesEdit)
-                        && matches!(&action, Action::Jobs(view) if view.is_media_import(&db).unwrap_or(false)))
+                        && action.follows_media_import(&db).unwrap_or(false))
                 {
                     return Some(if path.starts_with("/api/") {
                         access::denied()

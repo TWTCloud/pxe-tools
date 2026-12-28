@@ -325,7 +325,7 @@ function CartePreparation({ preparation: p }: { preparation: PreparationMedia })
             {p.message ?? "La préparation commencera sous peu."}
             {p.received_bytes !== null && <span className="chiffres"> · {taille(p.received_bytes)}{p.total_bytes !== null && ` sur ${taille(p.total_bytes)}`}</span>}
           </span>
-          {peut(moi, "logs.read") && <a href={lien(`/activite/serveur/${p.job}`)} className="shrink-0 text-kumo-link">Voir la tâche</a>}
+          {(peut(moi, "logs.read") || peut(moi, "images.write")) && <a href={lien(`/activite/serveur/${p.job}`)} className="shrink-0 text-kumo-link">Voir la tâche</a>}
         </>
       )}
     />

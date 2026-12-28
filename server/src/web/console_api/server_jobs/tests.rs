@@ -53,6 +53,34 @@ async fn les_taches_suivent_leurs_droits() {
 }
 
 #[tokio::test]
+async fn qui_gere_les_images_suit_l_import_d_un_media() {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch(
+            "INSERT INTO init_jobs(id,job_type,status) VALUES
+               (20,'media:prepare:rhel','running'),(21,'media:prepare','failed'),(22,'media:prepare','failed');
+             INSERT INTO settings(key,value) VALUES('windows_media_job_21','{\"kind\":\"winpe\",\"source\":\"Server\"}');",
+        )
+        .unwrap();
+    account(&bench, "images", &[Permission::ImagesRead, Permission::ImagesEdit]);
+    account(&bench, "lecture", &[Permission::ImagesRead, Permission::JobsRead]);
+    for (user, job, status) in [
+        ("images", 20, 200),
+        ("images", 21, 200),
+        ("images", 22, 403),
+        ("images", 9, 403),
+        ("lecture", 20, 403),
+    ] {
+        let path = format!("/admin/api/jobs/{job}");
+        let reply = bench.send("GET", &path, &bench.cookie(user), "").await;
+        assert_eq!(reply.status, status, "{user} {job}: {}", reply.body);
+    }
+    assert_error(&retry(&bench, "images", 20).await, 403, "forbidden");
+}
+
+#[tokio::test]
 async fn seule_une_tache_relancable_repart() {
     let bench = bench();
     assert_error(&retry(&bench, ROOT, 9).await, 409, "refused");

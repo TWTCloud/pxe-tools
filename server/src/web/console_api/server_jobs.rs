@@ -65,6 +65,13 @@ impl Route {
         }
     }
 
+    pub(in crate::web) fn is_media_import(&self, db: &Connection) -> rusqlite::Result<bool> {
+        match self {
+            Self::Detail(id) => jobs::is_media_import(db, *id),
+            _ => Ok(false),
+        }
+    }
+
     pub(in crate::web) fn permission(&self) -> Permission {
         match self {
             Self::List => Permission::JobsRead,
