@@ -324,9 +324,17 @@ class NativeUpgrade(unittest.TestCase):
             self.subject.prepare('1')
         self.assertFalse(any(call[0] == 'stop' for call in self.systemd.calls))
 
-    def test_running_task_phase_requires_reconciliation_even_with_idle_parent_tables(self):
-        self.row("INSERT INTO task_phases(task_type,task_id,phase_key,status) VALUES('install',1,'preseed-loaded','running')")
-        with self.assertRaisesRegex(RuntimeError, 'task_phases id=1'):
+    def test_step_left_open_by_a_finished_installation_does_not_block(self):
+        self.row("INSERT INTO machines(id,mac,status) VALUES(1,'02:00:00:00:00:01','installed')")
+        self.row("INSERT INTO installations(id,machine_id,install_status,ansible_status) VALUES(1,1,'success','success')")
+        self.row("INSERT INTO machine_events(machine_id,level,message,checkpoint) VALUES(1,'info','x','os_first_boot')")
+        self.row("INSERT INTO task_phases(task_type,task_id,phase_key,status) VALUES('install',1,'late-command','running')")
+        self.subject.prepare('1')
+
+    def test_installation_still_running_refuses(self):
+        self.row("INSERT INTO machines(id,mac,status) VALUES(1,'02:00:00:00:00:01','installed')")
+        self.row("INSERT INTO installations(id,machine_id,install_status) VALUES(1,1,'in_progress')")
+        with self.assertRaisesRegex(RuntimeError, 'installations id=1'):
             self.subject.prepare('1')
         self.assertFalse(any(call[0] == 'stop' for call in self.systemd.calls))
 

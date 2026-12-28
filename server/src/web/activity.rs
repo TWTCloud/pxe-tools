@@ -785,6 +785,7 @@ fn task(
         steps::retry(&mut output, machine, &kind, ansible_failed, allows)?;
     }
     progress.render(&mut output)?;
+    progress::unfinished(db, &mut output, "action", id)?;
     let (install, ansible) = journals(db, id)?;
     for (available, kind, title) in [
         (install, "install", "Journal d’installation"),
@@ -864,6 +865,11 @@ fn operation(db: &Connection, id: i64, kind: &Operation, fragment: bool) -> Resu
     output.push_str("</p>");
     if matches!(kind, Operation::DiskTest) {
         disk_progress(db, id, &mut output)?;
+    }
+    match table {
+        "installations" => progress::unfinished(db, &mut output, "install", id)?,
+        "wipes" => progress::unfinished(db, &mut output, "wipe", id)?,
+        _ => {}
     }
     output.push_str(r#"<pre data-live-log tabindex="0" aria-label="Journal de l’opération">"#);
     escape(&mut output, &log);
@@ -970,6 +976,37 @@ mod tests {
         let running = task_page("install_only", "running");
         assert!(!running.contains(r#"action="/actions/3/cancel""#));
         assert!(running.contains("Clôturer le suivi"));
+    }
+
+    #[test]
+    fn a_finished_operation_names_the_step_whose_end_never_came() {
+        let db = database();
+        db.execute_batch(
+            "INSERT INTO machines(id,mac,hostname,status) VALUES(7,'02:00:00:00:00:07','srv-demo','configured');
+             INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'install_only','running','jeton');
+             INSERT INTO installations(id,machine_id,action_id,install_status) VALUES(5,7,3,'in_progress');
+             INSERT INTO task_phases(task_type,task_id,phase_key,status) VALUES
+               ('install',5,'disk-guard','success'),('install',5,'late-command','running');",
+        )
+        .unwrap();
+        let pages = || {
+            [
+                html(task(&db, 3, &Catalog::default(), false, &|_| true).unwrap()),
+                html(operation(&db, 5, &Operation::Install, false).unwrap()),
+            ]
+        };
+        for page in pages() {
+            assert!(!page.contains("Fin non reçue"), "{page}");
+        }
+
+        db.execute_batch(
+            "UPDATE installations SET install_status='success'; UPDATE actions SET status='success';",
+        )
+        .unwrap();
+        for page in pages() {
+            assert_eq!(page.matches("Fin non reçue").count(), 1, "{page}");
+            assert!(page.contains("Configuration finale · Fin non reçue"), "{page}");
+        }
     }
 
     #[test]
