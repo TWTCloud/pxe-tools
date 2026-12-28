@@ -2215,6 +2215,9 @@ APPLICATION_STEP = re.compile(
     r'^\s*"msg": "PXE_APPLICATION_STEP ([a-z]+) ([a-z_]+)"\s*,?\s*$')
 APPLICATION_JOURNAL = re.compile(
     r'^\s*"msg": "(/tmp/pxe-tools-applications-[a-zA-Z0-9_]+/progress\.jsonl)"\s*,?\s*$')
+APPLICATION_FAILURE_JOURNAL = re.compile(
+    r'^\s*"msg": ".*\\nJournal technique sur la cible : '
+    r'(/var/lib/pxe-tools-applications/[a-z][a-z0-9-]{0,30}\.failure\.log)"\s*,?\s*$')
 
 
 def application_progress(journal: str):
@@ -2295,6 +2298,7 @@ def run_application(id: int, bundle: list) -> None:
             stop = threading.Event()
             observer = None
             final_event = None
+            failure_journal = None
 
             def observe(path):
                 ssh, *arguments = opened.ssh_command()
@@ -2312,7 +2316,7 @@ def run_application(id: int, bundle: list) -> None:
                     stop.wait(2)
 
             def output(line):
-                nonlocal observer, final_event
+                nonlocal observer, final_event, failure_journal
                 if observer is None and (match := APPLICATION_JOURNAL.fullmatch(line)):
                     observer = threading.Thread(target=observe, args=(match[1],), daemon=True)
                     observer.start()
@@ -2323,6 +2327,8 @@ def run_application(id: int, bundle: list) -> None:
                             record(step, state)
                         else:
                             final_event = step, state
+                if match := APPLICATION_FAILURE_JOURNAL.fullmatch(line):
+                    failure_journal = match[1]
 
             try:
                 with opened.transport(gid):
@@ -2336,7 +2342,10 @@ def run_application(id: int, bundle: list) -> None:
             if code is None:
                 raise RemoteRefused(PLAYBOOK_TIMED_OUT)
             if code:
-                raise RemoteRefused(f"Ansible a signalé un échec (code {code}).")
+                reason = "Vérifiez la machine avant de relancer."
+                if failure_journal:
+                    reason += f"\nJournal technique sur la machine : {failure_journal}"
+                raise RemoteRefused(reason)
             fd = os.open(result_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as result_file:
                 info = os.fstat(result_file.fileno())

@@ -1048,6 +1048,7 @@
         "properties": {
           "id": {"type": "string"},
           "name": {"type": "string"},
+          "description": {"$ref": "#/components/schemas/ApplicationText"},
           "version": {"type": "string"},
           "previous_version": {"type": "string"},
           "recommended": {
@@ -1055,28 +1056,39 @@
             "properties": {"memory_mib": {"type": "integer", "minimum": 1}, "disk_gib": {"type": "integer", "minimum": 1}},
             "required": ["memory_mib", "disk_gib"]
           },
+          "field_groups": {
+            "type": "object",
+            "additionalProperties": {"$ref": "#/components/schemas/ApplicationText"}
+          },
           "fields": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
                 "name": {"type": "string"},
+                "group": {"type": ["string", "null"]},
                 "type": {"type": "string"},
                 "required": {"type": "boolean"},
                 "secret": {"type": "boolean"},
                 "default": {"type": ["null", "string", "integer", "boolean", "array"], "items": {"type": "string"}},
-                "label": {"type": "object"},
+                "label": {"$ref": "#/components/schemas/ApplicationText"},
+                "help": {"$ref": "#/components/schemas/ApplicationText"},
                 "choices": {"type": "array", "items": {"type": "string"}},
                 "choice_labels": {"type": "object"},
                 "min": {"type": "integer"},
                 "max": {"type": "integer"},
                 "pattern": {"type": "string"}
               },
-              "required": ["name", "type", "required", "secret", "default", "label"]
+              "required": ["name", "group", "type", "required", "secret", "default", "label"]
             }
           }
         },
-        "required": ["id", "name", "version", "previous_version", "recommended", "fields"]
+        "required": ["id", "name", "description", "version", "previous_version", "recommended", "field_groups", "fields"]
+      },
+      "ApplicationText": {
+        "type": "object",
+        "properties": {"fr": {"type": "string"}, "en": {"type": "string"}},
+        "required": ["fr", "en"]
       },
       "ApplicationRequest": {
         "type": "object",

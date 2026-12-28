@@ -1683,15 +1683,19 @@ export interface SaisieGroupe {
 
 export type ValeurApplication = string | number | boolean | string[] | null;
 
+type TexteApplication = { fr: string; en: string };
+
 export interface ChampApplication {
   name: string;
+  group: string | null;
   type: "string" | "hostname" | "email" | "integer" | "boolean" | "select" | "list";
-  label: { fr: string; en: string };
+  label: TexteApplication;
+  help?: TexteApplication;
   required: boolean;
   secret: boolean;
   default: ValeurApplication;
   choices?: string[];
-  choice_labels?: Record<string, { fr: string; en: string }>;
+  choice_labels?: Record<string, TexteApplication>;
   pattern?: string;
   min?: number;
   max?: number;
@@ -1700,8 +1704,10 @@ export interface ChampApplication {
 export interface ApplicationCatalogue {
   id: string;
   name: string;
+  description: TexteApplication;
   version: string;
   recommended: { memory_mib: number; disk_gib: number };
+  field_groups: Record<string, TexteApplication>;
   fields: ChampApplication[];
 }
 
@@ -1728,6 +1734,7 @@ export interface ApplicationInstallee {
   last_backup_at: string | null;
   initial_access_available?: boolean;
   console_reset_available?: boolean;
+  access_expires_at?: string | null;
 }
 
 export type CibleApplication = "devices" | "remote-hosts";

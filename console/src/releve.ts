@@ -11,9 +11,12 @@ export function taille(octets: number | null): string {
 }
 
 /** La somme des barrettes dit ce qui est installé ; sans elles, ce que le noyau voit. */
-export function memoire({ memory_bytes, memory_modules }: Pick<Inventaire, "memory_bytes" | "memory_modules">): string | undefined {
-  const barrettes = memory_modules.reduce((total, b) => total + (b.size_mb ?? 0), 0) / 1024;
-  const gio = barrettes || (memory_bytes ?? 0) / 2 ** 30;
+export function memoireMio({ memory_bytes, memory_modules }: Pick<Inventaire, "memory_bytes" | "memory_modules">): number {
+  return memory_modules.reduce((total, b) => total + (b.size_mb ?? 0), 0) || (memory_bytes ?? 0) / 2 ** 20;
+}
+
+export function memoire(inventaire: Pick<Inventaire, "memory_bytes" | "memory_modules">): string | undefined {
+  const gio = memoireMio(inventaire) / 1024;
   return gio ? `${nombre(gio)} Go` : undefined;
 }
 

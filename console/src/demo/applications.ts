@@ -5,20 +5,26 @@ import { ErreurApi } from "../api/client.ts";
 import type { Source } from "../api/source.ts";
 import type { ApplicationCatalogue, ApplicationInstallee, CibleApplication, SaisieApplication } from "../api/types.ts";
 
-export const catalogueApplicationsDemo = [nextcloud, dolibarr, docuseal].map(({ id, name, version, fields, recommended }) =>
-  ({ id, name, version, fields, recommended }) as ApplicationCatalogue);
+export const catalogueApplicationsDemo = [nextcloud, dolibarr, docuseal].map(({ id, name, description, version, fields, field_groups, recommended }) =>
+  ({ id, name, description, version, fields, field_groups, recommended }) as ApplicationCatalogue);
 
 let prochain = 1;
 const dossier = (application: string, version: string, exemple: Partial<ApplicationInstallee> = {}): ApplicationInstallee => ({
   id: prochain++, application, name: catalogueApplicationsDemo.find((app) => app.id === application)?.name ?? application, version, address: null, operation: "install", status: "pending",
   step: null, step_status: null, reason: null, last_backup: null, last_backup_at: null, ...exemple,
 });
-const succes = { status: "success", step: "controle", step_status: "ok", initial_access_available: true } as const;
+const succes = { status: "success", step: "controle", step_status: "ok" } as const;
+const echeanceAccess = () => new Date(Date.now() + 24 * 60 * 60_000).toISOString();
 const archives = { last_backup: "/var/lib/pxe-tools-applications/backups/exemple.tar", last_backup_at: "2026-12-27T15:00:00Z" };
 const cibles = new Map<string, ApplicationInstallee[]>([
-  ["devices/atelier-01", [dossier("nextcloud", nextcloud.previous_version, { ...succes, ...archives, address: "https://fichiers.exemple.test" })]],
-  ["devices/atelier-03", [dossier("docuseal", docuseal.version, { status: "running", step: "base", step_status: "en_cours" })]],
-  ["devices/atelier-05", [dossier("dolibarr", dolibarr.version, { status: "interrupted", step: "application", step_status: "en_cours", reason: "Le worker a redémarré. Vérifiez la cible avant de relancer." })]],
+  ["devices/atelier-01", [dossier("nextcloud", nextcloud.previous_version, {
+    ...succes, ...archives, address: "https://fichiers.exemple.test",
+    initial_access_available: true, access_expires_at: echeanceAccess(),
+  })]],
+  ["devices/atelier-03", [
+    dossier("docuseal", docuseal.version, { status: "running", step: "base", step_status: "en_cours" }),
+    dossier("dolibarr", dolibarr.version, { status: "interrupted", step: "application", step_status: "en_cours" }),
+  ]],
   ["remote-hosts/1", [dossier("dolibarr", dolibarr.version, { ...succes, ...archives, address: "https://gestion.exemple.test" })]],
 ]);
 
@@ -51,15 +57,20 @@ export const applicationsDemo: Pick<Source, "catalogueApplications" | "applicati
     Object.assign(app, { operation, status: "success", step: null, step_status: null });
     if (operation === "backup") Object.assign(app, archives, { last_backup_at: new Date().toISOString() });
     if (operation === "update") app.version = catalogueApplicationsDemo.find((item) => item.id === app.application)?.version ?? app.version;
-    if (operation === "reset-access") app.console_reset_available = true;
+    if (operation === "reset-access") Object.assign(app, {
+      initial_access_available: false, console_reset_available: true, access_expires_at: echeanceAccess(),
+    });
     if (operation === "remove") app.address = null;
     if (operation === "restore") app.address ??= `https://${app.application}.exemple.test`;
   },
   accesApplication: async (id) => {
     const app = trouver(id);
-    if (!app.initial_access_available && !app.console_reset_available) throw new ErreurApi(409, "Cet accès n’est plus disponible.");
+    if ((!app.initial_access_available && !app.console_reset_available) || Date.parse(app.access_expires_at ?? "") <= Date.now()) {
+      throw new ErreurApi(409, "Cet accès n’est plus disponible.");
+    }
     app.initial_access_available = false;
     app.console_reset_available = false;
+    app.access_expires_at = null;
     return { login: "exemple", password: "exemple-demonstration" };
   },
   serveursExistants: async () => ({ items: [{ id: 1, name: "Serveur de gestion", address: "192.0.2.40", state: "ready" }] }),

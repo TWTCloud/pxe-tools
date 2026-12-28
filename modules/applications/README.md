@@ -56,7 +56,8 @@ la remise unique lors de son raccordement au module.
 Pendant l’exécution, le chemin du journal JSONL est indiqué sur la cible.
 Chaque ligne a une clé `etape` (`machine`, `base`, `application`,
 `certificat`, `controle`) et une clé `etat`. Ansible restitue les étapes
-à la fin et retire le dossier temporaire de la cible.
+à la fin et retire le dossier temporaire de la cible. La fiche de l’application
+affiche le chemin du journal technique si l’opération échoue.
 
 ## Paquet facultatif
 
@@ -100,7 +101,10 @@ une installation réactive les données et le compte conservés.
 
 Le contrat de formulaire est défini dans `application.schema.json`. Chaque
 dossier sous `catalogue/` contient un `application.json` et l’adaptateur
-de l’image. Vous pouvez ajouter un dossier sans modifier le module commun.
+de l’image. Le manifeste fournit une courte description et les titres des
+volets dans `field_groups`. Un champ avec `group: null` s’affiche directement.
+Pour le ranger dans un volet, indiquez une clé de `field_groups` dans `group`.
+Vous pouvez ajouter un dossier sans modifier le module commun.
 Les justificatifs de version et l’essai sur les deux architectures accompagnent
 chaque mise à jour du catalogue.
 

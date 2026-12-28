@@ -150,7 +150,7 @@ fn le_catalogue_vient_des_manifestes_et_le_suivi_ne_rend_aucun_reglage() {
     let items = listing["items"].as_array().unwrap();
     assert_eq!(items.len(), manifests.len());
     for (item, manifest) in items.iter().zip(manifests) {
-        for field in ["id", "name", "version", "recommended", "fields"] {
+        for field in ["id", "name", "description", "version", "recommended", "field_groups", "fields"] {
             assert_eq!(item[field], manifest[field]);
         }
     }

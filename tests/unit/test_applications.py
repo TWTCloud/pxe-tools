@@ -79,6 +79,7 @@ class Catalogue(unittest.TestCase):
                     self.assertRegex(image, r':' + version.replace('.', r'\.') + r'(?:-apache)?@sha256:[0-9a-f]{64}$')
                 fields = manifest['fields']
                 self.assertEqual(len(fields), len({field['name'] for field in fields}))
+                self.assertEqual(set(manifest['field_groups']), {field['group'] for field in fields if field['group'] is not None})
                 for field in fields:
                     if 'choices' in field:
                         self.assertEqual(set(field['choices']), set(field['choice_labels']))

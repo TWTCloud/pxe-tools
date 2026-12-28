@@ -1,6 +1,10 @@
 {
   "id": "dolibarr",
   "name": "Dolibarr",
+  "description": {
+    "fr": "Devis, factures et clients",
+    "en": "Quotes, invoices and customers"
+  },
   "version": "24.0.4",
   "previous_version": "23.0.4",
   "images": {
@@ -15,20 +19,32 @@
     "memory_mib": 2048,
     "disk_gib": 10
   },
+  "field_groups": {
+    "settings": {
+      "fr": "Réglages de Dolibarr",
+      "en": "Dolibarr settings"
+    }
+  },
   "fields": [
     {
       "name": "hostname",
+      "group": null,
       "type": "hostname",
       "required": true,
       "secret": false,
       "default": null,
       "label": {
-        "fr": "Nom d’hôte",
-        "en": "Hostname"
+        "fr": "Adresse de l’application",
+        "en": "Application address"
+      },
+      "help": {
+        "fr": "Cette adresse doit mener à la machine avant l’installation.",
+        "en": "This address must point to the machine before installation."
       }
     },
     {
       "name": "admin_login",
+      "group": null,
       "type": "string",
       "required": true,
       "secret": false,
@@ -41,6 +57,7 @@
     },
     {
       "name": "admin_name",
+      "group": null,
       "type": "string",
       "required": true,
       "secret": false,
@@ -52,6 +69,7 @@
     },
     {
       "name": "admin_email",
+      "group": null,
       "type": "email",
       "required": true,
       "secret": false,
@@ -63,6 +81,7 @@
     },
     {
       "name": "language",
+      "group": "settings",
       "type": "select",
       "required": false,
       "secret": false,
@@ -88,6 +107,7 @@
     },
     {
       "name": "company",
+      "group": "settings",
       "type": "string",
       "required": true,
       "secret": false,
@@ -99,18 +119,24 @@
     },
     {
       "name": "country",
+      "group": "settings",
       "type": "string",
       "required": false,
       "secret": false,
       "default": "FR",
       "label": {
-        "fr": "Pays (code ISO à deux lettres)",
+        "fr": "Pays",
         "en": "Country (two-letter ISO code)"
       },
-      "pattern": "^[A-Z]{2}$"
+      "pattern": "^[A-Z]{2}$",
+      "help": {
+        "fr": "Saisissez deux lettres, par exemple FR pour la France.",
+        "en": "Enter two letters, such as FR for France."
+      }
     },
     {
       "name": "modules",
+      "group": "settings",
       "type": "list",
       "required": false,
       "secret": false,
@@ -120,7 +146,7 @@
         "Facture"
       ],
       "label": {
-        "fr": "Modules",
+        "fr": "Fonctions à activer",
         "en": "Modules"
       },
       "choices": [

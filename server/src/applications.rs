@@ -286,6 +286,9 @@ const SUMMARY: &str =
          'settings',json(settings_json),'facade',json(facade_json),'step',step,'step_status',step_status,
          'status',status,'reason',reason,'operation',operation,'last_backup',last_backup,
          'last_backup_at',strftime('%Y-%m-%dT%H:%M:%SZ',last_backup_at),
+         'access_expires_at',CASE WHEN access_expires_at>unixepoch()
+             AND (access_request_id IS NULL OR access_request_id<0)
+             THEN strftime('%Y-%m-%dT%H:%M:%SZ',access_expires_at,'unixepoch') END,
          'console_reset_available',json(CASE WHEN access_request_id<0 AND access_expires_at>unixepoch()
              THEN 'true' ELSE 'false' END),
          'created_at',strftime('%Y-%m-%dT%H:%M:%SZ',created_at),
@@ -415,7 +418,7 @@ pub(crate) fn expire(db: &Connection, now: i64) -> rusqlite::Result<()> {
 pub(crate) fn interrupt(db: &Connection) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE application_installs SET status='interrupted',
-         reason='Le worker a redémarré. Vérifiez la cible avant de relancer.',
+         reason='Le serveur TWT Deploy a redémarré pendant l’opération. Vérifiez la machine avant de relancer.',
          updated_at=CURRENT_TIMESTAMP,ended_at=CURRENT_TIMESTAMP WHERE status='running'",
         [],
     )?;

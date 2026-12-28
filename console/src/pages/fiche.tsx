@@ -315,7 +315,7 @@ function VueEnsemble({ a, moi }: { a: FicheAppareil; moi: Moi | undefined }) {
     <>
       <Schema a={a} moi={moi} />
       {peut(moi, "applications.read") && <div className="mt-5">
-        <ApplicationsCible cible="devices" id={a.id} />
+        <ApplicationsCible cible="devices" id={a.id} inventaire={a.inventory} />
       </div>}
       <div className={cn("mt-5 grid items-start gap-5", activite ? "lg:grid-cols-3" : "lg:grid-cols-2")}>
         {activite && (

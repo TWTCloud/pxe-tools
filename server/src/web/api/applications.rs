@@ -67,7 +67,7 @@ pub(super) fn list(page: u32) -> Result<Reply, ErrorBox> {
         .map(|app| {
             json!({"id":app["id"], "name":app["name"], "version":app["version"],
                    "previous_version":app["previous_version"], "recommended":app["recommended"],
-                   "fields":app["fields"]})
+                   "description":app["description"], "field_groups":app["field_groups"], "fields":app["fields"]})
         })
         .collect();
     paged(items, page)

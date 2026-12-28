@@ -220,9 +220,11 @@ class Engine(unittest.TestCase):
             ('reset-access', 14, {}, 'application'),
             ('remove', -15, {}, 'application'),
             ('restore', -16, {'backup': '/var/lib/pxe-tools-applications/backups/api-1-13.tar'}, 'controle'),
+            ('backup', 17, {'backup': '/var/lib/pxe-tools-applications/backups/api-1-17.tar'}, 'base'),
         ]
         for action, identifier, fields, step in cases:
-            with self.subTest(action=action):
+            with self.subTest(action=action, identifier=identifier):
+                failed = identifier == 17
                 with worker.db_connect() as db:
                     db.execute("UPDATE application_installs SET operation=?,operation_id=?,update_version=?,"
                                "status='running',step=NULL,step_status=NULL",
@@ -238,6 +240,12 @@ class Engine(unittest.TestCase):
                     paths = json.loads(command[-1])
                     self.assertEqual(json.loads(Path(paths['applications_request']).read_text()),
                                      {'action': action, 'application': 'nextcloud', **fields})
+                    if failed:
+                        report('    "msg": "PXE_APPLICATION_STEP base echec"\n')
+                        message = 'L’opération a échoué.\nJournal technique sur la cible : '
+                        for path in ('/var/lib/pxe-tools-applications/nextcloud.failure.log', '/etc/key.failure.log'):
+                            report('    "msg": ' + json.dumps(message + path, ensure_ascii=False) + '\n')
+                        return 2
                     if action == 'backup':
                         report('    "msg": "PXE_APPLICATION_STEP base sauvegardee"\n')
                         with worker.db_connect() as db:
@@ -262,6 +270,12 @@ class Engine(unittest.TestCase):
                 session.assert_called_once_with(9, 'fixture')
                 with worker.db_connect() as db:
                     row = db.execute("SELECT * FROM application_installs").fetchone()
+                if failed:
+                    self.assertEqual((row['status'], row['step'], row['step_status']), ('failed', 'base', 'echec'))
+                    self.assertIn('Journal technique sur la machine : /var/lib/pxe-tools-applications/nextcloud.failure.log', row['reason'])
+                    self.assertNotIn('/etc/key', row['reason'])
+                    self.assertEqual(row['last_backup'], '/var/lib/pxe-tools-applications/backups/api-1-13.tar')
+                    continue
                 self.assertEqual((row['status'], row['version'], row['step']),
                                  ('success', '1.2.3' if action == 'restore' else '2.0.0', step))
                 self.assertEqual(row['address'], None if action == 'remove' else address)

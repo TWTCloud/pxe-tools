@@ -53,6 +53,22 @@ async fn catalogue_et_fiches_ne_rendent_que_les_donnees_de_la_console() {
     assert_eq!(catalogue["items"].as_array().unwrap().len(), 3);
     assert!(catalogue["items"][0].get("images").is_none());
     assert!(catalogue["items"][0]["fields"].is_array());
+    let manifeste = catalogue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|app| app["id"] == "nextcloud")
+        .unwrap();
+    assert_eq!(
+        manifeste["description"]["fr"],
+        "Fichiers et agendas partagés"
+    );
+    assert_eq!(manifeste["field_groups"]["email"]["fr"], "Envoi des e-mails");
+    assert!(manifeste["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|field| field["name"] == "smtp_port" && field["group"] == "email"));
     let remote = get(&bench, ROOT, "/admin/api/remote-hosts").await;
     assert_eq!(
         remote["items"],
@@ -93,6 +109,7 @@ async fn catalogue_et_fiches_ne_rendent_que_les_donnees_de_la_console() {
     assert!(limited["items"][0]
         .get("initial_access_available")
         .is_none());
+    assert!(limited["items"][0].get("access_expires_at").is_none());
     assert_eq!(
         post(&bench, "lecteur", REMOTE, nextcloud()).await.status,
         403
@@ -148,6 +165,12 @@ async fn console_planifie_et_confirme_les_operations_et_remet_les_acces_une_fois
         ).unwrap();
     };
     secret(None);
+    let available = get(&bench, ROOT, REMOTE).await;
+    assert_eq!(available["items"][0]["initial_access_available"], true);
+    assert!(available["items"][0]["access_expires_at"]
+        .as_str()
+        .unwrap()
+        .ends_with('Z'));
     let reply = post_action("access", json!({})).await;
     assert_eq!(reply.status, 200);
     assert!(reply.headers.contains("cache-control: no-store"));
@@ -159,6 +182,10 @@ async fn console_planifie_et_confirme_les_operations_et_remet_les_acces_une_fois
         &post_action("access", json!({})).await,
         409,
         "application_not_ready",
+    );
+    assert_eq!(
+        get(&bench, ROOT, REMOTE).await["items"][0]["access_expires_at"],
+        Value::Null
     );
 
     for operation in ["update", "backup", "reset-access"] {

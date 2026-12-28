@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from "node:fs";
-import type { ApplicationCatalogue, ApplicationInstallee, Moi, OptionsInstallation } from "../src/api/types.ts";
+import type { ApplicationCatalogue, ApplicationInstallee, FicheAppareil, Moi, OptionsInstallation } from "../src/api/types.ts";
 import { preparer } from "./outils/appareils.ts";
 import { ouvrir, saisirSecret, sansDebordement } from "./outils/controles.ts";
 import { expect, surveiller, test, type Page } from "./outils/essai.ts";
@@ -15,11 +15,15 @@ const app: ApplicationInstallee = {
   status: "success", operation: "install", step: "controle", step_status: "ok", reason: null,
   last_backup: "/var/lib/pxe-tools-applications/backups/exemple.tar", last_backup_at: "2026-12-27T15:00:00Z",
   initial_access_available: true,
+  access_expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
 };
 
 test("l’assistant propose une étape facultative et transmet les champs de l’application", async ({ page, serveur }) => {
   const { id } = await preparer(serveur);
   const api = `/admin/api/devices/${id}`;
+  await modifierReponse<FicheAppareil>(page, api, (fiche) => ({
+    ...fiche, inventory: fiche.inventory && { ...fiche.inventory, memory_modules: [], memory_bytes: 2 ** 30 },
+  }));
   await modifierReponse<OptionsInstallation>(page, `${api}/install-options`, (options) => ({ ...options, applications: catalogue }));
   const demandes = await jouer(page, "POST", `${api}/install/debian`, { action_id: "99" });
   await page.setViewportSize({ width: 320, height: 720 });
@@ -30,20 +34,49 @@ test("l’assistant propose une étape facultative et transmet les champs de l�
   await page.getByRole("option", { name: /^Debian 13 · Standard/ }).press("Enter");
   await page.getByRole("button", { name: "Continuer" }).press("Enter");
   await expect(page.getByRole("heading", { name: "Applications", exact: true })).toBeFocused();
-  await expect(page.getByText("2048 Mio de mémoire et 20 Gio de disque conseillés").first()).toBeVisible();
+  await expect(page.getByText("Fichiers et agendas partagés")).toBeVisible();
+  await expect(page.getByText("Devis, factures et clients")).toBeVisible();
+  await expect(page.getByText("Faire signer des documents")).toBeVisible();
+  await expect(page.getByText("2 Go de mémoire et 20 Go de disque conseillés")).toBeVisible();
+  await expect(page.getByText("La machine a moins de mémoire que conseillé.").first()).toBeVisible();
   await page.getByRole("button", { name: "Vérifier avant d’installer" }).press("Enter");
   await expect(page.getByRole("heading", { name: "Installer Debian 13.7.0 ?" })).toBeFocused();
   await page.getByRole("button", { name: "Retour" }).press("Enter");
   await page.getByRole("checkbox", { name: "Nextcloud" }).press("Space");
-  await page.getByLabel("Nom d’hôte", { exact: true }).fill("fichiers.exemple.test");
+  await page.getByLabel("Adresse de l’application", { exact: true }).fill("fichiers.exemple.test");
+  await expect(page.getByText("Cette adresse doit mener à la machine avant l’installation.")).toBeVisible();
   await page.getByLabel("Identifiant de connexion").fill("exemple");
   await page.getByLabel("Nom de la première personne").fill("Compte exemple");
   await page.getByLabel("Adresse e-mail de la première personne").fill("exemple@exemple.test");
-  await page.getByLabel("Mot de passe SMTP").fill("valeur-fictive");
-  await expect(page.getByLabel("Mot de passe SMTP")).toHaveAttribute("type", "password");
+  const reglages = page.getByRole("button", { name: "Réglages de Nextcloud" });
+  const emails = page.getByRole("button", { name: "Envoi des e-mails" });
+  const quota = page.getByRole("spinbutton", { name: "Espace par personne (Go)" });
+  const suite = page.getByRole("button", { name: "Vérifier avant d’installer" });
+  await expect(reglages).toHaveAttribute("aria-expanded", "false");
+  await expect(emails).toHaveAttribute("aria-expanded", "false");
+  await expect(quota).toBeHidden();
+  const acces = page.getByRole("combobox", { name: "Accès à l’application" });
+  await acces.press("Enter");
+  await expect(page.getByRole("option", { name: /Réseau local/ })).toContainText("L’application est accessible sur votre réseau local.");
+  await expect(page.getByRole("option", { name: /Derrière un serveur web existant/ })).toContainText("Votre serveur web reçoit et transmet les connexions");
+  await page.keyboard.press("Escape");
+  await reglages.press("Enter");
+  await expect(page.getByText("0 signifie sans limite.")).toBeVisible();
+  await quota.fill("-1");
+  await reglages.press("Enter");
+  await expect(quota).toBeHidden();
+  await suite.press("Enter");
+  await expect(reglages).toHaveAttribute("aria-expanded", "true");
+  await expect(quota).toBeFocused();
+  expect(await quota.evaluate((champ: HTMLInputElement) => champ.validity.rangeUnderflow)).toBe(true);
+  await expect(emails).toHaveAttribute("aria-expanded", "false");
+  await quota.fill("0");
   await page.getByRole("checkbox", { name: "Agenda" }).press("Space");
+  await emails.press("Enter");
+  await page.getByLabel("Mot de passe de messagerie").fill("valeur-fictive");
+  await expect(page.getByLabel("Mot de passe de messagerie")).toHaveAttribute("type", "password");
   await sansDebordement(page);
-  await page.getByRole("button", { name: "Vérifier avant d’installer" }).press("Enter");
+  await suite.press("Enter");
   await expect(page.getByRole("definition").filter({ hasText: /^Nextcloud$/ })).toBeVisible();
   await page.getByRole("checkbox", { name: /^J’ai compris que/ }).press("Space");
   await page.getByRole("button", { name: "Effacer le disque et installer" }).press("Enter");
@@ -87,7 +120,7 @@ test("Ubuntu propose le catalogue et Rocky Linux explique son indisponibilité",
   await saisirSecret(page, "Le même mot de passe", "test-de-console");
   await page.getByRole("button", { name: "Continuer" }).click();
   await page.getByRole("checkbox", { name: "Nextcloud" }).check();
-  await page.getByLabel("Nom d’hôte", { exact: true }).fill("fichiers.exemple.test");
+  await page.getByLabel("Adresse de l’application", { exact: true }).fill("fichiers.exemple.test");
   await page.getByLabel("Identifiant de connexion").fill("exemple");
   await page.getByLabel("Nom de la première personne").fill("Compte exemple");
   await page.getByLabel("Adresse e-mail de la première personne").fill("exemple@exemple.test");
@@ -99,22 +132,47 @@ test("Ubuntu propose le catalogue et Rocky Linux explique son indisponibilité",
   ]);
 });
 
-test("la fiche relit l’étape après une coupure et attend le résultat avant d’annoncer la réussite", async ({ page }) => {
+test("la fiche montre l’étape pendant l’opération, puis l’état et l’accès disponibles", async ({ page }) => {
   let item: ApplicationInstallee = { ...app, address: null, status: "running", step: "base", step_status: "en_cours" };
   await page.route("**/admin/api/devices/6/applications", (route) => route.fulfill({ json: { items: [item], ready: true } }));
   await ouvrir(page, "/appareils/6", "atelier-06");
   const barre = page.getByRole("meter", { name: "Avancement de l’installation" });
   await expect(barre).toHaveAttribute("aria-valuenow", "20");
   await expect(page.getByRole("heading", { name: "Tout est prêt" })).toHaveCount(0);
-  item = { ...item, status: "interrupted", reason: "Le worker a redémarré." };
+  item = { ...item, status: "interrupted", step: "application", reason: "Le worker a redémarré." };
   await page.reload();
   await expect(page.getByText("Opération interrompue")).toBeVisible();
-  await expect(barre).toHaveAttribute("aria-valuenow", "20");
+  await expect(barre).toHaveAttribute("aria-valuenow", "40");
+  await expect(page.getByText("Arrêtée à l’étape Application")).toBeVisible();
+  await expect(page.getByText("Le serveur TWT Deploy a redémarré pendant l’opération. Vérifiez la machine avant de relancer.")).toBeVisible();
+  const retry = page.getByRole("button", { name: "Relancer l’installation" });
+  await expect(retry).toBeDisabled();
+  await expect(retry).toHaveAccessibleDescription("La relance depuis cette fiche est indisponible après une interruption.");
+  item = { ...item, status: "failed", reason: "L’installation a échoué.\nJournal technique sur la machine : /tmp/pxe-tools-applications-exemple.jsonl" };
+  await page.reload();
+  await expect(page.getByText(/Journal technique sur la machine : \/tmp\/pxe-tools-applications-exemple\.jsonl/)).toBeVisible();
+  await expect(barre).toHaveCount(0);
   item = app;
   await page.reload();
   await expect(page.getByRole("heading", { name: "Tout est prêt" })).toBeVisible();
-  await expect(barre).toHaveAttribute("aria-valuenow", "100");
+  await expect(page.getByText("En service", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Applications" }).locator("time")).toHaveAttribute("datetime", app.access_expires_at!);
+  await expect(barre).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Ouvrir l’application" })).toHaveAttribute("href", app.address!);
+});
+
+test("l’encadré d’accès disparaît à l’heure prévue", async ({ page }) => {
+  const maintenant = new Date();
+  const access_expires_at = new Date(+maintenant + 60_000).toISOString();
+  await page.clock.install({ time: maintenant });
+  await jouer(page, "GET", "/admin/api/devices/6/applications", { items: [{ ...app, access_expires_at }], ready: true });
+  await ouvrir(page, "/appareils/6", "atelier-06");
+  await expect(page.getByRole("heading", { name: "Tout est prêt" })).toBeVisible();
+  await page.clock.fastForward(61_000);
+  await expect(page.getByRole("heading", { name: "Tout est prêt" })).toBeHidden();
+  await page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Nextcloud" }) })
+    .getByRole("button", { name: "Actions", exact: true }).press("Enter");
+  await expect(page.getByRole("menuitem", { name: "Réinitialiser l’accès" })).toBeVisible();
 });
 
 test("la fiche d’un serveur existant propose la maintenance et confirme par saisie", async ({ page, browserName }) => {
@@ -127,9 +185,13 @@ test("la fiche d’un serveur existant propose la maintenance et confirme par sa
   await expect(page.getByText("33.0.12")).toBeVisible();
   await expect(page.getByText("Dernière sauvegarde")).toBeVisible();
   await sansDebordement(page);
+  const actions = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Nextcloud" }) })
+    .getByRole("button", { name: "Actions", exact: true });
   for (const [command, label] of [["update", "Mettre à jour"], ["backup", "Sauvegarder"], ["reset-access", "Réinitialiser l’accès"], ["restore", "Restaurer"], ["remove", "Retirer"]] as const) {
     const demandes = await jouer(page, "POST", `/admin/api/application-installs/81/${command}`, {});
-    await page.getByRole("button", { name: label, exact: true }).press("Enter");
+    await actions.press("Enter");
+    if (command === "remove") await expect(page.getByRole("menu").getByRole("separator")).toBeVisible();
+    await page.getByRole("menuitem", { name: label, exact: true }).press("Enter");
     if (command === "restore" || command === "remove" || command === "reset-access") {
       const dialogue = page.getByRole("alertdialog", { name: `${label} Nextcloud ?` });
       const confirmer = dialogue.getByRole("button", { name: label, exact: true });
@@ -156,13 +218,14 @@ test("un compte en lecture ne peut ni ouvrir l’accès ni demander une opérati
   await ouvrir(page, "/appareils/6", "atelier-06");
   await expect(page.getByRole("heading", { name: "Nextcloud" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Afficher l’accès" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Sauvegarder", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Applications" }).getByRole("button", { name: "Actions", exact: true })).toHaveCount(0);
 });
 
-test("l’identifiant et le mot de passe se copient au clavier en HTTP sur le réseau local", async ({ browser, serveur }) => {
+test("l’adresse, l’identifiant et le mot de passe se copient au clavier en HTTP sur le réseau local", async ({ browser, serveur }) => {
   const relais = await ouvrirRelais(serveur.origine, serveur.cookie);
   const origine = `http://${NOM_NON_LOCAL}`;
-  const contexte = await browser.newContext({ baseURL: origine, proxy: { server: relais.adresse }, storageState: { cookies: [], origins: [] } });
+  const contexte = await browser.newContext({ baseURL: origine, proxy: { server: relais.adresse },
+    storageState: { cookies: [], origins: [] }, viewport: { width: 320, height: 720 } });
   try {
     const page: Page = await contexte.newPage();
     const erreurs = surveiller(page, origine);
@@ -170,7 +233,13 @@ test("l’identifiant et le mot de passe se copient au clavier en HTTP sur le r�
     const lectures = await jouer(page, "POST", "/admin/api/application-installs/81/access", { login: "exemple", password: "acces-fictif" });
     await ouvrir(page, "/appareils/6", "atelier-06");
     expect(await page.evaluate(() => [window.isSecureContext, typeof navigator.clipboard])).toEqual([false, "undefined"]);
+    await expect(page.getByRole("link", { name: app.address! })).toHaveAttribute("href", app.address!);
+    await page.getByRole("button", { name: "Copier l’adresse" }).press("Enter");
+    expect(await colle(page)).toBe(app.address);
     await page.getByRole("button", { name: "Afficher l’accès" }).press("Enter");
+    await expect(page.getByRole("heading", { name: "Tout est prêt" })).toBeHidden();
+    await expect(page.getByRole("button", { name: "Copier l’identifiant" })).toBeFocused();
+    await sansDebordement(page);
     for (const [label, valeur] of [["Copier l’identifiant", "exemple"], ["Copier le mot de passe", "acces-fictif"]]) {
       await page.getByRole("button", { name: label }).press("Enter");
       expect(await colle(page)).toBe(valeur);

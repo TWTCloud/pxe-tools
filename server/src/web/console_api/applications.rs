@@ -177,6 +177,7 @@ impl Route {
                         if !account.allows(Permission::ApplicationsAccess) {
                             fields.remove("initial_access_available");
                             fields.remove("console_reset_available");
+                            fields.remove("access_expires_at");
                         }
                     }
                 }
@@ -227,7 +228,8 @@ pub(super) fn catalogue(db: &Connection) -> Result<Value, ErrorBox> {
     };
     Ok(json!({"items":items.iter().map(|app| json!({
         "id":app["id"], "name":app["name"], "version":app["version"],
-        "recommended":app["recommended"], "fields":app["fields"],
+        "description":app["description"], "recommended":app["recommended"],
+        "field_groups":app["field_groups"], "fields":app["fields"],
     })).collect::<Vec<_>>()}))
 }
 

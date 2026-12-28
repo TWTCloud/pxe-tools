@@ -7,10 +7,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,
-  "required": ["id", "name", "version", "previous_version", "images", "recommended", "fields"],
+  "required": ["id", "name", "description", "version", "previous_version", "images", "recommended", "field_groups", "fields"],
   "properties": {
     "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,30}$"},
     "name": {"type": "string", "minLength": 1},
+    "description": {"$ref": "#/$defs/labels"},
     "version": {"$ref": "#/$defs/version"},
     "previous_version": {"$ref": "#/$defs/version"},
     "images": {
@@ -35,9 +36,15 @@
         "disk_gib": {"type": "integer", "minimum": 1}
       }
     },
+    "field_groups": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/group_name"},
+      "additionalProperties": {"$ref": "#/$defs/labels"}
+    },
     "fields": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/field"}}
   },
   "$defs": {
+    "group_name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
     "version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"},
     "image": {"type": "string", "pattern": "^[a-z0-9./_-]+:(?!latest@)[A-Za-z0-9_.-]+@sha256:[a-f0-9]{64}$"},
     "labels": {
@@ -49,14 +56,16 @@
     "field": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "type", "required", "secret", "default", "label"],
+      "required": ["name", "group", "type", "required", "secret", "default", "label"],
       "properties": {
         "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "group": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/group_name"}]},
         "type": {"enum": ["string", "integer", "boolean", "email", "hostname", "select", "list"]},
         "required": {"type": "boolean"},
         "secret": {"type": "boolean"},
         "default": {"type": ["string", "integer", "boolean", "array", "null"]},
         "label": {"$ref": "#/$defs/labels"},
+        "help": {"$ref": "#/$defs/labels"},
         "choices": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}},
         "choice_labels": {"type": "object", "additionalProperties": {"$ref": "#/$defs/labels"}},
         "min": {"type": "integer"},

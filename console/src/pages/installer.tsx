@@ -1,6 +1,6 @@
 /** L’assistant d’installation, en plein écran : système, disque, réglages, vérification. */
 import { source } from "@donnees";
-import { Banner, Button, Checkbox, Collapsible, Input, InputArea, LinkButton, Loader, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
+import { Banner, Button, Checkbox, Input, InputArea, LinkButton, Loader, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
 import { CaretRightIcon, CheckIcon, HardDriveIcon, ProhibitIcon, StackIcon, WarningIcon, WarningOctagonIcon, XIcon } from "@phosphor-icons/react";
 import { useCallback, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ErreurApi, SessionTerminee } from "../api/client.ts";
@@ -16,7 +16,7 @@ import { SANS_IDENTIFIANT, contenuDisque, lignesPartitions, santeDisque, taille,
 import { aller, lien } from "../route.ts";
 import { famille } from "../systemes.ts";
 import { ChampLibre } from "../modeles/champs.tsx";
-import { CarteChoix, Resume, Retour } from "./pieces-assistant.tsx";
+import { CarteChoix, Repli, Resume, Retour } from "./pieces-assistant.tsx";
 import { FenetreAction, disquesVisables, type DemandeAction } from "./actions.tsx";
 import { ChoixApplications, demandesApplications } from "./applications.tsx";
 import { ReseauDeLInstallation } from "./reseau-installation.tsx";
@@ -261,6 +261,9 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const recettes = departs.filter((m) => m.modele.partition_plan);
   const modele = manuel ? depart : systeme ? modeleRetenu(systeme, modeles, reglages.modeleId) : undefined;
   const releves = fiche.inventory?.disks ?? [];
+  const disqueApplications = manuel
+    ? releves.find((d) => manuel.recette.disques.length === 1 && d.path === manuel.recette.disques[0]?.chemin)
+    : choisi?.disque;
   const appareil = {
     chemins: releves.filter((d) => options.disks.some((v) => v.startsWith(`${d.path}:`))).map((d) => d.path),
     effacables: disquesVisables(fiche).map((d) => d.valeur).filter((v) => options.disks.includes(v)),
@@ -456,11 +459,12 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
       )}
 
       {montree === "applications" && (
-        <CarteChoix titre="Applications" texte="Facultatif. Les applications seront installées après le système et sa configuration Ansible.">
+        <CarteChoix titre="Applications" texte="Cette étape est facultative. Les applications s’installent une fois le système prêt.">
           {bandeau}
           {erreurApplications && <Banner className="mb-4" variant="alert" title="Applications indisponibles" description={erreurApplications} />}
           <form onSubmit={(e) => { e.preventDefault(); verifierInstallation(); }}>
-            <ChoixApplications catalogue={catalogue} saisies={retenues} changer={setApplications} />
+            <ChoixApplications catalogue={catalogue} saisies={retenues} changer={setApplications} inventaire={fiche.inventory}
+              disque={disqueApplications} />
             <Retour vers={() => setEtape("reglages")}>
               <Button type="submit" variant="primary" disabled={envoi}>Vérifier avant d’installer</Button>
             </Retour>
@@ -506,17 +510,6 @@ export function LigneDisque({ propose: { disque: d, refus }, choisi, dernier, su
 }
 
 /* ----------------------------------------------------------------- Nom et réglages */
-
-function Repli({ ouvert, ouvrir, titre, children }: { ouvert: boolean; ouvrir: (o: boolean) => void; titre: string; children: ReactNode }) {
-  return (
-    <Collapsible.Root open={ouvert} onOpenChange={ouvrir}>
-      <Collapsible.Trigger render={<Button type="button" variant="ghost" size="sm" className="-ml-2.5 h-auto min-h-6.5 max-w-full self-start py-1 text-left"><CaretRightIcon size={12} className={cn("shrink-0 transition-transform duration-200", ouvert && "rotate-90")} />{titre}</Button>} />
-      <Collapsible.Panel>
-        <div className="flex flex-col gap-4 pt-3 pb-1">{children}</div>
-      </Collapsible.Panel>
-    </Collapsible.Root>
-  );
-}
 
 function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite, retour, applications }: {
   fiche: FicheAppareil; options: OptionsInstallation; saisie: Saisie; modeles: ModeleChoix[]; envoi: boolean; applications: boolean;

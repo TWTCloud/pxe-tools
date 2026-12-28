@@ -1,6 +1,10 @@
 {
   "id": "docuseal",
   "name": "DocuSeal",
+  "description": {
+    "fr": "Faire signer des documents",
+    "en": "Get documents signed"
+  },
   "version": "3.4.5",
   "previous_version": "3.4.4",
   "images": {
@@ -16,20 +20,36 @@
     "memory_mib": 2048,
     "disk_gib": 10
   },
+  "field_groups": {
+    "settings": {
+      "fr": "Réglages de DocuSeal",
+      "en": "DocuSeal settings"
+    },
+    "email": {
+      "fr": "Envoi des e-mails",
+      "en": "Sending emails"
+    }
+  },
   "fields": [
     {
       "name": "hostname",
+      "group": null,
       "type": "hostname",
       "required": true,
       "secret": false,
       "default": null,
       "label": {
-        "fr": "Nom d’hôte",
-        "en": "Hostname"
+        "fr": "Adresse de l’application",
+        "en": "Application address"
+      },
+      "help": {
+        "fr": "Cette adresse doit mener à la machine avant l’installation.",
+        "en": "This address must point to the machine before installation."
       }
     },
     {
       "name": "admin_name",
+      "group": null,
       "type": "string",
       "required": true,
       "secret": false,
@@ -41,6 +61,7 @@
     },
     {
       "name": "admin_email",
+      "group": null,
       "type": "email",
       "required": true,
       "secret": false,
@@ -52,6 +73,7 @@
     },
     {
       "name": "language",
+      "group": "settings",
       "type": "select",
       "required": false,
       "secret": false,
@@ -77,6 +99,7 @@
     },
     {
       "name": "company",
+      "group": "settings",
       "type": "string",
       "required": true,
       "secret": false,
@@ -88,34 +111,41 @@
     },
     {
       "name": "timezone",
+      "group": "settings",
       "type": "string",
       "required": false,
       "secret": false,
       "default": "UTC",
       "label": {
-        "fr": "Fuseau horaire (IANA)",
+        "fr": "Fuseau horaire",
         "en": "Time zone (IANA)"
+      },
+      "help": {
+        "fr": "Par exemple Europe/Paris.",
+        "en": "For example, Europe/Paris."
       }
     },
     {
       "name": "smtp_host",
+      "group": "email",
       "type": "string",
       "required": false,
       "secret": false,
       "default": null,
       "label": {
-        "fr": "Serveur SMTP",
+        "fr": "Serveur de messagerie",
         "en": "SMTP server"
       }
     },
     {
       "name": "smtp_port",
+      "group": "email",
       "type": "integer",
       "required": false,
       "secret": false,
       "default": 587,
       "label": {
-        "fr": "Port SMTP",
+        "fr": "Port du serveur de messagerie",
         "en": "SMTP port"
       },
       "min": 1,
@@ -123,28 +153,31 @@
     },
     {
       "name": "smtp_user",
+      "group": "email",
       "type": "string",
       "required": false,
       "secret": false,
       "default": null,
       "label": {
-        "fr": "Identifiant SMTP",
+        "fr": "Identifiant de messagerie",
         "en": "SMTP username"
       }
     },
     {
       "name": "smtp_password",
+      "group": "email",
       "type": "string",
       "required": false,
       "secret": true,
       "default": null,
       "label": {
-        "fr": "Mot de passe SMTP",
+        "fr": "Mot de passe de messagerie",
         "en": "SMTP password"
       }
     },
     {
       "name": "smtp_from",
+      "group": "email",
       "type": "email",
       "required": false,
       "secret": false,

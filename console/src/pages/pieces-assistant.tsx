@@ -1,6 +1,6 @@
 /** Les pièces communes aux étapes de l’assistant d’installation. */
-import { Button } from "@cloudflare/kumo";
-import { ArrowLeftIcon } from "@phosphor-icons/react";
+import { Button, Collapsible, cn } from "@cloudflare/kumo";
+import { ArrowLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, type ReactNode } from "react";
 
 export function CarteChoix({ titre, texte, children }: { titre: string; texte?: ReactNode; children: ReactNode }) {
@@ -22,6 +22,19 @@ export function Retour({ vers, children }: { vers: () => void; children?: ReactN
       <Button type="button" variant="ghost" className="sm:-ml-3" onClick={vers}><ArrowLeftIcon size={16} />Retour</Button>
       {children}
     </div>
+  );
+}
+
+export function Repli({ ouvert, ouvrir, titre, garder, children }: {
+  ouvert: boolean; ouvrir: (o: boolean) => void; titre: string; garder?: boolean; children: ReactNode;
+}) {
+  return (
+    <Collapsible.Root open={ouvert} onOpenChange={ouvrir}>
+      <Collapsible.Trigger render={<Button type="button" variant="ghost" size="sm" className="-ml-2.5 h-auto min-h-6.5 max-w-full self-start py-1 text-left"><CaretRightIcon size={12} className={cn("shrink-0 transition-transform duration-200", ouvert && "rotate-90")} />{titre}</Button>} />
+      <Collapsible.Panel keepMounted={garder}>
+        <div className="flex flex-col gap-4 pt-3 pb-1">{children}</div>
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
 
