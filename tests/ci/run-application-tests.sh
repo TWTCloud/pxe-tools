@@ -125,6 +125,7 @@ python3 tests/unit/test_native_runtime_paths.py
 python3 tests/integration/test_native_dnsmasq_private_config.py
 python3 tests/unit/test_native_image_path_guard.py
 python3 tests/unit/test_announced_image_size.py
+python3 tests/unit/test_image_download_limits.py
 python3 tests/unit/test_windows_netboot.py
 python3 tests/integration/test_native_package_permissions.py
 bash tests/integration/test_clean_release_checkout.sh

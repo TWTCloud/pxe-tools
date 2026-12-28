@@ -106,6 +106,12 @@ publish_error() {
         2>/dev/null || true
 }
 
+if ! web_address "$kernel_url" || ! web_address "$initrd_url" \
+   || { [ -n "$firmware_url" ] && ! web_address "$firmware_url"; }; then
+    publish_error 'Adresse de téléchargement invalide'
+    exit 1
+fi
+
 human_size() {
     local b="${1:-0}"
     if command -v numfmt >/dev/null 2>&1; then
@@ -184,11 +190,15 @@ download_with_progress() {
     # ratait TOUJOURS, $total valait 0 en permanence, d'où le message sans
     # total ("· 35 Mo téléchargés") quel que soit l'état réel du réseau.
     local total="${TOTALS[$key]:-0}"
+    # 2 Gio et 4 h par fichier : large marge pour un noyau, un initrd ou des firmwares.
+    local max_kib=2097152 max_seconds=14400
     if [ -n "$rpm_repository" ]; then
-        curl -fsSL "${curl_protocols[@]}" --retry 2 --connect-timeout 15 \
-            --speed-limit 1 --speed-time 60 -o "$dest.tmp" "$url" &
+        ( bounded_download "$max_kib" "$max_seconds" \
+            curl -fsSL "${curl_protocols[@]}" --retry 2 --connect-timeout 15 \
+            --speed-limit 1 --speed-time 60 -o "$dest.tmp" "$url" ) &
     else
-        wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$dest.tmp" "$url" &
+        ( bounded_download "$max_kib" "$max_seconds" \
+            wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$dest.tmp" "$url" ) &
     fi
     local download_pid=$!
 
