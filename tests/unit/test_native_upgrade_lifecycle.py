@@ -65,6 +65,9 @@ class Systemd:
     def __call__(self, argv, **kwargs):
         args = argv[1:]
         self.calls.append(args)
+        if args == ['-I', str(self.root / 'usr/lib/pxe-tools/app/remote_hosts.py'), 'purge']:
+            assert 'pxe-tools-worker.service' not in self.active
+            return subprocess.CompletedProcess(argv, 0)
         action = args[0]
         output = ''
         status = 0
@@ -231,6 +234,20 @@ class NativeUpgrade(unittest.TestCase):
         self.assertIsNone(self.subject.load())
         self.assertTrue((snapshot / 'result.json').exists())
         self.assertFalse(any(call[0] in ('enable', 'disable', 'reset-failed') for call in self.systemd.calls))
+
+    def test_upgrade_refreshes_ssh_sessions_and_preserves_remote_identity(self):
+        with database_connection(self.db) as connection:
+            settings = [('remote_ssh_key', 'sealed fixture'), ('remote_ssh_pubkey', 'public fixture')]
+            connection.executemany('INSERT INTO settings(key,value) VALUES(?,?)', settings)
+        self.subject.prepare('1.2.3')
+        self.subject.configure()
+        worker = ['start', '--job-mode=ignore-dependencies', 'pxe-tools-worker.service']
+        cleanup = ['-I', str(self.root / 'usr/lib/pxe-tools/app/remote_hosts.py'), 'purge']
+        self.assertIn(cleanup, self.systemd.calls)
+        self.assertLess(self.systemd.calls.index(cleanup), self.systemd.calls.index(worker))
+        with database_connection(self.db) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT key,value FROM settings WHERE key LIKE 'remote_ssh_%' ORDER BY key").fetchall(), settings)
 
     def test_guided_upgrade_substitutes_the_rust_frontend_and_preserves_inactive_dhcp(self):
         self.systemd.active -= {'pxe-tools.target', 'pxe-tools-dnsmasq.service',

@@ -82,6 +82,7 @@ if [ "$1" = 0 ]; then
         done
         systemctl disable --quiet pxe-tools.target pxe-tools-admin.target pxe-tools-monitor.service pxe-tools-nfs.service
     fi
+    python3 -I /usr/lib/pxe-tools/app/remote_hosts.py purge || exit $?
     find /usr/lib/pxe-tools /opt/pxe-tools -name __pycache__ -type d -prune -exec rm -rf {} +
 fi
 

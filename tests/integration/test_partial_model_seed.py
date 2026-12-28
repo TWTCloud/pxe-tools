@@ -77,6 +77,11 @@ class PartialSeed(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             writer, origin, clone = (root / name for name in ("author", "origin.git", "clone"))
+            gitconfig = root / "gitconfig"
+            # Git checks the owner of a repository opened by its path, unlike a real remote one.
+            gitconfig.write_text(f"[safe]\n\tdirectory = {origin}\n")
+            # In the image, another account owns the checkout.
+            root.chmod(0o755)
             real_run = subprocess.run
 
             def git(directory, *args):
@@ -155,7 +160,7 @@ class PartialSeed(unittest.TestCase):
 
                 original = history()
                 env = {
-                    "GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_GLOBAL": str(gitconfig), "GIT_CONFIG_NOSYSTEM": "1",
                     "PXE_RUST_GUIDED": "1" if BINARY else "0", "PXE_GIT_SSH_KEY": "",
                     "PXE_DB_DRIVER": "sqlite", "PXE_DB_PATH": str(dbfile),
                 }
