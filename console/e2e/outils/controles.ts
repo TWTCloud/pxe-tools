@@ -9,6 +9,12 @@ export async function ouvrir(page: Page, chemin: string, titre: string | RegExp)
   await expect(page.getByLabel(/^Chargement/)).toHaveCount(0);
 }
 
+/** Ouvre un écran d’avant la session : son adresse est celle du serveur, son sujet est le titre de la carte. */
+export async function ouvrirEntree(page: Page, chemin: string, titre: string | RegExp) {
+  await page.goto(chemin);
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText(titre);
+}
+
 /**
  * Ce qui dépasse à droite de l’écran. `main` coupe ce qui déborde : la largeur de la page ne suffit pas, il faut
  * mesurer chaque élément. Une zone faite pour défiler (onglets, tableau, journal) a le droit d’être plus large.
@@ -39,13 +45,13 @@ export async function sansDebordement(page: Page) {
 const THEMES = { clair: "light", sombre: "dark" } as const;
 
 /** Un écran s’ouvre aux deux largeurs de téléphone, en clair et en sombre, sans rien couper. */
-export async function verifierOuverture(page: Page, chemin: string, titre: string | RegExp) {
+export async function verifierOuverture(page: Page, chemin: string, titre: string | RegExp, ouvre = ouvrir) {
   for (const [theme, valeur] of Object.entries(THEMES)) {
     await page.emulateMedia({ colorScheme: valeur });
     await page.setViewportSize({ width: 320, height: 720 });
     // Une ancre seule ne recharge pas la page : chaque thème part d’une page neuve.
     await page.goto("about:blank");
-    await ouvrir(page, chemin, titre);
+    await ouvre(page, chemin, titre);
     await expect(page.locator("html"), theme).toHaveAttribute("data-mode", valeur);
     await sansDebordement(page);
     await page.setViewportSize({ width: 390, height: 844 });
@@ -59,6 +65,8 @@ async function lireFocus(): Promise<{ nom: string; visible: boolean }> {
   if (!(e instanceof HTMLElement) || e === document.body) return { nom: "", visible: false };
   const attendre = () => new Promise((rendre) => setTimeout(rendre, 40));
   const apparence = () => {
+    // Une transition ne part qu’au rendu suivant : sur une machine chargée, on lirait encore l’apparence d’avant.
+    for (const animation of document.getAnimations()) if (animation instanceof CSSTransition) animation.finish();
     const lu: string[] = [];
     // Un champ montre souvent son contour sur le cadre qui l’entoure.
     for (let n: Element | null = e, rang = 0; n && rang < 3; n = n.parentElement, rang += 1)
@@ -103,4 +111,14 @@ export async function ouvreEtFermeAuClavier(page: Page, declencheur: Locator, co
   await page.keyboard.press("Escape");
   await expect(contenu).toBeHidden();
   await expect(declencheur).toBeFocused();
+}
+
+/** Le vrai champ d’un secret : sans le focus, Kumo le recouvre d’un masque qui porte le même nom. */
+export const champSecret = (dans: Page | Locator, libelle: string) => dans.getByLabel(libelle, { exact: true }).and(dans.locator("input"));
+
+/** Saisit un secret. Déjà rempli, le champ est en lecture seule sous son masque : il faut d’abord l’ouvrir. */
+export async function saisirSecret(dans: Page | Locator, libelle: string, valeur: string) {
+  const champ = champSecret(dans, libelle);
+  if (!(await champ.isEditable())) await dans.getByRole("button", { name: new RegExp(`^${libelle}, `) }).click();
+  await champ.fill(valeur);
 }

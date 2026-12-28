@@ -59,7 +59,7 @@ pub(super) fn form(db: &Connection, id: i64, output: &mut String, draft: &Draft)
 }
 
 // Ce que l’inventaire a aperçu sur les disques : une aide à la décision, jamais une activation.
-fn boot_hint(inventory: &str) -> Option<String> {
+pub(super) fn boot_hint(inventory: &str) -> Option<String> {
     let inventory: Value = serde_json::from_str(inventory).ok()?;
     let probe = &inventory["boot_probe"];
     let found: Vec<_> = array_values(&probe["candidates"])
@@ -101,6 +101,8 @@ pub(super) const PRESENCE: &str =
            ELSE COALESCE(julianday(awaiting_action_until)<=julianday('now'),0)
              AND status NOT IN ('inventorying','installing','wiping','testing','failed') END AS offline";
 
+pub(super) const NOT_DISCOVERING: &str = "Cet appareil n’attend pas en découverte : démarrez-le par le réseau.";
+
 pub(super) enum Presence {
     Rescue,
     Waiting,
@@ -119,6 +121,18 @@ impl Presence {
             None
         })
     }
+}
+
+/// L’appareil attend dans le petit système de découverte, et interroge donc le serveur.
+pub(super) fn discovering(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        &format!("SELECT status,{PRESENCE} FROM machines WHERE id=?1"),
+        [id],
+        |row| {
+            let status: String = row.get("status")?;
+            Ok(matches!(Presence::read(row, &status)?, Some(Presence::Waiting)))
+        },
+    )
 }
 
 pub(super) fn badge(db: &Connection, id: i64, status: &str) -> Result<Reply, ErrorBox> {

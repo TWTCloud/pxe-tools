@@ -3,7 +3,7 @@
 use super::{ready, report, serve, Report};
 use crate::web::{
     testing::{html, master_key, DatabaseFile, WindowsMedia},
-    winpe::Editions,
+    winpe::{native_installer, Editions},
     Reply,
 };
 use hyper::StatusCode;
@@ -89,6 +89,46 @@ fn server_model_offers_the_administrator_fieldset() {
     assert!(fieldset.contains("Mot de passe du compte Administrator"));
     assert!(fieldset.contains(r#"name="product_key""#));
     assert!(!fieldset.contains(r#"name="username""#));
+}
+
+#[test]
+fn a_disk_without_serial_number_is_assigned_only_with_a_reliable_identity() {
+    let wwid = "NAA.60022480112233445566778899AABBCC";
+    let bare = r#"{"name":"sda","size_bytes":137438953472}"#;
+    let hyperv = format!(
+        r#"{{"name":"sda","vendor":"Msft","model":"Virtual Disk","size_bytes":137438953472,
+             "identity":{{"kind":"wwid","value":"{wwid}","source":"sysfs-wwid"}}}}"#
+    );
+    let second = bare.replace("sda", "sdb");
+    let inventory = |fixture: &Fixture, disks: &str| {
+        fixture
+            .database
+            .open()
+            .execute(
+                "UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json(?1))",
+                [format!("[{disks}]")],
+            )
+            .unwrap();
+    };
+    for (disk, value, identity) in [
+        (bare, "137438953472", "single"),
+        (hyperv.as_str(), wwid, "wwid"),
+    ] {
+        let fixture = Fixture::new();
+        inventory(&fixture, disk);
+        let target = format!("/dev/sda:{value}");
+        assert!(fixture.page().contains(&format!(r#"<option value="{target}">"#)), "{identity}");
+        let fields = [("preset", "1"), ("disk", target.as_str()), ("confirm", "yes")];
+        assert_eq!(fixture.post(&fields), StatusCode::SEE_OTHER, "{identity}");
+        let stored: Value = serde_json::from_str(&fixture.stored()).unwrap();
+        assert_eq!(stored["plan"]["identity"], identity);
+        assert_eq!(stored["plan"]["serial"], value);
+    }
+    let fixture = Fixture::new();
+    inventory(&fixture, &format!("{bare},{second}"));
+    assert!(!fixture.page().contains("/dev/sda:"));
+    let fields = [("preset", "1"), ("disk", "/dev/sda:137438953472"), ("confirm", "yes")];
+    assert_ne!(fixture.post(&fields), StatusCode::SEE_OTHER);
 }
 
 #[test]
@@ -411,7 +451,30 @@ fn the_disk_stays_the_boot_target_while_the_playbook_runs() {
     let mut db = fixture.database.open();
     assert!(ready(&mut db, &key, TARGET, format!("ready\n{}\n", host_key()).as_bytes()).unwrap());
 
-    assert!(super::boot_target(&db).unwrap().is_some());
+    let target = super::boot_target(&db).unwrap().expect("disk boot");
+    assert!(target.media.is_none(), "nothing left to install");
     db.execute("UPDATE actions SET status='success' WHERE machine_id=7", []).unwrap();
     assert!(super::boot_target(&db).unwrap().is_none());
+}
+
+#[test]
+fn microsoft_loader_hands_the_script_once_to_the_scheduled_machine() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.post(&unattended("3")), StatusCode::SEE_OTHER);
+    let target = super::boot_target(&fixture.database.open()).unwrap().expect("scheduled machine");
+    assert_eq!((target.mac.as_str(), target.media), ("02:00:00:00:00:07", Some(fixture._media.digest.clone())));
+
+    let config = fixture._media.root.join("database.json");
+    std::fs::write(&config, json!({"driver": "sqlite", "path": fixture.database.0}).to_string()).unwrap();
+    let pin = "ab".repeat(32);
+    let ask = |mac: &str, peer: IpAddr| {
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        native_installer(&config, &fixture._media.root, mac, peer, server, 80, (8443, &pin)).unwrap()
+    };
+    assert!(ask("02-00-00-00-00-08", TARGET).is_none(), "another machine");
+    assert!(ask("02-00-00-00-00-07", IpAddr::V4(Ipv4Addr::new(192, 0, 2, 51))).is_none(), "another address");
+    let script = ask("02-00-00-00-00-07", TARGET).expect("installation script");
+    let key = binding(&fixture)["plan"]["key"].as_str().unwrap().to_owned();
+    assert!(script.contains(&format!("/pxe/windows/start/{key}/unattend-secure.xml")), "{script}");
+    assert!(ask("02-00-00-00-00-07", TARGET).is_none(), "a restart must not erase the disk again");
 }

@@ -167,6 +167,19 @@ exit 18
         self.assert_rejected(self.invoke(value="ABSENT", invalidation=True), "identite-refusee")
         self.assertEqual(self.read("partman-auto"), ["/dev/sda"])
 
+    def test_other_installers_check_the_identity_without_debconf(self):
+        (self.bin / "debconf-set").unlink()
+        script = (ROOT / "server/assets/pxe/disk-guard.sh").read_text().replace("__BOOTMODE__", "")
+        for path, accepted in (("/dev/sdb", True), ("/dev/sda", False)):
+            with self.subTest(path=path):
+                result = subprocess.run(
+                    ["/bin/sh", "-c", script, "guard", "strict", "", "-", "",
+                     f"{path}:{base64.b64encode(b'APPROVED-TARGET').decode()}"],
+                    env={"PATH": f"{self.bin}:/usr/bin:/bin", "PXE_GUARD_SYSFS": str(self.block),
+                         "PXE_GUARD_SYSROOT": str(self.block.parent), "FIXTURE": str(self.root)},
+                    capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
     def test_failed_base64_decode_never_executes_partial_script(self):
         result = self.invoke(decode_error=True)
         self.assertNotEqual(result.returncode, 0)

@@ -1,5 +1,6 @@
 {
   "id": "4",
+  "number": 4,
   "hostname": "atelier-04",
   "mac": "02:00:00:00:00:04",
   "ip": "192.0.2.24",
@@ -34,6 +35,12 @@
     "name": "Debian 13 · Standard",
     "description": "Disque entier, accès SSH."
   },
+  "access": {
+    "account": "demo",
+    "root_login": false,
+    "ssh_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif demo@atelier.invalid"]
+  },
+  "boot_hint": "Repéré au dernier inventaire : /dev/mmcblk0p1 (système Linux).",
   "inventory": {
     "received_at": "2026-12-21T16:30:00Z",
     "vendor": "Atelier Démo",
@@ -218,6 +225,10 @@
       "allowed": false,
       "reason": "L’appareil n’est pas en mode récupération."
     },
+    "identify": {
+      "allowed": false,
+      "reason": "Cet appareil n’attend pas en découverte : démarrez-le par le réseau."
+    },
     "disktest": {
       "allowed": false,
       "reason": "Une opération est déjà programmée ou en cours sur cet appareil."
@@ -233,6 +244,10 @@
     "remove_reservation": {
       "allowed": false,
       "reason": "Attendez la fin de l’opération en cours sur cet appareil."
+    },
+    "save_model": {
+      "allowed": false,
+      "reason": "Aucune installation Debian de cet appareil à enregistrer."
     },
     "correct_status": {
       "allowed": true,
@@ -252,5 +267,10 @@
   "reservation": {
     "address": "192.0.2.24",
     "subnet": "192.0.2.0/24"
+  },
+  "ansible": {
+    "auto_deploy": false,
+    "redeploy": { "allowed": false, "reason": "Une opération est déjà programmée ou en cours." },
+    "retry": { "allowed": false, "reason": "Aucune phase Ansible en échec." }
   }
 }

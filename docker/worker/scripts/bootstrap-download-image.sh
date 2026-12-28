@@ -106,6 +106,12 @@ publish_error() {
         2>/dev/null || true
 }
 
+if ! web_address "$kernel_url" || ! web_address "$initrd_url" \
+   || { [ -n "$firmware_url" ] && ! web_address "$firmware_url"; }; then
+    publish_error 'Adresse de téléchargement invalide'
+    exit 1
+fi
+
 human_size() {
     local b="${1:-0}"
     if command -v numfmt >/dev/null 2>&1; then
@@ -145,7 +151,9 @@ probe_size() {
         size=$(curl -sL "${curl_protocols[@]}" --max-time 10 -D - -o /dev/null -H "Range: bytes=0-0" "$url" 2>/dev/null \
             | awk 'tolower($1) == "content-range:" { print $NF }' | awk -F/ '{gsub("\r","",$2); print $2}' | tail -1)
     fi
-    echo "${size:-0}"
+    # Seul un entier décimal simple sert au calcul de la progression.
+    [[ "$size" =~ ^[1-9][0-9]{0,14}$ ]] || size=0
+    echo "$size"
 }
 
 # Sonde les 3 tailles séquentiellement (jusqu'à ~10s chacune) : publie entre
@@ -182,11 +190,15 @@ download_with_progress() {
     # ratait TOUJOURS, $total valait 0 en permanence, d'où le message sans
     # total ("· 35 Mo téléchargés") quel que soit l'état réel du réseau.
     local total="${TOTALS[$key]:-0}"
+    # 2 Gio et 4 h par fichier : large marge pour un noyau, un initrd ou des firmwares.
+    local max_kib=2097152 max_seconds=14400
     if [ -n "$rpm_repository" ]; then
-        curl -fsSL "${curl_protocols[@]}" --retry 2 --connect-timeout 15 \
-            --speed-limit 1 --speed-time 60 -o "$dest.tmp" "$url" &
+        ( bounded_download "$max_kib" "$max_seconds" \
+            curl -fsSL "${curl_protocols[@]}" --retry 2 --connect-timeout 15 \
+            --speed-limit 1 --speed-time 60 -o "$dest.tmp" "$url" ) &
     else
-        wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$dest.tmp" "$url" &
+        ( bounded_download "$max_kib" "$max_seconds" \
+            wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$dest.tmp" "$url" ) &
     fi
     local download_pid=$!
 
@@ -301,13 +313,21 @@ elif [ -n "$rpm_repository" ]; then
         publish_error "Le noyau et l’initrd RPM ne correspondent pas à l’arbre d’installation HTTPS."
         exit 1
     fi
+    # Empreintes amont, relues par le catalogue pour repérer une nouvelle version mineure.
+    printf '%s\n%s  images/pxeboot/vmlinuz\n%s  images/pxeboot/initrd.img\n' "$rpm_repository" \
+        "$(_iv_sha256 "$stage_dir/linux")" "$(_iv_sha256 "$stage_dir/initrd.gz")" > "$stage_dir/.rpm-verified"
+    # Le shim Debian ne connaît pas les clés de ces distributions : sans la clé de
+    # l'instance, Secure Boot refuserait leur noyau.
+    if ! bash "$(dirname "${BASH_SOURCE[0]}")/sign-kernel.sh" "$stage_dir/linux"; then
+        publish_error "Le noyau n’a pas pu être signé avec la clé Secure Boot de ce serveur."
+        exit 1
+    fi
 fi
 
 # The publisher copies from root-private staging through no-follow dirfds.
 python3 "$publisher" "$stage_dir/linux" "$dest_dir/linux"
 python3 "$publisher" "$stage_dir/initrd.gz" "$dest_dir/initrd.gz"
 if [ -n "$rpm_repository" ]; then
-    printf '%s\n' "$rpm_repository" > "$stage_dir/.rpm-verified"
     python3 "$publisher" "$stage_dir/.rpm-verified" "$dest_dir/.rpm-verified"
 fi
 if [ -n "$firmware_url" ]; then

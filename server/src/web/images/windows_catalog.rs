@@ -2,7 +2,7 @@
 
 use super::{catalog_rejection, invalid, ROUTE, TRANSFERS};
 use crate::{
-    connect, iso_storage, media,
+    connect, imported_media::MediaKey, iso_storage, media,
     web::{
         admin::escape,
         setup::redirect,
@@ -22,6 +22,7 @@ pub(super) const PANEL: &str = "/settings/images/add#catalog-panel-windows";
 const EVALUATION_FORM: &str = "/settings/images/media?kind=windows-iso&amp;source=evaluation";
 const UNAVAILABLE: &str =
     "Une version de Windows Server ne figure plus dans le catalogue d’évaluation.";
+const NO_COMMON_LANGUAGE: &str = "Choisissez une langue commune aux versions sélectionnées.";
 
 fn offered_versions() -> BTreeSet<&'static str> {
     media::SERVER_EVALUATIONS
@@ -63,6 +64,10 @@ pub(super) fn series(db: &Connection, root: &Path) -> Result<Vec<CatalogSeries>,
             }
             offered += 1;
             if let Some(job) = jobs.get(&(version.to_owned(), language.to_owned())) {
+                let removed = match &job.iso_sha256 {
+                    Some(sha) => MediaKey::WindowsIso(sha.clone()).removed_since(db, job.id)?,
+                    None => false,
+                };
                 let ready_language = job
                     .iso_sha256
                     .as_deref()
@@ -70,7 +75,7 @@ pub(super) fn series(db: &Connection, root: &Path) -> Result<Vec<CatalogSeries>,
                 ready += usize::from(ready_language);
                 preparing |= job.status == "running";
                 pending |= job.status == "pending";
-                failed |= !ready_language && matches!(job.status.as_str(), "failed" | "success");
+                failed |= !ready_language && !removed && matches!(job.status.as_str(), "failed" | "success");
             }
         }
         let state = match (preparing, pending, ready, failed) {
@@ -163,7 +168,7 @@ fn form(versions: &[&str], error: Option<&str>) -> Result<Reply, ErrorBox> {
     Ok(reply)
 }
 
-fn request(link: &str) -> media::Import {
+fn evaluation_import(link: &str) -> media::Import {
     media::Import {
         kind: "windows-iso".into(),
         source: link.into(),
@@ -173,6 +178,7 @@ fn request(link: &str) -> media::Import {
         uploaded: false,
         redhat_token: None,
         proxmox_version: None,
+        confirmed: false,
     }
 }
 
@@ -199,30 +205,59 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
         return Ok(catalog_rejection(UNAVAILABLE));
     };
     let Some(language) = language.as_deref() else {
-        return form(
-            &versions,
-            Some("Choisissez une langue commune aux versions sélectionnées."),
-        );
+        return form(&versions, Some(NO_COMMON_LANGUAGE));
     };
-    let requests = versions
-        .iter()
-        .map(|version| {
-            media::server_evaluation(version, language)
-                .map(request)
-                .filter(media::Import::valid)
-        })
-        .collect::<Option<Vec<_>>>();
-    let Some(requests) = requests else {
-        return form(
-            &versions,
-            Some("Choisissez une langue commune aux versions sélectionnées."),
-        );
-    };
-
     let mut db = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    let last_job = match enqueue(&mut db, &versions, language)? {
+        Ok(last_job) => last_job,
+        Err(message) => return form(&versions, Some(message)),
+    };
+    let destination = last_job.filter(|_| versions.len() == 1).map_or_else(
+        || TRANSFERS.to_owned(),
+        |id| format!("/jobs/{id}?from=images"),
+    );
+    Ok(redirect(StatusCode::SEE_OTHER, destination))
+}
+
+/// Le téléchargement d’évaluation demandé par la nouvelle console : mêmes choix, mêmes refus.
+pub(in crate::web) fn download(
+    path: &Path,
+    choices: &[String],
+    language: &str,
+) -> Result<Result<(), &'static str>, ErrorBox> {
+    let unique: BTreeSet<String> = choices.iter().cloned().collect();
+    let Some(versions) = versions(&unique).filter(|_| unique.len() == choices.len()) else {
+        return Ok(Err(UNAVAILABLE));
+    };
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    Ok(enqueue(&mut db, &versions, language)?.map(|_| ()))
+}
+
+/// Met en file les versions choisies sans doubler une préparation en cours ni reprendre une ISO
+/// prête. Rend la dernière tâche, ou le refus à montrer.
+fn enqueue(
+    db: &mut Connection,
+    versions: &[&str],
+    language: &str,
+) -> Result<Result<Option<i64>, &'static str>, ErrorBox> {
+    let requests = versions
+        .iter()
+        .map(|version| {
+            media::server_evaluation(version, language)
+                .map(evaluation_import)
+                .filter(media::Import::valid)
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(requests) = requests else {
+        return Ok(Err(NO_COMMON_LANGUAGE));
+    };
+
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let current = media::server_evaluation_jobs(&tx)?;
     let root = iso_storage::http_root();
@@ -244,11 +279,7 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
         last_job = Some(media::enqueue_in(&tx, request)?);
     }
     tx.commit()?;
-    let destination = last_job.filter(|_| versions.len() == 1).map_or_else(
-        || TRANSFERS.to_owned(),
-        |id| format!("/jobs/{id}?from=images"),
-    );
-    Ok(redirect(StatusCode::SEE_OTHER, destination))
+    Ok(Ok(last_job))
 }
 
 #[cfg(test)]

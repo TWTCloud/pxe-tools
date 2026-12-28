@@ -4,11 +4,16 @@
  */
 import type { ComponentType } from "react";
 import type {
-  AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
+  AffectationWindows, AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
-  ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
+  ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, ConfirmationPartition, DemandePartition, ModelePropose, NouveauModele,
+  VerificationPartition, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
   ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
+  CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
+  ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
+  ChangementCompte, Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SaisieCompte, SaisieGroupe, SaisieJeton, SecretJeton,
+  Stockage, Dossiers, DossierDemande, OffresMedias,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -33,6 +38,11 @@ export interface Source {
   commander(id: string, commande: Commande): Promise<DemandeAcceptee>;
   /** Annule la demande en attente (redémarrage, arrêt, récupération). */
   annulerDemande(id: string): Promise<void>;
+  /** L’écran d’un appareil en découverte affiche un bandeau pendant une minute. */
+  identifier(id: string): Promise<void>;
+  retirerReservation(id: string): Promise<void>;
+  affectationWindows(id: string): Promise<AffectationWindows>;
+  retirerWindows(id: string): Promise<void>;
   testerDisques(id: string, test: TestDisques): Promise<OperationCreee>;
   annulerTest(id: string): Promise<void>;
   effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
@@ -40,6 +50,11 @@ export interface Source {
   optionsInstallation(id: string): Promise<OptionsInstallation>;
   /** Programme seulement : rien ne redémarre sans `start_now`. */
   installer(id: string, demande: DemandeInstallation): Promise<void>;
+  /** Vérifie un partitionnement manuel : rien n’est programmé. */
+  verifierPartition(id: string, demande: DemandePartition): Promise<VerificationPartition>;
+  partitionner(id: string, confirmation: ConfirmationPartition): Promise<void>;
+  modelePropose(id: string): Promise<ModelePropose>;
+  enregistrerModele(id: string, modele: NouveauModele): Promise<{ id: string }>;
   modelesGroupes(): Promise<ModelesGroupes>;
   verifierGroupee(selection: SelectionGroupee): Promise<VerificationGroupee>;
   installerGroupee(selection: SelectionGroupee): Promise<ResultatGroupe>;
@@ -63,12 +78,24 @@ export interface Source {
   activerSysteme(id: string, enabled: boolean): Promise<void>;
   telechargerSysteme(id: string): Promise<void>;
   supprimerSysteme(id: string): Promise<void>;
+  usagesMedia(cle: string): Promise<UsagesSysteme>;
+  retirerMedia(cle: string): Promise<void>;
   preparerService(): Promise<void>;
   catalogue(): Promise<Catalogue>;
   choisirImages(images: string[]): Promise<void>;
   actualiserCatalogue(): Promise<void>;
   automatiserCatalogue(reglage: Catalogue["auto"]): Promise<void>;
   importerMedia(media: ImportMedia): Promise<void>;
+  offresMedias(): Promise<OffresMedias>;
+  /** Le jeton part au serveur, qui le chiffre jusqu’au démarrage de la tâche. */
+  telechargerRedHat(images: string[], token: string): Promise<void>;
+  telechargerEvaluation(versions: string[], language: string): Promise<void>;
+  /** Le stockage des ISO ; réservé aux administrateurs, comme le reste du sélecteur. */
+  stockage(): Promise<Stockage>;
+  choisirStockage(directory: string): Promise<void>;
+  /** Chemin vide : les emplacements de stockage. */
+  dossiers(chemin: string): Promise<Dossiers>;
+  creerDossier(parent: string, nom: string): Promise<DossierDemande>;
   /** `part` va de 0 à 1 ; `signal` interrompt l’envoi. */
   envoyerMedia(fichier: File, champs: ChampsEnvoi, progression: (part: number) => void, signal: AbortSignal): Promise<void>;
   modeles(): Promise<Modeles>;
@@ -88,6 +115,63 @@ export interface Source {
   publierModele(id: string): Promise<{ job_id: string }>;
   /** `keep` garde la version de Git, `overwrite` celle d’ici. */
   resoudreModele(id: string, choix: "keep" | "overwrite", conflit: string): Promise<{ job_id: string }>;
+  reglages(): Promise<ReglagesGeneraux>;
+  services(): Promise<ServicesServeur>;
+  reglerDecouverte(reglage: { boot_protocol?: "http" | "tftp"; wait_minutes?: number }): Promise<unknown>;
+  reglerDns(adresses: string[]): Promise<unknown>;
+  reglerIpxe(actif: boolean): Promise<TachesLancees>;
+  reglerSession(minutes: number): Promise<unknown>;
+  reseau(): Promise<ReseauPxe>;
+  reglerReseau(saisie: SaisieReseau): Promise<TachesLancees>;
+  appliquerReseau(): Promise<TachesLancees>;
+  reconstruireChargeur(): Promise<TachesLancees>;
+  renouvelerCle(): Promise<TachesLancees>;
+  certificat(): Promise<CertificatConsole>;
+  importerCertificat(certificate: string, private_key: string): Promise<unknown>;
+  retirerCertificat(): Promise<unknown>;
+  reglerAcme(saisie: SaisieAcme): Promise<unknown>;
+  portConsole(): Promise<PortConsole>;
+  essayerPort(port: number): Promise<PortConsole>;
+  annulerEssai(): Promise<PortConsole>;
+  /** Rejette avec une erreur 404 quand les mises à jour ne passent pas par les paquets (conteneur). */
+  /** Le serveur ne cherche que si le réglage le demande et que la dernière recherche est ancienne. */
+  verifierMisesAJour(): Promise<void>;
+  misesAJour(): Promise<EtatMisesAJour>;
+  rechercherMisesAJour(): Promise<unknown>;
+  installerMisesAJour(plan: string): Promise<unknown>;
+  redemarrerServeur(): Promise<unknown>;
+  choisirCanal(canal: "stable" | "test"): Promise<unknown>;
+  rechercheAutomatique(active: boolean): Promise<unknown>;
+  effacerInventaire(confirmation: string): Promise<TachesLancees>;
+  /** La session est fermée par le serveur : l’écran passe ensuite à l’assistant d’installation. */
+  reinitialiser(confirmation: string): Promise<unknown>;
+  ansible(): Promise<ReglagesAnsible>;
+  reglerGit(saisie: SaisieGit): Promise<unknown>;
+  reglerModuleAnsible(saisie: SaisieModule): Promise<unknown>;
+  /** Le secret n’est rendu qu’ici. */
+  nouveauSecretWebhook(): Promise<SecretWebhook>;
+  approuverSources(playbook: string, digest: string): Promise<unknown>;
+  /** Sert une fois, à la prochaine exécution ; il ne se relit pas. */
+  deverrouillerCoffre(password: string): Promise<unknown>;
+  installerModuleAnsible(): Promise<unknown>;
+  commandeAnsible(id: string, commande: "pull" | "redeploy" | "retry"): Promise<TacheAnsible>;
+  redeploiementAutomatique(id: string, actif: boolean): Promise<unknown>;
+  connexion(): Promise<MoyensDeConnexion>;
+  changerMotDePasse(current: string, password: string, confirm: string): Promise<MotDePasseChange>;
+  /** `tous` : les jetons de tous les comptes, pour un administrateur. */
+  jetons(tous: boolean): Promise<Jetons>;
+  /** Le secret n’est rendu qu’ici et au renouvellement. */
+  creerJeton(saisie: SaisieJeton): Promise<SecretJeton>;
+  renouvelerJeton(id: string, rights: string[]): Promise<SecretJeton>;
+  revoquerJeton(id: string): Promise<unknown>;
+  comptes(): Promise<Comptes>;
+  creerCompte(saisie: SaisieCompte): Promise<unknown>;
+  changerCompte(id: string, changement: ChangementCompte): Promise<unknown>;
+  activerComptes(): Promise<unknown>;
+  creerGroupe(provider: string, group: string, saisie: SaisieGroupe): Promise<unknown>;
+  changerGroupe(id: string, saisie: SaisieGroupe): Promise<unknown>;
+  retirerGroupe(id: string): Promise<unknown>;
+  journalAcces(): Promise<JournalAcces>;
   deconnecter(): void;
   /** Ce qui doit tourner tant que la page est ouverte. */
   demarrer(): void;

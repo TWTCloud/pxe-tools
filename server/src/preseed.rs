@@ -6,7 +6,7 @@ pub(crate) use partition::{recipe_renderable, whole_disk};
 
 use crate::install::{self, Machine};
 use crate::pxe::{
-    array_values, is_php_array, log_event, normalize_mac, owners_of_mac, parse_subnet, SHARED_CARD,
+    array_values, is_php_array, log_event, neighbor, normalize_mac, owners_of_mac, parse_subnet, SHARED_CARD,
 };
 use crate::{header, php_string, php_trim, php_truthy, response, setting, HttpResponse, TEXT};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -18,7 +18,10 @@ use std::net::{IpAddr, Ipv4Addr};
 
 const BASE: &str = include_str!("../../docker/worker/templates/preseed-base.cfg.j2");
 const ESP_SYNC: &str = include_str!("../assets/pxe/esp-sync.sh");
-const DISK_GUARD: &str = include_str!("../assets/pxe/disk-guard.sh").trim_ascii_end();
+pub(crate) const DISK_GUARD: &str = include_str!("../assets/pxe/disk-guard.sh").trim_ascii_end();
+pub(crate) const DEFAULT_LOCALE: &str = "fr_FR.UTF-8";
+pub(crate) const DEFAULT_KEYMAP: &str = "fr(latin9)";
+pub(crate) const DEFAULT_ZONE: &str = "Europe/Paris";
 const FIRST_BOOT: &str = include_str!("../assets/pxe/first-boot.sh").trim_ascii_end();
 const INSTALL_LOG: &str = include_str!("../assets/pxe/install-log.sh").trim_ascii_end();
 const TARGET_HOSTNAME: &str = include_str!("../assets/pxe/target-hostname.sh").trim_ascii_end();
@@ -57,6 +60,9 @@ pub fn serve(
     let Some(mac) = normalize_mac(raw_mac) else {
         return Ok(reply(400, "# ERREUR : MAC manquante (?mac=...)\n"));
     };
+    if neighbor::refused(db, source.map(IpAddr::V4), &mac)? {
+        return Ok(reply(403, neighbor::REFUSED));
+    }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let owners = owners_of_mac(&tx, &mac)?;
     if owners.len() > 1 {
@@ -397,8 +403,9 @@ impl Profile {
         }
         let base_url = format!("http://{pxe}");
         let phase_url = format!("{base_url}/api/task-phase?task=install&mac={mac}");
+        let token = action.map_or("", |(_, token)| token.as_str());
         let phase = |name: &str, status: &str| {
-            format!("/usr/bin/wget -q --timeout=5 -O /dev/null '{phase_url}&phase={name}&status={status}' || true")
+            format!("/usr/bin/wget -q --timeout=5 -O /dev/null --header='Authorization: Bearer {token}' '{phase_url}&phase={name}&status={status}' || true")
         };
         for name in [
             "partman-done",
@@ -461,7 +468,9 @@ impl Profile {
         if !early.is_empty() {
             early.push('\n');
         }
-        let guard = STANDARD.encode(DISK_GUARD.replace("__BOOTMODE__", self.partitions.firmware));
+        let guard = STANDARD.encode(DISK_GUARD
+            .replace("__BOOTMODE__", self.partitions.firmware)
+            .replace("__TOKEN__", token));
         // d-i resumes Partman once its error dialog is acknowledged, and Partman has already
         // listed its init.d steps by then: a failed guard makes the remaining ones fail.
         early.push_str(&format!("d-i partman/early_command string \\\n    echo {guard} | base64 -d > /tmp/pxe-disk-guard.sh && /bin/sh /tmp/pxe-disk-guard.sh {} '{phase_url}' '{}' '{base_url}/static-bin/smartctl' {} || {{ for s in /usr/lib/partman/init.d/*; do case $s in *early_command) ;; *) [ ! -f \"$s\" ] || {{ echo '#!/bin/sh'; echo 'exit 1'; }} >\"$s\" ;; esac; done; false; }}",
@@ -572,7 +581,7 @@ impl Profile {
         let loc = &self.advanced["localization"];
         let mut block = vec![format!(
             "d-i debian-installer/locale string {}",
-            fallback(&loc["locale"], "fr_FR.UTF-8")
+            fallback(&loc["locale"], DEFAULT_LOCALE)
         )];
         optional(
             &mut block,
@@ -593,7 +602,7 @@ impl Profile {
         }
         block.push(format!(
             "d-i keyboard-configuration/xkb-keymap select {}",
-            fallback(&loc["keymap"], "fr(latin9)")
+            fallback(&loc["keymap"], DEFAULT_KEYMAP)
         ));
         optional(
             &mut block,
@@ -620,7 +629,7 @@ impl Profile {
         let tz = &self.advanced["timezone"];
         let ntp = on(tz, "ntp", true);
         let mut block = vec![format!("d-i clock-setup/utc boolean {}\nd-i time/zone string {}\nd-i clock-setup/ntp boolean {ntp}",
-            on(tz,"utc",true), fallback(&tz["zone"], "Europe/Paris"))];
+            on(tz,"utc",true), fallback(&tz["zone"], DEFAULT_ZONE))];
         if ntp {
             optional(
                 &mut block,

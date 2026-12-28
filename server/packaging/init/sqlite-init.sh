@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 
 adopt_database() {
-    /usr/lib/pxe-tools/pxe-tools-server --adopt-existing-sqlite "$DB_CONF" "$DETECTED_DB"
+    run_as_web /usr/lib/pxe-tools/pxe-tools-server --adopt-existing-sqlite "$DB_CONF" "$DETECTED_DB"
 }
 
 migrate_database() {

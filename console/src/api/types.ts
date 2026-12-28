@@ -14,6 +14,8 @@ export type Permission =
   | "disks.diagnose"
   | "disks.wipe"
   | "ansible.run"
+  | "remote_hosts.read"
+  | "remote_hosts.write"
   | "activity.read"
   | "activity.close"
   | "jobs.read"
@@ -112,6 +114,8 @@ export type EtatAppareil =
 /** Ce que la coquille et la recherche affichent d’un appareil. */
 export interface AppareilResume {
   id: string;
+  /** Le numéro d’appareil, affiché (« Appareil 42 », `#42`) sur la machine en découverte et tapé dans la recherche. */
+  number: number;
   hostname: string | null;
   mac: string;
   /** Adresse relevée au dernier inventaire. */
@@ -160,8 +164,9 @@ export interface AppareilListe extends AppareilResume {
 }
 
 /**
- * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série),
- * `group` (une clé de `counts`), `state` (un `EtatAppareil`), `sort` (`state`, `name`, `recent`),
+ * `GET /admin/api/devices`. Paramètres : `q` (nom, adresse IP ou MAC, modèle, numéro de série ; `#42` ne
+ * retient que l’appareil 42, `42` le place en tête), `group` (une clé de `counts`), `state` (un `EtatAppareil`),
+ * `sort` (`state`, `name`, `recent`, `seen` : dernière apparition),
  * `page`, `per_page` (25, 50 ou 100). Une valeur inconnue est ignorée.
  */
 export interface ListeAppareils {
@@ -189,7 +194,7 @@ export interface RequeteListe {
   q?: string;
   group?: "ready" | "attention" | "running" | "installed" | "failed";
   state?: EtatAppareil;
-  sort: "state" | "name" | "recent";
+  sort: "state" | "name" | "recent" | "seen";
   page: number;
   per_page: number;
 }
@@ -220,10 +225,14 @@ export interface ActionsAppareil {
   rediscover: ActionAppareil | null;
   rescue: ActionAppareil | null;
   rescue_exit: ActionAppareil | null;
+  /** « Identifier » : permis pour un appareil en découverte seulement ; son écran affiche alors un bandeau. */
+  identify: ActionAppareil | null;
   disktest: ActionAppareil | null;
   cancel_disktest: ActionAppareil | null;
   wipe: ActionAppareil | null;
   remove_reservation: ActionAppareil | null;
+  /** « Enregistrer comme modèle » : refusé sans installation Debian à reprendre. */
+  save_model: ActionAppareil | null;
   correct_status: ActionAppareil | null;
   delete: ActionAppareil | null;
 }
@@ -280,8 +289,11 @@ export interface DisqueAppareil {
   transport: string | null;
   rotational: boolean | null;
   size_bytes: number | null;
-  /** Identité qui permet de viser ce disque sans se tromper. */
-  identity: { kind: "serial" | "wwid"; value: string | null; status: "valid" | "ambiguous" | "missing" };
+  /**
+   * Identité qui permet de viser ce disque sans se tromper. `single` : le seul disque de l’appareil, sans numéro de
+   * série ni WWID ; `value` est alors sa taille en octets, à renvoyer telle quelle mais pas à montrer.
+   */
+  identity: { kind: "serial" | "wwid" | "single"; value: string | null; status: "valid" | "ambiguous" | "missing" };
   smart: {
     verdict: "passed" | "failed" | null;
     power_on_hours: number | null;
@@ -399,11 +411,24 @@ export interface FicheAppareil extends AppareilListe {
   preset: { id: string; name: string; description: string | null } | null;
   /** Nul tant qu’aucun relevé n’a été reçu. */
   inventory: Inventaire | null;
+  /** Accès de la dernière installation demandée : ils ne prouvent pas que le système en place les accepte. */
+  access: { account: string; root_login: boolean; ssh_keys: string[] } | null;
+  /** Systèmes que le dernier inventaire a aperçus sur les disques. */
+  boot_hint: string | null;
   /** Nulle sans demande récente. */
   pending_request: DemandeEnAttente | null;
   actions: ActionsAppareil;
   blockers: BlocageInstallation[];
   reservation: { address: string; subnet: string } | null;
+  /** Nul sans le module Ansible ou sans le droit `ansible.run`. */
+  ansible: CommandesAnsible | null;
+}
+
+export interface CommandesAnsible {
+  /** Redéployer après les changements GitHub qui concernent cet appareil. */
+  auto_deploy: boolean;
+  redeploy: { allowed: boolean; reason: string | null };
+  retry: { allowed: boolean; reason: string | null };
 }
 
 /** `GET /admin/api/devices/{id}/history`. `null` : il faut le droit `activity.read`. */
@@ -431,7 +456,7 @@ export interface HistoriqueAppareil {
         ended_at: string | null;
       }[]
     | null;
-  /** Par disque identifié par son numéro de série ; les vingt derniers tests de chacun. */
+  /** Par disque identifié par son numéro de série ou son WWID ; les vingt derniers tests de chacun. */
   disk_history: {
     serial: string;
     path: string;
@@ -506,7 +531,7 @@ export type ModeTest =
   | "badblocks_long_rw";
 
 /*
- * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est un numéro de série
+ * `disk`, ci-dessous, vaut `chemin:identité` d’un disque de l’inventaire dont l’identité est
  * valide : `${path}:${identity.value}`.
  */
 
@@ -566,6 +591,16 @@ export interface ModeleDebian {
   hostname_pattern: string;
   /** Ce modèle ouvre root : un mot de passe root est demandé. */
   root_login: boolean;
+  /** Faux : ni mot de passe ni clé SSH, le mot de passe du compte est demandé à l’installation. */
+  has_access: boolean;
+}
+
+/** Un modèle d’où partir pour partitionner à la main : sa recette et l’effacement qu’il propose. */
+export interface ModeleDepart extends ModeleDebian {
+  /** La recette au format du moteur, en JSON ; nulle pour un modèle en disque entier. */
+  partition_plan: string | null;
+  /** Chemin du disque, ou `*` pour tous, → `partial` ou `full`. */
+  wipes: Record<string, string> | null;
 }
 
 export interface ImageLinux {
@@ -602,8 +637,41 @@ export interface ChoixWindows {
   replaces: { id: string; name: string } | null;
 }
 
+/** La dernière configuration Debian de l’appareil. Elle se reprend avec `preset: "0"`. */
+export interface ConfigurationEnregistree {
+  /** Nom du modèle de départ, sous lequel l’installation reste classée. */
+  model: string;
+  series: string;
+  account: string;
+  root_login: boolean;
+  /** Nul quand aucune image de cette série n’est prête. */
+  image: string | null;
+  /** Nul quand le disque de la dernière fois n’est plus là. */
+  disk: string | null;
+}
+
+export interface CarteInstallation {
+  mac: string;
+  name: string;
+  speed_mbps: number | null;
+  /** La carte du démarrage PXE, listée en tête. */
+  boot: boolean;
+}
+
 export interface OptionsInstallation {
-  debian: { images: ImageDebian[]; models: ModeleDebian[] };
+  debian: {
+    images: ImageDebian[];
+    models: ModeleDebian[];
+    /** Les modèles d’où partir pour partitionner à la main. */
+    starting_models: ModeleDepart[];
+    saved: ConfigurationEnregistree | null;
+    /** Domaine enregistré sur l’appareil. */
+    domain: string | null;
+    /** Réglages fins propres à une installation, sous leur nom de champ `opt_…`. */
+    settings: GroupeReglages[];
+    /** Les cartes filaires relevées, réglables une par une pour un partitionnement manuel. */
+    cards: CarteInstallation[];
+  };
   /** Nul sans démarrage UEFI. */
   linux: { images: ImageLinux[]; models: ModeleLinux[] } | null;
   /** Nul hors UEFI amd64 vu sur le réseau PXE. */
@@ -638,6 +706,104 @@ export interface InstallationDebian {
   ansible_mode?: ModeAnsible;
   ansible_role?: string;
   ansible_extra_vars?: string;
+  /** Vide : celui du modèle ou de la dernière configuration. Absent : celui de l’appareil reste. */
+  domain?: string;
+  admin_user_login?: string;
+  admin_user_fullname?: string;
+  admin_user_groups?: string;
+  admin_user_password?: string;
+  admin_user_password_confirm?: string;
+  admin_user_pubkeys?: string;
+  root_login_mode?: "disabled" | "enabled";
+  /** Un réglage fin, toujours en texte, y compris pour oui ou non. */
+  [reglage: `opt_${string}`]: string;
+}
+
+/**
+ * `POST /admin/api/devices/{id}/partition-review` : ce qui serait partitionné, effacé et conservé. Aucun mot de passe.
+ * Les mêmes champs, confirmés, partent à `POST /admin/api/devices/{id}/install/partition`.
+ */
+export interface DemandePartition {
+  hostname: string;
+  image: string;
+  /** Vide : parti de zéro, sans modèle. */
+  preset: string;
+  /** La recette des disques au format du moteur, en JSON. */
+  partition_recipe: string;
+  replace_image?: boolean;
+  domain?: string;
+  admin_user_login?: string;
+  admin_user_fullname?: string;
+  admin_user_groups?: string;
+  admin_user_pubkeys?: string;
+  root_login_mode?: "disabled" | "enabled";
+  ansible_mode?: ModeAnsible;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
+  /** « cards » : le réseau se règle carte par carte, avec les champs `net_…`. */
+  network_scope?: "cards";
+  /** L’adresse MAC, sans deux-points, de la carte principale. */
+  network_primary?: string;
+  /** `wipe_disk_N` : « mode:chemin:identité ». `opt_…` : un réglage fin. `net_<MAC>_…` : une carte. */
+  [champ: `wipe_disk_${number}` | `opt_${string}` | `net_${string}`]: string;
+}
+
+export interface ConfirmationPartition extends DemandePartition {
+  /** L’empreinte de la vérification confirmée. */
+  review: string;
+  confirm: boolean;
+  /** Demandé quand un disque est effacé avant l’installation. */
+  erase?: "EFFACER";
+  start_now?: boolean;
+  root_password?: string;
+  root_password_confirm?: string;
+  admin_user_password?: string;
+  admin_user_password_confirm?: string;
+}
+
+export interface VerificationPartition {
+  fingerprint: string;
+  version: string;
+  series: string;
+  architecture: string;
+  hostname: string;
+  account: string;
+  /** Une ligne par partition, grappe, groupe et volume. */
+  partitions: string[];
+  targets: { path: string; serial: string; size_mb: number }[];
+  /** Ni partitionnés ni effacés. */
+  preserved: string[];
+  /** Nul : le programme d’installation choisit. */
+  bootloader: string | null;
+  erase: { path: string; serial: string; mode: "partial" | "full" }[];
+  network: string[];
+  /** Ce que ce réseau change d’autre, à lire avant de confirmer. */
+  network_notes: string[];
+  password_required: boolean;
+  root_password_required: boolean;
+  playbook: string | null;
+  ansible_source: string | null;
+}
+
+/** `GET /admin/api/devices/{id}/model` : ce que le modèle reprendrait de la dernière installation. */
+export interface ModelePropose {
+  series: string;
+  layout: string;
+  account: string;
+  network: string;
+  playbook: string | null;
+  /** Le playbook de l’installation n’est plus dans le profil validé : il n’est pas repris. */
+  playbook_dropped: boolean;
+  /** Des réglages Debian s’écartent des valeurs par défaut. */
+  settings: boolean;
+  /** Clés publiques proposées, à ajuster. */
+  admin_user_pubkeys: string;
+}
+
+/** `POST /admin/api/devices/{id}/model` (201 `{id}`). */
+export interface NouveauModele {
+  name: string;
+  admin_user_pubkeys: string;
 }
 
 export interface InstallationLinux {
@@ -711,8 +877,8 @@ export interface VerificationGroupee {
     reasons: string[];
     disks: { path: string; serial: string; size_mb: number }[];
     pre_wipe: { name?: string; mode?: string }[];
-    /** Réseau du modèle, tel que le moteur l’appliquera. */
-    network?: unknown;
+    /** Une ligne par carte quand le modèle fixe une adresse, un VLAN ou un agrégat ; vide sinon. */
+    network_lines: string[];
     fingerprint?: string;
   }[];
   ready_count: number;
@@ -872,11 +1038,15 @@ export interface DetailTache extends Tache {
   network: { title: string; detail: string; failure: string | null } | null;
   retryable: boolean;
   redhat_token: boolean;
+  /** Le modèle dont la version attend un choix entre PXE Tools et Git. */
+  preset: string | null;
 }
 
 /** `GET /admin/api/home` : chaque partie est nulle sans le droit qui l’ouvre. */
 export interface Accueil {
   network: {
+    /** Ce que le serveur finit seul après l’assistant de premier démarrage ; `null` ensuite. */
+    preparation: { step: "alpine" | "activation"; failed: boolean; progress: number | null; job: number | null } | null;
     active: boolean;
     ready: boolean;
     tone: string;
@@ -918,6 +1088,22 @@ export interface Systeme {
   actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
 }
 
+/** Un média de Proxmox VE, Red Hat ou Windows présent sur le serveur, même incomplet. */
+export interface MediaImporte {
+  /** Reprise telle quelle dans l’adresse de l’API : `proxmox/9.2-1/amd64`. */
+  key: string;
+  family: "proxmox" | "rhel" | "windows";
+  title: string;
+  version: string | null;
+  arch: string;
+  editions: string[];
+  state: "ready" | "missing" | "deleting";
+  /** Place rendue par son retrait. */
+  size_bytes: number | null;
+  /** `null` : le compte n’a pas ce droit, ou le retrait est déjà demandé. */
+  delete: ActionSysteme | null;
+}
+
 export interface PreparationMedia {
   job: string;
   title: string;
@@ -930,7 +1116,7 @@ export interface PreparationMedia {
 
 export interface Systemes {
   images: Systeme[];
-  windows: { title: string; editions: string[] }[];
+  media: MediaImporte[];
   preparations: PreparationMedia[];
   service: { version: string; state: "ready" | "preparing" | "failed" | "pending"; job: string | null } | null;
   active: boolean;
@@ -980,11 +1166,59 @@ export interface Catalogue {
   pxe_ready: boolean;
 }
 
+/** Le stockage des ISO (administrateurs). `directory` vide : le dossier par défaut. */
+export interface Stockage {
+  directory: string;
+  http_root: string;
+  default_inbox: string;
+  inbox: string;
+  /** ISO gardées pour Ubuntu et Proxmox VE ; nul avec le dossier par défaut. */
+  isos: string | null;
+}
+
+export interface Dossier {
+  name: string;
+  path: string;
+  /** Raison pour laquelle le dossier ne s’ouvre pas. */
+  unavailable: string | null;
+  note: string | null;
+}
+
+/** Ce que le sélecteur montre : `path` nul pour la liste des emplacements. */
+export interface Dossiers {
+  path: string | null;
+  parent: string | null;
+  selectable: boolean;
+  can_create: boolean;
+  selection_reason: string | null;
+  directories: Dossier[];
+  truncated: boolean;
+}
+
+/** La tâche qui crée le dossier demandé. */
+export interface DossierDemande {
+  job: string;
+  path: string;
+}
+
+/** Ce que Red Hat et Microsoft mettent à disposition, à télécharger depuis le serveur. */
+export interface OffresMedias {
+  redhat: { key: string; version: string; arch: string; size: string | null; state: EtatCatalogue }[];
+  evaluation: {
+    versions: { version: string; state: EtatCatalogue; languages: string[] }[];
+    languages: { code: string; label: string }[];
+  };
+  /** Hôtes autorisés en plus de ceux de Microsoft pour un import par lien. */
+  hosts: string[];
+}
+
 export interface ImportMedia {
   kind: "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
   source: string;
   sha256: string;
   profile: string;
+  /** La personne atteste qu’une empreinte Red Hat saisie vient de Red Hat. */
+  confirmed?: boolean;
 }
 
 export type MethodeModele = "winpe" | "automatic" | "debian_guided" | "debian_advanced" | "legacy";
@@ -1029,6 +1263,8 @@ export interface FicheModele {
   ansible: { role: string; vars: string } | null;
   git: { configured: boolean; conflict: string | null };
   devices: number;
+  /** Les images qui manquent pour installer ce modèle, à demander au catalogue. Nul s’il ne manque rien. */
+  media: { ready: boolean; missing: { image: string; version: string; arch: string }[] } | null;
 }
 
 export interface Choix {
@@ -1073,6 +1309,10 @@ export interface ReglagesDebian {
     devices: { id: string; name: string }[];
     disks: { path: string; model: string; serial: string; size_bytes: number }[];
     interfaces: { name: string; mac: string }[];
+    /** `BIOS` ou `UEFI` ; nul sans appareil de référence. */
+    boot_mode: string | null;
+    /** L’adresse MAC de la carte du démarrage PXE ; nulle sans appareil de référence ou sans relevé. */
+    boot_mac: string | null;
   } | null;
 }
 
@@ -1089,4 +1329,338 @@ export interface SaisieModele {
   email?: string;
   ansible_role?: string;
   ansible_extra_vars?: string;
+}
+
+/**
+ * Réglages (A7). Les règles sont celles des pages : le serveur refuse ce que le compte ne peut pas
+ * changer, `editable` ne sert qu’à griser.
+ */
+export interface ReglagesGeneraux {
+  editable: { general: boolean; administrator: boolean; session: boolean };
+  boot_protocol: "http" | "tftp";
+  discovery_wait_minutes: number;
+  dns: string[];
+  ipxe: boolean;
+  session: { idle_minutes: number; max_minutes: number };
+}
+
+export interface ServiceServeur {
+  id: string;
+  name: string;
+  details: string;
+  tone: string;
+  state: string;
+}
+
+export interface ServicesServeur {
+  services: ServiceServeur[];
+}
+
+export type RoleReseau = "console" | "external" | "proxy" | "server";
+
+export interface AdresseReseau {
+  /** `interface|adresse`, à renvoyer tel quel. */
+  value: string;
+  interface: string;
+  address: string;
+  subnet: string;
+  selected: boolean;
+}
+
+export interface ReseauPxe {
+  role: RoleReseau;
+  addresses: AdresseReseau[];
+  /** Une interface enregistrée n’est plus détectée. */
+  missing_interfaces: boolean;
+  custom_subnet: string | null;
+  proxy_subnet: string | null;
+  dhcp: { first: string; last: string; gateway: string | null; dns: string[] } | null;
+  /** Une application du réseau est en file ou en cours. */
+  pending: boolean;
+}
+
+export interface SaisieReseau {
+  role: RoleReseau;
+  addresses: string[];
+  custom_subnet: string | null;
+  proxy_subnet: string | null;
+  dhcp: { first: string; last: string; gateway: string; dns: string[]; confirm: boolean } | null;
+}
+
+export interface TachesLancees {
+  job_ids: string[];
+}
+
+export type ModeAcme = "off" | "staging" | "production" | "private";
+
+export interface CertificatConsole {
+  certificate: { kind: "instance" | "imported" | "acme"; names: string[]; host: string | null; expires: string | null };
+  acme: {
+    managed_by_service: boolean;
+    mode: ModeAcme;
+    contact: string;
+    host: string | null;
+    directory: string | null;
+    root_ca: string | null;
+    /** Le service définit déjà une autorité privée : ses deux champs peuvent rester vides. */
+    service_authority: boolean;
+    progress: "waiting" | "issuing" | "failed" | "active" | null;
+  };
+}
+
+export interface SaisieAcme {
+  mode: ModeAcme;
+  contact: string;
+  host: string;
+  directory: string;
+  root_ca: string;
+  terms: boolean;
+}
+
+export interface PortConsole {
+  port: number;
+  http_port: number;
+  /** Faux derrière un proxy inverse, d’où le port ne se change pas. */
+  direct: boolean;
+  trial: { port: number; mine: boolean; seconds_left: number } | null;
+}
+
+export type PhaseMiseAJour =
+  | "idle" | "queued" | "checking" | "install_queued" | "installing" | "available" | "up_to_date" | "installed"
+  | "busy" | "changed" | "failed" | "unavailable" | "reboot_queued" | "rebooting" | "reboot_busy" | "reboot_failed";
+
+/** `/settings/updates/status`, servi aussi aux pages. */
+export interface EtatMisesAJour {
+  phase: PhaseMiseAJour;
+  available: boolean;
+  message: string;
+  /** `app` : la route de la nouvelle console ; `href` sert aux pages du serveur. */
+  blockers: { title: string; href: string; app: string; detail: string | null }[];
+  progress: number | null;
+  reboot_required: boolean;
+  release_notes: string;
+  installed: Record<string, string>;
+  candidates: Record<string, string>;
+  /** À renvoyer pour installer ce qui a été montré, et rien d’autre. */
+  plan: string;
+  channel: "stable" | "test";
+  /** Secondes depuis 1970 ; 0 si aucune recherche n’a abouti. */
+  checked_at: number;
+  auto_check: boolean;
+}
+
+/** Ansible (A8). Les secrets ne reviennent jamais : la console sait seulement s’ils sont enregistrés. */
+export interface ReglagesAnsible {
+  module: {
+    /** `unavailable` : sans paquets, l’environnement se prépare hors de la console. */
+    state: "installed" | "installing" | "busy" | "absent" | "unavailable";
+    enabled: boolean;
+    /** Vide : le compte `ansible`. */
+    target_user: string;
+    workdir: string;
+    /** Nul quand le service impose son dossier. */
+    playbooks_dir: string | null;
+    ssh_pubkey: string;
+    private_key_on_worker: boolean;
+    playbooks: { source: "local" | "pending" | "profile"; names: string[] };
+  };
+  webhook: { enabled: boolean; secret_saved: boolean; path: string };
+  git: {
+    sync_presets: boolean;
+    repo_url: string;
+    repo_branch: string;
+    repo_profile: string;
+    approved_sources: boolean;
+    github_user: string;
+    token_saved: boolean;
+  };
+  /** Nul si aucune approbation n’est exigée. */
+  approval: { candidate: SourcesAApprouver | null; variables: VariablesAApprouver[] } | null;
+  /** Un mot de passe du coffre attend la prochaine exécution. */
+  vault_pending: boolean;
+}
+
+export interface SourcesAApprouver {
+  revision: string;
+  files: { path: string; sha256: string }[];
+  playbooks: {
+    name: string;
+    /** À renvoyer avec l’approbation : elle ne vaut que pour les fichiers montrés. */
+    digest: string;
+    approved: boolean;
+    /** Ce qui diffère de la dernière approbation ; nul s’il n’y en a pas eu. */
+    changes: { added: string[]; modified: string[]; removed: string[] } | null;
+  }[];
+}
+
+/** Les variables supplémentaires d’un modèle ou d’un appareil. */
+export interface VariablesAApprouver {
+  playbook: string;
+  /** « modèle … » ou « appareil … ». */
+  used_by: string[];
+  /** L’objet JSON qu’Ansible recevra, ou le texte saisi s’il ne s’approuve pas. Hors ASCII : `\u{…}`. */
+  text: string;
+  /** À renvoyer avec l’approbation : elle ne vaut que pour le texte montré. */
+  digest: string;
+  /** Faux si elles ne forment pas un objet JSON simple. */
+  approvable: boolean;
+  approved: boolean;
+}
+
+export interface SaisieGit {
+  sync_presets: boolean;
+  repo_url: string;
+  repo_branch: string;
+  repo_profile: string;
+  approved_sources: boolean;
+  github_user: string;
+  /** Vide : le jeton enregistré est gardé. */
+  github_token: string;
+  github_token_clear: boolean;
+}
+
+export interface SaisieModule {
+  enabled: boolean;
+  target_user: string;
+  ssh_pubkey: string;
+  playbooks_dir: string | null;
+  webhook_enabled: boolean;
+  webhook_secret: string;
+  webhook_secret_clear: boolean;
+}
+
+export interface SecretWebhook {
+  secret: string;
+}
+
+export interface TacheAnsible {
+  job_id: string;
+  /** L’installation que rejoue un réessai. */
+  action_id: string | null;
+}
+
+/** Comptes, jetons et mot de passe (A9). Aucun mot de passe ni secret ne se relit. */
+export interface DroitConnu {
+  key: string;
+  label: string;
+  /** Peut être donné à un jeton. */
+  api: boolean;
+}
+
+export interface CompteUtilisateur {
+  id: string;
+  username: string;
+  admin: boolean;
+  enabled: boolean;
+  /** Le compte qui consulte. */
+  current: boolean;
+  /** Les droits enregistrés ; un administrateur les a tous. */
+  rights: string[];
+  password: boolean;
+  break_glass: boolean;
+  /** Ses droits viennent des groupes du fournisseur. */
+  by_groups: boolean;
+  /** Le compte d’un programme : il utilise l’API et ne se connecte jamais. */
+  service: boolean;
+  identities: { id: string; label: string; groups: string[] | null }[];
+}
+
+export interface DroitsDeGroupe {
+  id: string;
+  provider: string;
+  name: string;
+  admin: boolean;
+  rights: string[];
+}
+
+export interface Comptes {
+  /** Faux derrière Authentik tant que la gestion des comptes n’est pas activée. */
+  managed: boolean;
+  external: boolean;
+  providers: boolean;
+  rights: DroitConnu[];
+  accounts: CompteUtilisateur[];
+  group_providers: { name: string; label: string }[];
+  groups: DroitsDeGroupe[];
+}
+
+export interface Jeton {
+  id: string;
+  name: string;
+  owner: string;
+  own: boolean;
+  /** Un compte de service l’utilise : son nom peut être aussi celui d’une personne. */
+  service: boolean;
+  rights: string[];
+  state: "active" | "expired" | "revoked";
+  /** Nul : sans expiration. */
+  expires_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface Jetons {
+  rights: DroitConnu[];
+  /** Les droits que ce compte peut donner à un jeton. */
+  offered: string[];
+  tokens: Jeton[];
+}
+
+export interface SecretJeton {
+  id: string;
+  secret: string;
+}
+
+export interface SaisieJeton {
+  name: string;
+  rights: string[];
+  validity: "24h" | "7d" | "30d" | "90d" | "never" | "custom";
+  /** `AAAA-MM-JJTHH:MM` en temps universel, pour `custom`. */
+  expires_at: string;
+  /** Le compte de service qui reçoit le jeton ; vide pour son propre compte. */
+  account: string;
+}
+
+export interface JournalAcces {
+  events: { at: string; actor: string; operation: string; target: string }[];
+}
+
+export interface MoyensDeConnexion {
+  password: "available" | "external" | "provider" | "reserved";
+  /** Au moins un fournisseur d’identité est réglé sur le serveur. */
+  providers: boolean;
+  methods: string[];
+  break_glass: boolean;
+  last_break_glass: boolean;
+  /** Les fournisseurs qu’il reste possible de lier. */
+  link: { name: string; label: string; groups: boolean }[];
+  link_by_password: boolean;
+}
+
+export interface MotDePasseChange {
+  /** La session n’a pas pu être rouverte : il faut se reconnecter. */
+  signed_out: boolean;
+}
+
+export interface SaisieCompte {
+  username: string;
+  password: string;
+  admin: boolean;
+  rights: string[];
+  code: string;
+  service: boolean;
+}
+
+/** Un champ absent garde sa valeur. */
+export interface ChangementCompte {
+  enabled?: boolean;
+  admin?: boolean;
+  rights?: string[];
+  password?: string;
+  unlink?: string[];
+  code?: string;
+}
+
+export interface SaisieGroupe {
+  admin: boolean;
+  rights: string[];
 }

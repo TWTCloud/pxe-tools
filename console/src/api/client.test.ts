@@ -50,6 +50,42 @@ test("redirige_vers_la_connexion_sur_401", async () => {
   expect(appels[0]?.options.headers).toMatchObject({ "X-PXE-Console-Request": "1" });
 });
 
+test("une_demande_partie_avec_la_session_remplacee_est_refaite_avec_la_nouvelle", async () => {
+  const refus = () => texte(401, "Authentication required\n", { "x-pxe-login-required": "1" });
+  const attendues: ((reponse: Response) => void)[] = [];
+  const quitter = vi.fn();
+  const client = creerClient({
+    fetch: (() => new Promise<Response>((rendre) => attendues.push(rendre))) as typeof fetch,
+    quitter, adresse: () => "/app/", attendre: async () => {}, limite: () => new AbortController().signal, recharger: vi.fn(),
+  });
+  const repondre = async (rang: number, reponse: Response) => {
+    attendues[rang]?.(reponse);
+    await new Promise((rendre) => setTimeout(rendre, 0));
+  };
+
+  // Refusée pendant le changement, ou seulement après : dans les deux cas, elle portait l’ancienne session.
+  const pendant = client.ecrire("POST", "/admin/session");
+  const apres = client.lire("/admin/notifications?app");
+  const changement = client.remplacerSession("/admin/api/me/password", {});
+  await repondre(0, refus());
+  expect(attendues).toHaveLength(3);
+  await repondre(2, json(200, { signed_out: false }));
+  await expect(changement).resolves.toEqual({ signed_out: false });
+  await repondre(1, refus());
+  expect(attendues).toHaveLength(5);
+  await repondre(3, json(200, { remaining: 600 }));
+  await repondre(4, json(200, []));
+  await expect(pendant).resolves.toEqual({ remaining: 600 });
+  await expect(apres).resolves.toEqual([]);
+  expect(quitter).not.toHaveBeenCalled();
+
+  // Avec la nouvelle session, un refus ramène bien à la connexion.
+  const ensuite = expect(client.lire("/admin/api/me")).rejects.toBeInstanceOf(SessionTerminee);
+  await repondre(5, refus());
+  await ensuite;
+  expect(quitter).toHaveBeenCalledOnce();
+});
+
 test("un_401_sans_demande_de_connexion_reste_une_erreur", async () => {
   const { client, quitter } = banc(texte(401, "Authentik authentication required\n"));
   await expect(client.lire("/admin/api/me")).rejects.toMatchObject({ statut: 401 });

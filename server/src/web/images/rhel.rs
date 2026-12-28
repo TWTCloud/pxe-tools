@@ -2,7 +2,9 @@
 
 use super::{catalog_rejection, invalid, REDHAT_ROUTE, TRANSFERS};
 use crate::{
-    connect, iso_storage,
+    connect,
+    imported_media::{self, MediaKey},
+    iso_storage,
     media::{self, RhelDvd},
     web::{
         admin::escape,
@@ -20,10 +22,12 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::{collections::BTreeSet, fmt::Write, path::Path};
 
 pub(super) const PANEL: &str = "/settings/images/add#catalog-panel-rhel9";
+const UNAVAILABLE: &str = "Choisissez un DVD de la liste du catalogue RHEL.";
 
 pub(super) fn series(db: &Connection) -> Result<Vec<CatalogSeries>, ErrorBox> {
     let root = iso_storage::http_root();
     let jobs = media::rhel_job_states(db)?;
+    let removing = imported_media::removing(db)?;
     let mut versions = Vec::<CatalogVersion>::new();
     for dvd in &media::RHEL_DVDS {
         if versions.last().is_none_or(|row| row.version != dvd.version) {
@@ -34,10 +38,15 @@ pub(super) fn series(db: &Connection) -> Result<Vec<CatalogSeries>, ErrorBox> {
                 cells: [None, None],
             });
         }
-        let job = jobs.get(dvd.sha256).map(|(_, status)| status.as_str());
+        let key = MediaKey::Rhel(dvd.sha256.into());
+        let job = match jobs.get(dvd.sha256) {
+            Some((job, status)) if !key.removed_since(db, *job)? => Some(status.as_str()),
+            _ => None,
+        };
         let state = match job {
             Some("pending") => CatalogState::Pending,
             Some("running") => CatalogState::Preparing,
+            _ if removing.contains(&key) => CatalogState::Deleting,
             _ if rhel_catalog_ready(&root, dvd) => CatalogState::Downloaded,
             Some("failed" | "success") => CatalogState::Failed,
             _ => CatalogState::Available,
@@ -183,27 +192,52 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
         }
     }
     let Some(dvds) = selection(&choices) else {
-        return Ok(catalog_rejection(
-            "Choisissez un DVD de la liste du catalogue RHEL.",
-        ));
+        return Ok(catalog_rejection(UNAVAILABLE));
     };
     let mut db = connect(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    let last_job = match enqueue(&mut db, &dvds, token, source)? {
+        Ok(last_job) => last_job,
+        Err(message) => return form(&db, &dvds, Some(message)),
+    };
+    let destination = last_job
+        .filter(|_| dvds.len() == 1)
+        .map_or_else(|| TRANSFERS.to_owned(), |id| format!("/jobs/{id}"));
+    Ok(redirect(StatusCode::SEE_OTHER, destination))
+}
+
+/// Le téléchargement avec un jeton, demandé par la nouvelle console : mêmes choix, mêmes refus.
+pub(in crate::web) fn download(
+    path: &Path,
+    images: &[String],
+    token: &str,
+) -> Result<Result<(), &'static str>, ErrorBox> {
+    let choices: BTreeSet<String> = images.iter().cloned().collect();
+    let Some(dvds) = selection(&choices).filter(|_| choices.len() == images.len()) else {
+        return Ok(Err(UNAVAILABLE));
+    };
+    let mut db = connect(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    Ok(enqueue(&mut db, &dvds, Some(token.trim().to_owned()), None)?.map(|_| ()))
+}
+
+/// Met en file les DVD choisis sans doubler une préparation en cours. Rend la dernière tâche, ou
+/// le refus à montrer.
+fn enqueue(
+    db: &mut Connection,
+    dvds: &[&RhelDvd],
+    token: Option<String>,
+    source: Option<String>,
+) -> Result<Result<Option<i64>, &'static str>, ErrorBox> {
     if !matches!((&token, &source), (Some(_), None) | (None, Some(_))) {
-        return form(
-            &db,
-            &dvds,
-            Some("Choisissez le téléchargement Red Hat ou l’import d’un DVD."),
-        );
+        return Ok(Err("Choisissez le téléchargement Red Hat ou l’import d’un DVD."));
     }
     if source.is_some() && dvds.len() != 1 {
-        return form(
-            &db,
-            &dvds,
-            Some("Indiquez une source pour un seul DVD à la fois."),
-        );
+        return Ok(Err("Indiquez une source pour un seul DVD à la fois."));
     }
     let source = source.unwrap_or_default();
     let requests = dvds
@@ -217,15 +251,15 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
             redhat_token: token.clone(),
             uploaded: false,
             proxmox_version: None,
+            confirmed: false,
         })
         .collect::<Vec<_>>();
     if requests.iter().any(|request| !request.valid()) {
-        let message = if token.is_some() {
+        return Ok(Err(if token.is_some() {
             "Collez le jeton complet généré dans le portail Red Hat."
         } else {
             "Saisissez le nom du DVD dans le dossier d’import ou un lien HTTPS autorisé."
-        };
-        return form(&db, &dvds, Some(message));
+        }));
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let jobs = media::rhel_job_states(&tx)?;
@@ -242,10 +276,58 @@ pub(super) fn queue(path: &Path, fields: &[u8]) -> Result<Reply, ErrorBox> {
         }
     }
     tx.commit()?;
-    let destination = last_job
-        .filter(|_| dvds.len() == 1)
-        .map_or_else(|| TRANSFERS.to_owned(), |id| format!("/jobs/{id}"));
-    Ok(redirect(StatusCode::SEE_OTHER, destination))
+    Ok(Ok(last_job))
+}
+
+pub(super) fn import_form(
+    html: &mut String,
+    rejected: Option<(&media::Import, &str)>,
+) -> std::fmt::Result {
+    html.push_str(
+        r#"<form class="panel panel--form form-stack" method="post" action="/settings/images/media?kind=rhel9">
+<h2>DVD RHEL 9 hors catalogue</h2>"#,
+    );
+    let (source, sha256) = rejected.map_or(("", ""), |(request, _)| {
+        (request.source.as_str(), request.sha256.as_str())
+    });
+    if let Some((_, error)) = rejected {
+        html.push_str(r#"<p class="wizard-error" role="alert">"#);
+        escape(html, error);
+        html.push_str("</p>");
+    }
+    html.push_str(
+        r#"<input type="hidden" name="kind" value="rhel9">
+<div class="field"><label for="media-source">Source du DVD</label>
+<input id="media-source" name="source" maxlength="4096" aria-describedby="media-source-help" required value=""#,
+    );
+    escape(html, source);
+    let open = if sha256.is_empty() { "" } else { " open" };
+    write!(
+        html,
+        r#""><small id="media-source-help">Nom du fichier sur le serveur ou URL HTTPS autorisée. PXE Tools compare le DVD aux empreintes publiées par Red Hat avant de signer son noyau.</small></div>
+<details{open}><summary>Saisir l’empreinte d’une version que Red Hat ne publie plus</summary>
+<div class="field"><label for="media-sha">Empreinte SHA-256</label>
+<input id="media-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false" aria-describedby="media-sha-help" value=""#
+    )?;
+    escape(html, sha256);
+    html.push_str(
+        r#""><small id="media-sha-help">Copiez-la depuis le <a href="https://access.redhat.com/downloads/content/rhel/">portail Red Hat</a>, jamais depuis le site qui a fourni le fichier.</small></div>
+<label class="check-label"><input type="checkbox" name="confirm" value="yes"> <span>Cette empreinte vient du site de Red Hat. PXE Tools signera ce DVD avec la clé Secure Boot du serveur.</span></label></details>
+<div class="form-actions"><button>Préparer le DVD</button></div></form>"#,
+    );
+    Ok(())
+}
+
+pub(super) fn import_error(request: &media::Import) -> Option<&'static str> {
+    if !request.sha256.is_empty() && !media::digest(&request.sha256) {
+        Some("L’empreinte SHA-256 doit comporter 64 caractères hexadécimaux.")
+    } else if !request.sha256.is_empty() && !request.confirmed {
+        Some("Confirmez que l’empreinte saisie vient du site de Red Hat, ou videz ce champ.")
+    } else if !request.valid() {
+        Some("Saisissez le nom du DVD dans le dossier d’import ou un lien HTTPS autorisé.")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -308,6 +390,63 @@ mod tests {
             )
             .unwrap();
         assert_eq!(pending, 0);
+    }
+
+    #[test]
+    fn a_typed_checksum_needs_a_confirmation_before_the_dvd_is_signed() {
+        let database = testing::DatabaseFile::new("");
+        let db = database.open();
+        let account = access::account(&db, "fixture", true).unwrap().unwrap();
+        let import = |method: &Method, form: Option<&[u8]>| {
+            images::serve(
+                Route::Media(Some("rhel9"), None),
+                method,
+                &db,
+                &database.0,
+                1,
+                form,
+                &account,
+                None,
+            )
+        };
+        let page = testing::html(import(&Method::GET, None));
+        assert!(page.contains(r#"<input type="checkbox" name="confirm" value="yes">"#));
+        assert!(page.contains("<details><summary>Saisir l’empreinte"));
+
+        let digest = "a".repeat(64);
+        for (fields, refusal) in [
+            (format!("&sha256={digest}"), "Confirmez que l’empreinte"),
+            (
+                format!("&sha256={digest}&confirm=no"),
+                "Confirmez que l’empreinte",
+            ),
+            (
+                "&sha256=abc&confirm=yes".into(),
+                "64 caractères hexadécimaux",
+            ),
+        ] {
+            let form = format!("kind=rhel9&source=rhel-9.5.iso{fields}");
+            let reply = import(&Method::POST, Some(form.as_bytes()));
+            assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY, "{fields}");
+            let page = testing::html(reply);
+            assert!(page.contains(refusal), "{fields}: {page}");
+            assert!(page.contains(r#"value="rhel-9.5.iso""#) && page.contains("<details open>"));
+        }
+        let reply = import(&Method::POST, Some(b"kind=rhel9&source=../rhel.iso"));
+        assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        for (id, sha256) in [(1, ""), (2, digest.as_str())] {
+            let form = format!("kind=rhel9&source=rhel-9.5.iso&sha256={sha256}&confirm=yes");
+            let reply = import(&Method::POST, Some(form.as_bytes()));
+            assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                reply.headers()[hyper::header::LOCATION],
+                format!("/jobs/{id}")
+            );
+            let stored = crate::setting(&db, &format!("media_import_request_{id}")).unwrap();
+            let request: media::Import = serde_json::from_str(&stored).unwrap();
+            assert_eq!(request.sha256, sha256);
+        }
     }
 
     #[test]

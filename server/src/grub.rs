@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use crate::pxe::{
-    log_event, menu_label, normalize_mac, owners_of_mac, parse_subnet, set_machine_status,
+    log_event, menu_label, neighbor, normalize_mac, owners_of_mac, parse_subnet, set_machine_status,
     SHARED_CARD,
 };
 use crate::{header, linux_install, response, setting, HttpResponse, TEXT};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 
 const DISCOVERY: &str = include_str!("../assets/pxe/grub-discovery.cfg").trim_ascii_end();
@@ -58,7 +57,10 @@ pub fn serve(
     else {
         return Ok(reply(503, "# PXE address unavailable\n"));
     };
-    let mac = normalize_mac(raw_mac).or_else(|| arp_mac(peer));
+    let mac = normalize_mac(raw_mac).or_else(|| neighbor::macs(peer).into_iter().next());
+    if neighbor::refused(db, Some(IpAddr::V4(peer)), raw_mac)? {
+        return Ok(reply(403, neighbor::REFUSED));
+    }
     let boot_arch = architecture(boot_arch);
     let default_arch = std::env::var("DEBIAN_ARCH").unwrap_or_default();
     let default_distro = std::env::var("DEBIAN_DEFAULT_VERSION").unwrap_or_default();
@@ -314,11 +316,13 @@ pub fn serve(
         "wipe" => body.push_str(&render(WIPE, menu, machine.as_ref())),
         "local" => {
             let local = render(LOCAL, menu, machine.as_ref());
-            if arch == "arm64" {
-                body.push_str(&local.replace("shimx64.efi", "grubaa64.efi"));
-            } else {
-                body.push_str(&local);
-            }
+            let loader = match (config["distro"].as_str().and_then(efi_folder), arch) {
+                (Some(folder), "arm64") => format!("/EFI/{folder}/shimaa64.efi"),
+                (Some(folder), _) => format!("/EFI/{folder}/shimx64.efi"),
+                (None, "arm64") => "/EFI/debian/grubaa64.efi".into(),
+                (None, _) => "/EFI/debian/shimx64.efi".into(),
+            };
+            body.push_str(&local.replace("/EFI/debian/shimx64.efi", &loader));
         }
         _ => body.push_str(&render(DISCOVERY, menu, machine.as_ref())),
     }
@@ -328,6 +332,19 @@ pub fn serve(
     ));
     tx.commit()?;
     Ok(reply(200, body))
+}
+
+fn efi_folder(distro: &str) -> Option<&'static str> {
+    match distro {
+        "almalinux" => Some("almalinux"),
+        "centos" => Some("centos"),
+        "fedora" => Some("fedora"),
+        "proxmox" => Some("proxmox"),
+        "rhel" => Some("redhat"),
+        "rocky" => Some("rocky"),
+        "ubuntu" => Some("ubuntu"),
+        _ => None,
+    }
 }
 
 fn architecture(raw: &str) -> Option<&'static str> {
@@ -364,21 +381,6 @@ fn machine_codename(machine: &Machine) -> Option<&'static str> {
             },
         )
         .or_else(|| machine.preset_distro.as_deref().and_then(codename))
-}
-
-fn arp_mac(peer: Ipv4Addr) -> Option<String> {
-    let peer = peer.to_string();
-    fs::read_to_string("/proc/net/arp")
-        .ok()?
-        .lines()
-        .find_map(|line| {
-            let mut fields = line.split_ascii_whitespace();
-            if fields.next()? == peer {
-                normalize_mac(fields.nth(2)?).filter(|mac| mac != "00:00:00:00:00:00")
-            } else {
-                None
-            }
-        })
 }
 
 fn reply(status: u16, body: impl Into<String>) -> HttpResponse {
@@ -592,6 +594,42 @@ mod tests {
             })
             .unwrap();
         assert_eq!(menu, "discovery");
+    }
+
+    #[test]
+    fn the_local_menu_starts_the_loader_of_the_installed_system() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO settings(key,value) VALUES
+             ('pxe_subnet','192.0.2.0/24'),('pxe_ip','192.0.2.1');
+             INSERT INTO machines(mac,status,local_boot_source) VALUES('02:00:00:00:00:44','installed','pxe');",
+        )
+        .unwrap();
+        for (distro, arch, loader) in [
+            ("almalinux", "amd64", "/EFI/almalinux/shimx64.efi"),
+            ("rocky", "arm64", "/EFI/rocky/shimaa64.efi"),
+            ("rhel", "amd64", "/EFI/redhat/shimx64.efi"),
+            ("ubuntu", "amd64", "/EFI/ubuntu/shimx64.efi"),
+            ("ubuntu", "arm64", "/EFI/ubuntu/shimaa64.efi"),
+            ("proxmox", "amd64", "/EFI/proxmox/shimx64.efi"),
+            ("proxmox", "arm64", "/EFI/proxmox/shimaa64.efi"),
+            ("debian", "amd64", "/EFI/debian/shimx64.efi"),
+            ("debian", "arm64", "/EFI/debian/grubaa64.efi"),
+        ] {
+            db.execute(
+                "UPDATE machines SET boot_arch=?1,install_config_json=json_object('distro',?2)",
+                [arch, distro],
+            )
+            .unwrap();
+            let client = Ipv4Addr::new(192, 0, 2, 23);
+            let response =
+                serve(&mut db, Some(client.into()), "02:00:00:00:00:44", arch, None).unwrap();
+            let body = String::from_utf8(response.into_reader().into_inner()).unwrap();
+            assert!(body.contains(&format!("if chainloader {loader}; then")), "{body}");
+            assert_eq!(body.matches("/EFI/").count(), body.matches(loader).count(), "{body}");
+        }
     }
 
     #[test]

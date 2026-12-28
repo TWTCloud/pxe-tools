@@ -24,12 +24,14 @@ ARCHITECTURES = {'amd64': 'x86_64', 'arm64': 'aarch64'}
 # On Enterprise Linux, several of these come from EPEL, which the administrator
 # enables first. Fedora has them all: its wget is wget2, and gnupg2 brings gpgv.
 # apt, dpkg and debian-keyring verify and unpack the signed Debian boot files.
+# The downloaded Proxmox assistant still links to libcrypt.so.1, which libxcrypt-compat carries.
 REQUIRES = (
-    'python3 >= 3.11', '7zip', 'apt', 'ca-certificates', 'cpio', 'curl', 'debian-keyring', 'diffutils',
+    'python3 >= 3.11', '7zip', 'apt', 'ca-certificates', 'cpio', 'curl', 'debian-keyring', 'diffutils', 'findutils',
     'dnsmasq', 'dpkg', 'gettext-envsubst', 'git-core', 'gnupg2', 'grub2-efi-aa64-modules',
-    'grub2-efi-x64-modules', 'grub2-tools', 'iproute', 'ipxe-bootimgs-x86', 'mokutil', 'openssh-clients',
+    'grub2-efi-x64-modules', 'grub2-tools', 'iproute', 'ipxe-bootimgs-x86',
+    'libxcrypt-compat', 'mokutil', 'openssh-clients',
     'openssl', 'python3-jinja2', 'python3-pynacl', 'sbsigntools', 'sqlite', 'sshpass', 'syslinux-tftpboot',
-    'systemd', 'util-linux', 'wget', 'xorriso', 'xz',
+    'systemd', 'tzdata', 'util-linux', 'wget', 'xorriso', 'xz',
 )
 APT_ONLY = (
     'usr/lib/pxe-tools/native/apt-console-update.py',
@@ -57,7 +59,7 @@ def rpm_packer(version: str, architecture: str):
             'PXE_PACKAGE_MANAGER=dnf\nPXE_PACKAGE_VERSION='))
         for source, target in ADDED:
             destination = root/target
-            destination.parent.mkdir(parents=True)
+            destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(checked('packaging/rpm/' + source), destination)
             destination.chmod(0o644)
         lifecycle = checked('packaging/native/upgrade-lifecycle.py').read_text()

@@ -7,14 +7,14 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { request, type APIRequestContext, type APIResponse } from "@playwright/test";
 
 const DEPOT = resolve(import.meta.dirname, "../../..");
-const CODE = "31826574";
+export const CODE = "31826574";
 export const COMPTE = "operateur-essai";
 
 export type Session = Awaited<ReturnType<APIRequestContext["storageState"]>>;
@@ -30,22 +30,17 @@ export interface Serveur {
   fermer: () => Promise<void>;
 }
 
+// Sous les ports que le système donne aux connexions sortantes, et une plage par worker : un port trouvé libre le reste
+// jusqu’au démarrage du serveur.
+let prochainPort = 20_000 + Number(process.env.TEST_PARALLEL_INDEX ?? 0) * 200;
+
 async function portLibre(): Promise<number> {
+  const port = prochainPort++;
   const ecoute = createServer();
-  await new Promise<void>((pret) => ecoute.listen(0, "127.0.0.1", pret));
-  const { port } = ecoute.address() as AddressInfo;
+  const libre = await new Promise<boolean>((rendre) => ecoute.once("error", () => rendre(false)).listen(port, "127.0.0.1", () => rendre(true)));
+  if (!libre) return portLibre();
   await new Promise((fini) => ecoute.close(fini));
   return port;
-}
-
-const lireTexte = (html: string) =>
-  html.replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code))).replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
-    .replaceAll("&quot;", '"').replaceAll("&apos;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
-
-function champCache(html: string, nom: string): string {
-  const trouve = new RegExp(`name="${nom}" value="([^"]*)"`).exec(html)?.[1];
-  if (trouve === undefined) throw new Error(`Champ « ${nom} » absent de l’assistant de configuration.`);
-  return lireTexte(trouve);
 }
 
 /** Les écrans de l’assistant de premier démarrage, sans navigateur : le serveur reste seul juge de chaque étape. */
@@ -58,12 +53,13 @@ async function configurer(api: APIRequestContext) {
   await etape("/init/code", { code: CODE });
   await etape("/init/admin", { username: COMPTE, password: motDePasse, password_confirm: motDePasse });
   await etape("/init/network", { role: "console" });
-  await etape("/init/options", { skip_options: "yes" });
-  const revue = await (await api.get("/init/done")).text();
-  await etape("/init/complete", { plan: champCache(revue, "plan"), options: champCache(revue, "options"), confirmation: "yes" });
+  const { revision } = (await (await api.get("/init/api/setup")).json()) as { revision: string };
+  const fin = await api.post("/init/api/complete", { data: { revision } });
+  if (!fin.ok()) throw new Error(`/init/api/complete a répondu ${fin.status()} : ${await fin.text()}`);
 }
 
-export async function demarrer({ vide = false } = {}): Promise<Serveur> {
+/** `configure: false` laisse le serveur à son premier démarrage, avant le code de configuration. */
+export async function demarrer({ vide = false, configure = true } = {}): Promise<Serveur> {
   const binaire = process.env.E2E_SERVEUR ?? join(DEPOT, "server/target/debug/pxe-tools-server");
   if (!existsSync(binaire)) throw new Error(`Serveur absent : ${binaire}. Voir console/e2e/README.md.`);
   const racine = realpathSync(mkdtempSync(join(tmpdir(), "pxe-e2e-")));
@@ -125,8 +121,9 @@ export async function demarrer({ vide = false } = {}): Promise<Serveur> {
       if (essai === 100 || processus.exitCode !== null) throw new Error("Le serveur n’a pas démarré.");
       await new Promise((rendre) => setTimeout(rendre, 100));
     }
-    await configurer(api);
-    if ((await api.get("/app/")).headers()["content-type"] !== "text/html; charset=utf-8" || !(await (await api.get("/app/")).text()).includes('id="root"'))
+    if (configure) await configurer(api);
+    const page = await api.get(configure ? "/app/" : "/init/code");
+    if (page.headers()["content-type"] !== "text/html; charset=utf-8" || !(await page.text()).includes('id="root"'))
       throw new Error("Le serveur ne sert pas la console : construisez console/dist avant de le compiler.");
   } catch (erreur) {
     const trace = readFileSync(cheminJournal, "utf8");
@@ -143,7 +140,7 @@ export async function demarrer({ vide = false } = {}): Promise<Serveur> {
     }
   };
   // Le serveur est déjà lié à la boucle locale : le réglage ne sert plus qu’à permettre de programmer une installation.
-  base((b) => b.exec("UPDATE settings SET value='on' WHERE key='pxe_enabled'"));
+  if (configure) base((b) => b.exec("UPDATE settings SET value='on' WHERE key='pxe_enabled'"));
   const session = await api.storageState();
   return { origine, session, cookie: session.cookies.map((c) => `${c.name}=${c.value}`).join("; "), api, base, fermer };
 }

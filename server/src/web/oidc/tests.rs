@@ -354,14 +354,18 @@ impl Bench {
 
     /// Submits the link form of Mon profil for `provider`, from the session `token`.
     async fn link(&self, token: &str, password: &str) -> Reply {
+        let form = form_urlencoded::Serializer::new(String::new())
+            .append_pair("current", password)
+            .finish();
+        self.submit_link(token, form).await
+    }
+
+    async fn submit_link(&self, token: &str, form: String) -> Reply {
         let request = Request::post("/admin/profile/oidc/test")
             .header("host", "console.test")
             .header("cookie", format!("{SESSION_COOKIE}={token}"))
             .body(())
             .unwrap();
-        let form = form_urlencoded::Serializer::new(String::new())
-            .append_pair("current", password)
-            .finish();
         self.console
             .oidc_link(
                 &request.into_parts().0,
@@ -645,6 +649,42 @@ async fn unlinking_an_identity_ends_its_sessions() {
         bench.sign_in_as("alice-sub").await.status(),
         StatusCode::FORBIDDEN
     );
+}
+
+/// La nouvelle console retrouve son écran ; la destination ne vient jamais de la demande.
+#[tokio::test]
+async fn a_link_asked_by_the_new_console_returns_there_and_nowhere_else() {
+    let bench = Bench::new().await;
+    let token = cookie(&bench.password("dave").await, SESSION_COOKIE).unwrap();
+    for form in [
+        "current=x&retour=https%3A%2F%2Fattaque.test",
+        "current=x&retour=%2Fapp",
+        "current=x&retour=app&retour=app",
+        "current=x&next=%2Fapp",
+    ] {
+        let refused = bench.submit_link(&token, form.to_owned()).await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{form}");
+    }
+    let form = form_urlencoded::Serializer::new(String::new())
+        .append_pair("current", "pas le bon mot de passe")
+        .append_pair("retour", "app")
+        .finish();
+    let refused = bench.submit_link(&token, form).await;
+    assert_eq!(
+        refused.headers()[LOCATION],
+        "/app/#/compte?identity=wrong-password"
+    );
+
+    let form = form_urlencoded::Serializer::new(String::new())
+        .append_pair("current", PASSWORD)
+        .append_pair("retour", "app")
+        .finish();
+    let started = bench.started(bench.submit_link(&token, form).await);
+    bench
+        .provider()
+        .issue(&bench.provider().claims("dave-sub", &started.nonce));
+    let linked = bench.callback(Some(&started.cookie), &started.state).await;
+    assert_eq!(continue_target(&html(linked)), "/app/#/compte?identity=linked");
 }
 
 #[tokio::test]

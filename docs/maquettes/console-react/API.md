@@ -51,7 +51,7 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
-| `GET devices?q&group&state&sort&page&per_page` | liste, `display_state`, présence, dernière opération, système installé, compteurs ; recherche aussi par numéro de série | devices.read | `web/fleet.rs` | A1 |
+| `GET devices?q&group&state&sort&page&per_page` | liste, `display_state`, présence, dernière opération, système installé, compteurs ; recherche aussi par numéro de série et par numéro d’appareil (`#42` seul, `42` en tête) ; `sort=seen` : dernière apparition | devices.read | `web/fleet.rs` | A1 |
 | `POST devices` | `{mac,hostname?}` → 201 | devices.write | `devices::register` | A1 |
 | `GET devices/{id}` | identité, inventaire filtré, demande en attente, opération annulable ou non, blocages, actions permises avec leur motif, réservation | devices.read | `readiness`, `command_status`, `busy` | A1 |
 | `GET devices/{id}/history` | démarrages, événements, installations, historique des disques | devices.read | `inventory`, `disk_history` | A1 |
@@ -61,6 +61,7 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `POST devices/delete` | `{ids,confirm:"SUPPRIMER"}` → `{deleted,in_progress,missing}` | devices.delete | `devices/removal.rs` | A2 |
 | `POST devices/{id}/actions/{reboot\|shutdown\|rediscover}` | 202 `{queued_for}` | devices.power | `device_operations.rs` | A2 |
 | `POST devices/{id}/actions/{rescue\|rescue-exit}` | 202 | administrateur | idem | A2 |
+| `POST devices/{id}/actions/identify` | 204 ; l’écran d’un appareil en découverte affiche un bandeau pendant une minute, 409 sinon | devices.power | `discovery::poll` | — |
 | `DELETE devices/{id}/pending-command` | 204 ; annule aussi la tâche serveur | devices.power | à compléter | A2 |
 | `POST devices/{id}/disktests`, `DELETE …/disktests/current` | `{disks:[{disk,mode}],parallel,post_action,confirm?}` → 201 `{action_id}` | disks.diagnose, disks.wipe si écriture | `devices/diagnostics.rs` | A2 |
 | `POST devices/{id}/wipes` | `{targets:[{disk,mode}],post_action,confirm:"EFFACER"}` → 201 `{action_id}` | disks.wipe | `devices/wipe.rs` | A2 |
@@ -69,6 +70,13 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `POST devices/{id}/install/debian-advanced/{review\|start}` | empreinte de revue, confirmations | deployments.write | `devices/advanced.rs` | A3 |
 | `GET`/`DELETE devices/{id}/windows-assignment`, `DELETE …/reservation` | suivi de l'affectation (servie, appliquée, premier démarrage) ; 204 | deployments.write | `windows`, `RemoveReservation` | A3 |
 | `GET bulk/models`, `POST bulk/preflight`, `bulk/install` | modèles admis ; JSON existant, entrée passée en JSON | deployments.write | `devices/bulk.rs` | A3 |
+
+`GET devices/{id}/install-options` porte aussi, sous `debian`, le domaine de l'appareil (`domain`), la dernière
+configuration (`saved`, nulle quand elle ne peut pas être reprise en guidé) et les réglages fins (`settings`, sous
+leurs noms `opt_…`). `POST …/install/debian` accepte les surcharges d'une installation sous les noms des champs de
+l'ancien formulaire (`domain`, `admin_user_*`, `root_login_mode`, `opt_…`), toujours en texte ; un champ vide ou
+absent garde la valeur du modèle, sauf `domain` absent qui garde celui de l'appareil. `"preset": "0"` reprend la
+dernière configuration.
 
 ### Suivi et activité
 
@@ -94,13 +102,14 @@ La colonne « Tâche » renvoie à [`PLAN.md`](PLAN.md).
 | `DELETE systems/service` | retirer Alpine : `{"confirm":"Alpine"}`, refusé tant que PXE en a besoin (asynchrone) | images.write | `alpine::queue_removal` | A5 |
 | `GET catalog` | familles, versions, architectures, actualisation, automatique, `pxe_ready` | images.read | `catalog()` | A5 |
 | `POST catalog/selection`, `catalog/refresh`, `PUT catalog/auto` | | images.write | `queue_image`, `refresh_catalog`, `auto_refresh` | A5 |
-| `POST media`, `media/rhel`, `media/windows-evaluation` | import par nom de fichier, lien ou jeton → 202 | images.write | `media`, `rhel::queue` | A5 |
+| `POST media`, `media/rhel`, `media/windows-evaluation` | import par nom de fichier ou lien, DVD avec jeton (`{images, token}`), évaluations (`{versions, language}`) → 202 | images.write | `media`, `images/rhel.rs`, `images/windows_catalog.rs` | A5 |
+| `GET media/offers` | DVD Red Hat et versions d’évaluation proposés, avec leur état et leurs langues | images.write | `catalog_series` | A5 |
 | `POST /api/media/upload` (existe) | binaire, `application/octet-stream` imposé | images.write | tel quel | A5 |
 | `GET`/`PUT storage`, `GET`/`POST storage/folders` | dossier d'import | administrateur | `browse_storage`, `create_storage` | A5 |
 
 Fait en A5 : `GET systems` porte aussi les préparations de médias et le système de service (pas de
-`GET jobs?ids=`), et `GET catalog` les distributions et Proxmox VE. Restent dans la console actuelle : le jeton
-Red Hat, l’évaluation de Windows Server et le dossier d’import (`storage`).
+`GET jobs?ids=`), et `GET catalog` les distributions et Proxmox VE. Le jeton Red Hat, l’évaluation de Windows
+Server (`media/offers` donne les choix) et le dossier d’import (`storage`) sont portés depuis.
 
 ### Modèles d'installation
 
@@ -124,30 +133,43 @@ nouvelle console.
 
 ### Réglages
 
+Fait, sauf l’édition Windows. Les identifiants de tâche partent en `{"job_ids": ["…"]}`, et un refus nomme son
+champ (`dhcp.first`, `private_key`, `addresses.0`…). `GET settings/console-port` dit aussi si l’accès est direct ;
+l’essai se confirme comme aujourd’hui sur `/settings/console`, servi par le nouveau port : il n’y a pas de route de
+confirmation. La clé privée n’est ni renvoyée ni journalisée. La réinitialisation complète garde sa route de
+formulaire, `POST /settings/factory-reset`, et la page suit vers `/init`.
+
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
 | `GET settings` | découverte, DNS de préremplissage, iPXE, délai de session | settings.read | `web/settings.rs` | A7 |
 | `PATCH settings/discovery`, `PUT settings/dns`, `settings/ipxe`, `settings/session` | | settings.write ; attente et session : administrateur | idem | A7 |
-| `GET`/`PUT settings/network` | rôle, interfaces, DHCP (passerelle, DNS, confirmation), 202 `{job_id}` | administrateur | `web/onboarding.rs` | A7 |
+| `GET`/`PUT settings/network` | rôle, interfaces, DHCP (passerelle, DNS, confirmation), 202 `{job_ids}` | administrateur | `web/onboarding.rs` | A7 |
 | `POST settings/pxe/apply`, `pxe/rebuild-grub`, `secure-boot/renew` | 202 `{job_ids}` | administrateur | `web/settings.rs` | A7 |
 | `GET`/`PUT`/`DELETE settings/certificate`, `PUT …/acme` | certificat **et** clé ; ACME complet | administrateur | `web/certificates.rs`, `web/acme.rs` | A7 |
-| `GET`/`POST settings/console-port` | essai de 120 s, confirmé depuis le nouveau port | administrateur | `web/console_port.rs` | A7 |
-| `GET /settings/updates/status`, `POST /settings/updates` (existent) | ajouter `checkedAt` et `autoCheck` | administrateur | `web/updates.rs` | A7 |
+| `GET`/`POST`/`DELETE settings/console-port` | essai de 120 s, confirmé depuis le nouveau port ; annulation | administrateur | `web/console_port.rs` | A7 |
+| `GET /settings/updates/status`, `POST /settings/updates` (existent) | l’état porte `checked_at` et `auto_check` | administrateur | `web/updates.rs` | A7 |
 | `GET settings/services` | états réellement connus | settings.read | `web/overview.rs` | A7 |
 | `POST settings/reset-inventory` | `{confirm:"REINITIALISER"}` | administrateur | `settings::reset` | A7 |
-| `GET settings/windows`, `PUT …` | édition Windows | administrateur | `web/settings.rs` | A7 |
-| `GET settings/ansible`, `PUT …/git`, `…/module`, `POST …/approve`, `…/vault` | mot de passe de coffre à usage unique | administrateur | `web/ansible_settings.rs` | A8 |
-| `POST devices/{id}/ansible/{action}` | relancer, redéployer, automatique | ansible.run | `web/device_ansible.rs` | A8 |
+| `GET settings/windows`, `PUT …` | édition Windows ; **non portée**, abandon à confirmer (PARITE.md) | administrateur | `web/settings.rs` | — |
+| `GET settings/ansible`, `PUT …/git`, `…/module`, `POST …/approve`, `…/approve-variables`, `…/vault`, `…/webhook-secret` | `approval.variables` : texte des variables supplémentaires, seulement quand l’approbation est exigée ; `approve-variables` prend `{digest}`, 409 si elles ont changé ; mot de passe de coffre à usage unique ; secret du webhook rendu à sa création seulement | administrateur | `web/ansible_settings.rs` | A8 |
+| `POST devices/{id}/ansible/{pull,redeploy,retry}`, `PUT …/auto-deploy` | 202 `{job_id, action_id}` ; la fiche porte `ansible` (droits et refus) | ansible.run | `web/device_ansible.rs` | A8 |
+
+L’installation du module passe par la route de formulaire `POST /settings/updates` (`action=install-ansible`). La
+suppression de l’ancienne clé privée enregistrée en base n’est pas portée (PARITE.md, abandon à confirmer).
 
 ### Comptes
 
 | Méthode et chemin | Réponse ou corps | Droit | Réutilise | Tâche |
 |---|---|---|---|---|
-| `POST me/password` | `{current,password,confirm}` | compte local | `web/profile.rs` | A9 |
-| `GET`/`POST tokens`, `POST tokens/{id}/rotate`, `DELETE tokens/{id}` | secret affiché une seule fois | connecté ; tous les jetons : administrateur | `web/access.rs` | A9 |
-| `GET`/`POST accounts`, `PATCH accounts/{id}`, `POST accounts/activate` | 18 droits ; désactivation (pas de suppression) | administrateur | `access::users` | A9 |
-| `GET`/`POST`/`PUT`/`DELETE group-rights`, `GET auth` | droits par groupe, fournisseurs | administrateur | `web/access.rs`, `web/oidc.rs` | A9 |
-| `GET access-events` | journal des administrations et jetons | administrateur | `web/access.rs` | A9 |
+| `GET me/sign-in` | état du mot de passe, moyens de connexion, fournisseurs qu’il reste à lier | connecté | `web/profile.rs` | A9 |
+| `POST me/password` | `{current,password,confirm}` → `{signed_out}` et le cookie de la session rouverte ; essais comptés comme des connexions | compte local | `web/profile.rs` | A9 |
+| `GET tokens` (`?all=true`), `POST tokens`, `POST tokens/{id}/rotate`, `DELETE tokens/{id}` | secret rendu à la création et au renouvellement seulement | connecté ; `all` et les jetons d’autrui : administrateur | `web/access.rs` | A9 |
+| `GET`/`POST accounts`, `PATCH accounts/{id}`, `POST accounts/activate` | 18 droits ; un champ absent du `PATCH` garde sa valeur ; désactivation, pas de suppression | administrateur | `web/access.rs` | A9 |
+| `POST group-rights`, `PUT`/`DELETE group-rights/{id}` | droits par groupe ; la liste est rendue par `GET accounts` | administrateur | `web/access.rs`, `web/oidc.rs` | A9 |
+| `GET access-events` | 30 derniers changements de comptes, droits et jetons | administrateur | `web/access.rs` | A9 |
+
+La liaison d’un fournisseur passe par la route de formulaire `POST /admin/profile/oidc/{nom}` ; avec
+`retour=app`, elle ramène à « Mon compte » de la nouvelle console (`#/compte?identity=…`).
 
 ## 4. Ce qui change dans le comportement du moteur
 

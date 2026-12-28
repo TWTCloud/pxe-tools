@@ -12,7 +12,10 @@ use std::{
     ffi::CString,
     fs::{self, OpenOptions},
     io,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{lchown, DirBuilderExt, MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::Command,
     thread,
@@ -30,6 +33,7 @@ struct Worker<'a> {
     tftp: PathBuf,
     workspace: PathBuf,
     unlock: PathBuf,
+    console: Option<(u32, u32)>,
 }
 
 fn directory(key: &str, default: &str) -> PathBuf {
@@ -40,6 +44,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
     if !config.is_absolute() || !helper.is_absolute() {
         return Err("Expected absolute worker configuration and helper paths".into());
     }
+    let root = unsafe { libc::geteuid() } == 0;
     let worker = Worker {
         config,
         helper,
@@ -49,6 +54,10 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
         tftp: directory("TFTP_ROOT", "/srv/tftp"),
         workspace: directory("ANSIBLE_WORKDIR", "/home/ansible/ansible"),
         unlock: directory("PXE_VAULT_UNLOCK_DIR", "/dev/shm/pxe-vault").join("unlock"),
+        console: root
+            .then(|| unsafe { libc::getpwnam(c"www-data".as_ptr()).as_ref() })
+            .flatten()
+            .map(|account| (account.pw_uid, account.pw_gid)),
     };
     let pause = Duration::from_secs(
         env::var("WORKER_POLL_S")
@@ -57,7 +66,11 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
             .filter(|seconds| *seconds > 0)
             .unwrap_or(5),
     );
-    wipe_unclaimed_vault(&worker.unlock)?;
+    let vault = if root { reserve_vault(&worker.unlock, 0, worker.console) } else { Ok(()) };
+    // Without it, only the runs that need the Vault password wait.
+    if let Err(error) = vault.and_then(|()| wipe_unclaimed_vault(&worker.unlock)) {
+        eprintln!("[worker] Dossier de déverrouillage Vault indisponible : {error}");
+    }
     println!("[worker] Rust attend la base SQLite et son schéma");
     let database = loop {
         if let Some(database) = configured_database(config).filter(|path| schema_ready(path)) {
@@ -68,6 +81,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
     pulse::watch(config.to_path_buf(), database.clone())?;
     super::recover(&database)?;
     enqueue_initial(&database, &worker.tftp)?;
+    bootstrap::iso_share::resume(&database)?;
     super::windows_boot::watch(config.to_path_buf(), database.clone(), &worker.scripts)?;
     if crate::apt_updates::enabled() {
         if let Err(error) = crate::web::schedule_automatic_check(&database) {
@@ -130,7 +144,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
             if git_enabled && due(&mut last_presets, 300) {
                 schedule::run(&database, "presets", &worker.workspace)?;
             }
-            let unlocked = worker.unlock.is_file();
+            let unlocked = vault_unlocked(&worker.unlock, unsafe { libc::geteuid() }, worker.console);
             if let Some((id, kind)) = next_init(&db, ansible_enabled && !unlocked)? {
                 println!("[worker] Tâche #{id} ({kind})");
                 if let Err(error) = worker.dispatch(&database, id, &kind, ansible_enabled, git_enabled) {
@@ -151,6 +165,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
                         [image],
                     )?;
                 }
+                bootstrap::iso_share::refresh(&database)?;
                 return Ok(true);
             }
             ansible::dispatch_installation(&db, &database, ansible_enabled, unlocked, |id| {
@@ -168,6 +183,51 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
 
 fn open(path: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {
     connect(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+}
+
+/// Creates the console's directory first: its parent is shared by every account of the host.
+fn reserve_vault(unlock: &Path, worker: u32, web: Option<(u32, u32)>) -> io::Result<()> {
+    let path = unlock
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Chemin Vault invalide"))?;
+    let mut attempts = 5;
+    loop {
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempts > 0 => attempts -= 1,
+            created => {
+                created?;
+                break;
+            }
+        }
+        let found = fs::symlink_metadata(path)?;
+        // Readers refuse any other mode: such a directory would stay unusable.
+        if found.is_dir() && found.mode() & 0o777 == 0o700 {
+            if web.is_some_and(|(uid, _)| uid == found.uid()) {
+                return Ok(());
+            }
+            if found.uid() == worker {
+                break;
+            }
+        }
+        // Its content may be endless: set it aside rather than empty it.
+        let mut aside = path.as_os_str().to_owned();
+        aside.push(format!("-{}", crate::random_hex::<16>()?));
+        fs::rename(path, &aside)?;
+        eprintln!("[worker] {} mis de côté : {}", path.display(), aside.to_string_lossy());
+    }
+    match web {
+        Some((uid, gid)) => lchown(path, Some(uid), Some(gid)),
+        None => Ok(()),
+    }
+}
+
+/// The helper only takes the password from this directory: agree with it before starting a run.
+fn vault_unlocked(unlock: &Path, worker: u32, web: Option<(u32, u32)>) -> bool {
+    unlock.parent().and_then(|path| fs::symlink_metadata(path).ok()).is_some_and(|found| {
+        found.is_dir()
+            && found.mode() & 0o077 == 0
+            && (found.uid() == worker || web.is_some_and(|(uid, _)| uid == found.uid()))
+    }) && fs::symlink_metadata(unlock).is_ok_and(|found| found.is_file())
 }
 
 fn wipe_unclaimed_vault(unlock: &Path) -> io::Result<()> {
@@ -373,6 +433,7 @@ impl Worker<'_> {
                 )?;
                 return Err(error);
             }
+            bootstrap::iso_share::refresh(database)?;
         } else if kind == "preset:pull_github" || kind.starts_with("preset:pull_github:")
             || kind.starts_with("preset:push_github:") || kind.starts_with("preset:delete_github:")
         {
@@ -471,5 +532,46 @@ impl Worker<'_> {
             [state.to_string()],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn the_console_directory_replaces_anything_else_under_its_name() {
+        let root = env::temp_dir().join(format!("pxe-vault-{}", crate::random_hex::<16>().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let (kept, vault) = (root.join("kept"), root.join("vault"));
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("unlock"), "kept").unwrap();
+        let info = fs::metadata(&root).unwrap();
+        let (me, web) = (info.uid(), Some((info.uid(), info.gid())));
+        let reserve = |worker, web| reserve_vault(&vault.join("unlock"), worker, web).unwrap();
+
+        symlink(&kept, &vault).unwrap();
+        reserve(me, web);
+        let created = fs::symlink_metadata(&vault).unwrap();
+        assert!(created.is_dir());
+        assert_eq!(created.permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::read_to_string(kept.join("unlock")).unwrap(), "kept");
+
+        fs::write(vault.join("unlock"), "typed").unwrap();
+        reserve(me, None);
+        assert_eq!(fs::read_to_string(vault.join("unlock")).unwrap(), "typed");
+        assert!(vault_unlocked(&vault.join("unlock"), me, None));
+        assert!(!vault_unlocked(&vault.join("unlock"), me + 1, None));
+        fs::create_dir_all(vault.join("a/b")).unwrap();
+        reserve(me + 1, None);
+        assert_eq!(fs::read_dir(&vault).unwrap().count(), 0);
+        assert!(!vault_unlocked(&vault.join("unlock"), me, None));
+        fs::set_permissions(&vault, fs::Permissions::from_mode(0o755)).unwrap();
+        reserve(me, web);
+        assert_eq!(fs::symlink_metadata(&vault).unwrap().permissions().mode() & 0o777, 0o700);
+        // The link, the foreign directory and the open one are set aside whole.
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 5);
+        fs::remove_dir_all(root).unwrap();
     }
 }

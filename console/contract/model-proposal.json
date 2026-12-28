@@ -1,0 +1,10 @@
+{
+  "series": "trixie",
+  "layout": "Disque entier",
+  "account": "technique",
+  "network": "Automatique (DHCP)",
+  "playbook": null,
+  "playbook_dropped": false,
+  "settings": false,
+  "admin_user_pubkeys": ""
+}

@@ -1,0 +1,3 @@
+{
+  "events": [{ "at": "2026-12-22T09:52:00Z", "actor": "atelier", "operation": "token.revoke", "target": "1" }]
+}

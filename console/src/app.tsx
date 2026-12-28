@@ -1,9 +1,9 @@
 import { source } from "@donnees";
 import { useLecture } from "./api/lecture.ts";
-import { Coquille, TITRES, useTheme } from "./coquille.tsx";
+import { Coquille, useTheme } from "./coquille.tsx";
 import { MoiContexte } from "./droits.ts";
-import { AVenir } from "./pages/a-venir.tsx";
 import { Catalogue } from "./pages/catalogue.tsx";
+import { Compte } from "./pages/compte.tsx";
 import { Accueil } from "./pages/accueil.tsx";
 import { Activite } from "./pages/activite.tsx";
 import { Appareils } from "./pages/appareils.tsx";
@@ -13,6 +13,7 @@ import { Introuvable } from "./pages/introuvable.tsx";
 import { PageModele } from "./pages/modele.tsx";
 import { Modeles } from "./pages/modeles.tsx";
 import { Suivi } from "./pages/suivi.tsx";
+import { Reglages } from "./pages/reglages.tsx";
 import { Systemes } from "./pages/systemes.tsx";
 import { RechercheRapide } from "./recherche.tsx";
 import { useRoute } from "./route.ts";
@@ -43,6 +44,8 @@ function Ecran() {
   const [racine, identifiant, sous = "", reste] = segments;
 
   if (!racine) return <Accueil />;
+  if (racine === "reglages") return sous === "" ? <Reglages /> : <Introuvable />;
+  if (racine === "compte") return identifiant === undefined || (identifiant === "jetons" && sous === "") ? <Compte /> : <Introuvable />;
   if (racine === "activite") {
     const valide = identifiant === undefined || (identifiant === "serveur" && reste === undefined);
     return valide ? <Activite /> : <Introuvable />;
@@ -61,6 +64,5 @@ function Ecran() {
     if (identifiant === "catalogue") return <Catalogue />;
     if (identifiant === "modeles") return <Modeles />;
   }
-  const titre = TITRES[racine === "systemes" && identifiant && identifiant in TITRES ? identifiant : racine];
-  return titre ? <AVenir titre={titre} /> : <Introuvable />;
+  return <Introuvable />;
 }

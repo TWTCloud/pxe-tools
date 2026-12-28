@@ -84,6 +84,19 @@ export const DEPARTS: Record<string, { nom: string; recette: Recette }> = {
   },
 };
 
+/** Les exemples, posés sur des disques connus et sur leur mode de démarrage. */
+export function exemples(chemins: string[], bios: boolean): { nom: string; recette: Recette }[] {
+  return Object.values(DEPARTS).flatMap(({ nom, recette }) => {
+    if (recette.disques.length > chemins.length) return [];
+    const disques = recette.disques.map((d, i) => ({
+      ...d,
+      chemin: chemins[i]!,
+      partitions: d.partitions.map((p) => (bios && p.format === "efi" ? volume({ id: p.id, format: "biosgrub", taille: 1 }) : p)),
+    }));
+    return [{ nom, recette: { ...recette, disques } }];
+  });
+}
+
 const CHEMIN = /^\/dev\/((sd|hd|vd|xvd)[a-z]+|mmcblk\d+|nvme\d+n\d+)$/;
 const NOM = /^[a-z0-9_][a-z0-9_-]{0,126}$/i;
 const double = (l: string[]) => l.find((x, i) => l.indexOf(x) !== i);
@@ -91,13 +104,13 @@ export const partitionsDe = (r: Recette) => r.disques.flatMap((d) => d.partition
 export const libre = (pris: string[], prefixe: string) => { let i = 1; while (pris.includes(`${prefixe}${i}`)) i += 1; return `${prefixe}${i}`; };
 
 /** Ce qui empêche d'enregistrer. Le moteur ne donne que le premier refus ; l'écran les donne tous. */
-export function refusRecette(r: Recette, disquesConnus?: string[]): string[] {
+export function refusRecette(r: Recette, disquesConnus?: string[], appareil = "l’appareil de référence"): string[] {
   const refus: string[] = [];
   const chemins = r.disques.map((d) => d.chemin);
   if (r.disques.length === 0) refus.push("Ajoutez au moins un disque.");
   for (const d of r.disques) {
     if (!CHEMIN.test(d.chemin)) refus.push(`« ${d.chemin || "Disque sans chemin"} » n’est pas un disque entier. Exemple : /dev/sda`);
-    else if (disquesConnus && disquesConnus.length > 0 && !disquesConnus.includes(d.chemin)) refus.push(`${d.chemin} n’existe pas sur l’appareil de référence.`);
+    else if (disquesConnus && disquesConnus.length > 0 && !disquesConnus.includes(d.chemin)) refus.push(`${d.chemin} n’existe pas sur ${appareil}.`);
     if (d.partitions.length === 0) refus.push(`${d.chemin} n’a aucune partition.`);
     if (d.partitions.filter((p) => p.reste).length > 1) refus.push(`Sur ${d.chemin}, une seule partition peut prendre l’espace restant.`);
     d.partitions.forEach((p, i) => { if (p.format === "biosgrub" && (i > 0 || p.reste || p.taille > 4)) refus.push("La partition de démarrage BIOS doit être la première du disque et faire 4 Mo au plus."); });
@@ -111,10 +124,14 @@ export function refusRecette(r: Recette, disquesConnus?: string[]): string[] {
     if (!v.reste && v.taille <= 0) refus.push(`Donnez une taille à « ${v.id} ».`);
     if (avecDossier(v.format) && !v.montage.startsWith("/")) refus.push(`Donnez un dossier à « ${v.id} ». Exemple : /srv`);
   }
-  const montageDouble = double(tous.filter((v) => avecDossier(v.format) && v.montage).map((v) => v.montage));
+  // En RAID, chaque disque a sa partition EFI : le moteur les tient à jour toutes.
+  const montageDouble = double(tous.filter((v) => avecDossier(v.format) && v.montage && !(v.format === "efi" && r.grappes.length > 0)).map((v) => v.montage));
   if (montageDouble) refus.push(`Le dossier ${montageDouble} est utilisé deux fois.`);
-  if (!parts.some((p) => p.montage === "/boot")) refus.push("Il manque une partition pour /boot, directement sur un disque.");
-  if (!tous.some((v) => v.montage === "/")) refus.push("Il manque la racine du système, montée sur /.");
+  // En RAID, les grappes hors volume réuni portent / — ou /boot quand la racine est dans un volume réuni.
+  const miroirs = r.grappes.filter((g) => !g.lvm).length;
+  if (r.grappes.length === 0 && !parts.some((p) => p.montage === "/boot")) refus.push("Il manque une partition pour /boot, directement sur un disque.");
+  if (!tous.some((v) => v.montage === "/") && !(miroirs > 0 && r.groupes.length === 0)) refus.push("Il manque la racine du système, montée sur /.");
+  if (r.grappes.length > 0) refus.push(...refusRaid(r, miroirs));
   for (const g of r.groupes) {
     if (g.supports.length === 0) refus.push(`Le volume réuni « ${g.nom} » n’utilise aucune partition.`);
     if (g.volumes.filter((v) => v.reste).length > 1) refus.push(`Dans « ${g.nom} », un seul volume peut prendre l’espace restant.`);
@@ -130,12 +147,86 @@ export function refusRecette(r: Recette, disquesConnus?: string[]): string[] {
   return [...new Set(refus)];
 }
 
+/** Ce que le générateur du moteur (`preseed/partition.rs`) exige en plus d’une recette RAID. */
+function refusRaid(r: Recette, miroirs: number): string[] {
+  const refus: string[] = [];
+  const demarre = (p: Volume | undefined) => p?.format === "efi" || p?.format === "biosgrub";
+  if (partitionsDe(r).some((p) => !demarre(p) && p.format !== "raid-member")) refus.push("Avec RAID, les disques ne portent que la partition de démarrage et des parts RAID.");
+  if (r.disques.some((d) => !demarre(d.partitions[0]))) refus.push("Avec RAID, chaque disque commence par une partition de démarrage, UEFI (EFI) ou BIOS.");
+  if (r.disques.some((d) => d.partitions.filter(demarre).length > 1)) refus.push("Avec RAID, une seule partition de démarrage par disque.");
+  if (partitionsDe(r).some((p) => p.format === "efi" && (p.montage !== "/boot/efi" || p.options.trim() !== ""))) refus.push("Avec RAID, la partition de démarrage UEFI se monte sur /boot/efi, sans option.");
+  if (new Set(r.disques.map((d) => JSON.stringify(d.partitions.map((p) => [p.format, p.reste || p.taille])))).size > 1) refus.push("Avec RAID, partitionnez tous les disques à l’identique.");
+  if (r.groupes.length === 0) {
+    if (miroirs > 1) refus.push("Sans volume réuni, un seul groupe RAID : il porte la racine /.");
+  } else {
+    if (r.grappes.length !== 2 || miroirs !== 1 || r.groupes.length !== 1 || r.groupes[0]!.supports.length !== 1) refus.push("Avec LVM, il faut deux groupes RAID : un pour /boot, un pour l’unique volume réuni.");
+    if (r.groupes.some((g) => g.volumes.some((v) => v.montage === "/boot"))) refus.push("/boot est porté par un groupe RAID, pas par un volume.");
+  }
+  const disqueDe = new Map(r.disques.flatMap((d) => d.partitions.map((p) => [p.id, d.chemin] as const)));
+  for (const g of r.grappes) {
+    const prises = [...g.membres, ...g.secours];
+    if (new Set(prises.map((id) => disqueDe.get(id))).size < prises.length) refus.push(`« ${g.nom} » doit prendre chacune de ses parts sur un disque différent.`);
+    if (g.niveau === 0 && g.secours.length > 0) refus.push(`« ${g.nom} » : le RAID 0 n’a pas de disque de secours.`);
+  }
+  return refus;
+}
+
+/* ----------------------------------------------------------------- Capacités */
+
+export interface Bilan { texte: string; depasse: boolean }
+
+/** Membres porteurs de données d’une grappe, par niveau. */
+const PORTEURS: Record<number, (membres: number) => number> = { 0: (n) => n, 1: () => 1, 5: (n) => n - 1, 6: (n) => n - 2, 10: (n) => Math.floor(n / 2) };
+const somme = (l: number[]) => l.reduce((total, x) => total + x, 0);
+const mo = (x: number) => taille({ taille: x, reste: false });
+
+/**
+ * La place prise et laissée, disque par disque, grappe par grappe, volume réuni par volume réuni. `capacites` est en Mo.
+ * Une estimation pendant la saisie : le moteur reste seul juge. Nul tant qu’une capacité manque.
+ */
+export function bilans(r: Recette, capacites: Record<string, number>): { disques: (Bilan | null)[]; grappes: (Bilan | null)[]; groupes: (Bilan | null)[] } {
+  const tailles = new Map<string, number | undefined>();
+  const connues = (ids: string[]) => {
+    const valeurs = ids.map((id) => tailles.get(id));
+    return ids.length > 0 && valeurs.every((v) => v !== undefined) ? (valeurs as number[]) : null;
+  };
+  const disques = r.disques.map((d) => {
+    const capacite = capacites[d.chemin];
+    // La table de partitions et l’alignement prennent un peu de place.
+    const marge = d.partitions.some((p) => p.format === "efi" || p.format === "biosgrub") ? 2 : 1;
+    const libre = capacite === undefined ? undefined : capacite - marge - somme(d.partitions.map((p) => (p.reste ? 0 : p.taille)));
+    for (const p of d.partitions) tailles.set(p.id, !p.reste ? p.taille : libre === undefined ? undefined : Math.max(0, libre));
+    if (capacite === undefined || libre === undefined) return null;
+    if (libre < 0) return { texte: `Partitions trop grandes de ${mo(-libre)} pour ce disque de ${mo(capacite)}.`, depasse: true };
+    return { texte: `Disque de ${mo(capacite)} : ${mo(libre)} ${d.partitions.some((p) => p.reste) ? "pour l’espace restant" : "non attribués"}.`, depasse: false };
+  });
+  const grappes = r.grappes.map((g) => {
+    const minimum = MINIMUM[g.niveau] ?? 2;
+    const membres = g.membres.length >= minimum ? connues(g.membres) : null;
+    const utile = membres ? Math.min(...membres) * (PORTEURS[g.niveau] ?? (() => 1))(membres.length) : undefined;
+    tailles.set(g.nom, utile);
+    if (g.membres.length < minimum) return { texte: `${g.membres.length} part(s) : ce niveau en demande au moins ${minimum}.`, depasse: true };
+    return utile === undefined ? null : { texte: `Capacité utile estimée : ${mo(utile)}.`, depasse: false };
+  });
+  const groupes = r.groupes.map((g) => {
+    const supports = connues(g.supports);
+    if (!supports) return null;
+    const capacite = somme(supports);
+    // Un volume « espace restant » ne réserve que son minimum.
+    const libre = capacite - somme(g.volumes.map((v) => v.taille));
+    return libre < 0
+      ? { texte: `Volumes trop grands de ${mo(-libre)} pour ce groupe de ${mo(capacite)}.`, depasse: true }
+      : { texte: `${mo(libre)} libres sur ${mo(capacite)}.`, depasse: false };
+  });
+  return { disques, grappes, groupes };
+}
+
 /** Recettes que le moteur enregistre, puis refuse au moment de préparer l'installation. */
 export function refusInstallation(r: Recette): string[] {
   const refus: string[] = [];
   const parts = partitionsDe(r);
-  if (r.grappes.length > 0) refus.push("PXE Tools garde les groupes RAID dans le modèle, mais ne sait pas encore les installer.");
-  else if (r.disques.length > 1 && (r.groupes.length === 0 || r.disques.slice(1).some((d) => d.partitions.some((p) => p.format !== "lvm-pv")))) refus.push("Avec plusieurs disques, tout ce qui suit le premier doit servir à un volume réuni (LVM).");
+  // En RAID, le moteur juge la recette à l’enregistrement avec le générateur lui-même.
+  if (r.grappes.length === 0 && r.disques.length > 1 && (r.groupes.length === 0 || r.disques.slice(1).some((d) => d.partitions.some((p) => p.format !== "lvm-pv")))) refus.push("Avec plusieurs disques, tout ce qui suit le premier doit servir à un volume réuni (LVM).");
   if (parts.some((p) => p.format === "efi") && parts.some((p) => p.format === "biosgrub")) refus.push("Choisissez un seul démarrage : UEFI ou BIOS.");
   if (parts.some((p) => p.format === "efi" && p.reste)) refus.push("La partition de démarrage UEFI demande une taille fixe.");
   if (r.groupes.some((g) => g.volumes.length === 0)) refus.push("Un volume réuni est vide : ajoutez-y au moins un volume.");
@@ -170,8 +261,12 @@ const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const MAC = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 const nombre = (ip: string) => ip.split(".").reduce((n, o) => n * 256 + Number(o), 0);
 
-/** Une adresse fixe est complète ou refusée : le moteur veut la passerelle et le DNS. */
-export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle" | "dns">): Partial<Record<"ip" | "prefixe" | "passerelle" | "dns", string>> {
+/** La carte qui porte la route par défaut : la principale, ou celle qui porte l’adresse de son groupe. */
+export const porteLaRoute = (c: Pick<CarteReseau, "groupe" | "porteuse">, principale: boolean, groupePrincipal: string) =>
+  principale || (c.porteuse && c.groupe !== "" && c.groupe === groupePrincipal);
+
+/** Une adresse fixe est complète ou refusée : le moteur veut le DNS, et la passerelle sur la carte qui porte la route par défaut. */
+export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle" | "dns">, route: boolean): Partial<Record<"ip" | "prefixe" | "passerelle" | "dns", string>> {
   const p = Number(c.prefixe);
   const prefixeOk = /^\d+$/.test(c.prefixe) && p >= 1 && p <= 32;
   const bloc = 2 ** (32 - p);
@@ -179,23 +274,41 @@ export function refusAdresse(c: Pick<CarteReseau, "ip" | "prefixe" | "passerelle
   return {
     ...(IPV4.test(c.ip) ? {} : { ip: "Exemple : 192.0.2.40" }),
     ...(prefixeOk ? {} : { prefixe: "De 1 à 32." }),
-    ...(!IPV4.test(c.passerelle) ? { passerelle: "Exemple : 192.0.2.1" } : c.passerelle === c.ip ? { passerelle: "Différente de l’adresse de l’appareil." }
+    ...(!route && c.passerelle === "" ? {} : !IPV4.test(c.passerelle) ? { passerelle: "Exemple : 192.0.2.1" } : c.passerelle === c.ip ? { passerelle: "Différente de l’adresse de l’appareil." }
       : prefixeOk && IPV4.test(c.ip) && Math.floor(nombre(c.ip) / bloc) !== Math.floor(nombre(c.passerelle) / bloc) ? { passerelle: "Elle doit être dans le même réseau que l’adresse." } : {}),
     ...(dns.length > 0 && dns.every((d) => IPV4.test(d)) ? {} : { dns: "Au moins une adresse. Exemple : 192.0.2.1" }),
   };
 }
 
-export function refusCartes(cartes: CarteReseau[], principale: number): string[] {
+/** La carte du démarrage PXE de l’appareil de référence : nulle si elle est inconnue, `undefined` sans le droit de lire l’inventaire. */
+export type Demarrage = string | null | undefined;
+
+/** Un VLAN se pose sur toute carte seule, sauf sur la principale quand c’est aussi celle du démarrage PXE. */
+export function refusVlan(c: Pick<CarteReseau, "mac" | "vlan" | "groupe">, principale: boolean, demarrage: Demarrage): string | null {
+  if (!c.vlan) return null;
+  if (c.groupe) return "une carte réunie ne porte pas de réseau virtuel (VLAN).";
+  if (!(/^\d+$/.test(c.vlan) && Number(c.vlan) >= 1 && Number(c.vlan) <= 4094)) return "le numéro de VLAN va de 1 à 4094.";
+  // Sans adresse MAC, la principale est celle qui a démarré par le réseau.
+  if (principale && (!c.mac || c.mac === demarrage)) return "la carte de démarrage PXE ne porte pas de réseau virtuel (VLAN) quand elle est la carte principale.";
+  if (principale && demarrage === null) return "pour un réseau virtuel (VLAN) sur la carte principale, choisissez un appareil de référence dont la carte de démarrage PXE est connue.";
+  return null;
+}
+
+/** Ce que la fenêtre d’une carte enregistre : une carte réunie n’a pas de VLAN, et seule la porteuse du groupe a une adresse. */
+export const appliquerCarte = (c: CarteReseau): CarteReseau =>
+  ({ ...c, vlan: c.groupe ? "" : c.vlan, mode: c.groupe && !c.porteuse && c.mode === "static" ? "dhcp" : c.mode });
+
+export function refusCartes(cartes: CarteReseau[], principale: number, demarrage?: Demarrage): string[] {
   const refus: string[] = [];
   const nom = (c: CarteReseau, i: number) => c.mac || `Carte ${i + 1}`;
   cartes.forEach((c, i) => {
     const role = i === principale;
     if (c.mac && !MAC.test(c.mac)) refus.push(`${nom(c, i)} : adresse MAC incorrecte. Exemple : 02:00:00:00:00:01`);
     if (!c.mac && (c.groupe || (!role && c.mode !== "disabled"))) refus.push(`${nom(c, i)} : indiquez son adresse MAC.`);
-    if (role && c.mode === "disabled") refus.push("La carte de démarrage ne peut pas être désactivée.");
-    if (c.mode === "static" && Object.keys(refusAdresse(c)).length > 0) refus.push(`${nom(c, i)} : adresse fixe incomplète.`);
-    if (c.vlan && (role || c.groupe)) refus.push(`${nom(c, i)} : un réseau virtuel (VLAN) est impossible sur la carte de démarrage ou sur une carte réunie.`);
-    if (c.vlan && !(/^\d+$/.test(c.vlan) && Number(c.vlan) >= 1 && Number(c.vlan) <= 4094)) refus.push(`${nom(c, i)} : le numéro de VLAN va de 1 à 4094.`);
+    if (role && c.mode === "disabled") refus.push("La carte principale ne peut pas être désactivée.");
+    if (c.mode === "static" && Object.keys(refusAdresse(c, porteLaRoute(c, role, cartes[principale]?.groupe ?? ""))).length > 0) refus.push(`${nom(c, i)} : adresse fixe incomplète.`);
+    const vlan = refusVlan(c, role, demarrage);
+    if (vlan) refus.push(`${nom(c, i)} : ${vlan}`);
     if (c.groupe && !/^[a-z][a-z0-9_-]{0,14}$/i.test(c.groupe)) refus.push(`« ${c.groupe} » : 15 caractères au plus, en commençant par une lettre.`);
   });
   const macDouble = double(cartes.map((c) => c.mac).filter(Boolean));

@@ -1936,8 +1936,9 @@ def recovery_masks(root, runner, journal, units, *, owner=0, mounts=(), dry_run=
         info = os.fstat(fd)
         if owner is not None and (info.st_uid != owner or info.st_mode & 0o022):
             raise ValueError('untrusted systemd directory')
-        if APT_UPDATE_UNIT in journal.state['masks'] and APT_UPDATE_UNIT not in units:
-            units = (*units, APT_UPDATE_UNIT)
+        # The barrier also masks the optional units found in the package, which are not in UNITS.
+        units = (*units, *(unit for unit in (APT_UPDATE_UNIT, *MONITOR_UNITS)
+                           if unit in journal.state['masks'] and unit not in units))
         for unit in units:
             if unit not in PRODUCT_UNITS:
                 raise ValueError('unsupported service during recovery')
@@ -3895,6 +3896,7 @@ RUST_UNIT_HASHES = {
         'e40bb3b20ebbb4331afa9deaac0eb9f2a830f3af552a964a5f958cb865b1645a',
         '0c02343f128cf9a4d38f24b8b9c9d03b78a575d21e111de6717880338e1cea3b',
         '3e88d009d80841d43d8f9c1a420a810d49204d2613b9429fdfc28813053b65cf',
+        'ae218e29254668ae5ba8956a963b948b5f3f07a1f2e604c7ee5329c9476d3146',
     ),
     MONITOR_UNIT: ('54cffddf92589868e16a54ad049370a8617f47da15cc5b43f74975682edba38d',),
     LEGACY_MONITOR_UNIT: ('5cf8ffbf1a8533c7b501665ac768df3d77cfa038bbe408b091aef500182b6a19',),

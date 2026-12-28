@@ -25,8 +25,11 @@ Core ou avec l'Expérience de bureau. Créez un modèle Windows par édition vou
 ## Installation sans écran
 
 Sur la fiche d'une machine, ouvrez **Windows**, choisissez le modèle, le disque à
-effacer (par son numéro de série) et **Configurer Windows automatiquement**.
-Renseignez :
+effacer et **Configurer Windows automatiquement**. Le disque est reconnu par son
+numéro de série ou, pour un disque virtuel Hyper-V, par son WWID. Un disque sans
+l'un ni l'autre n'est proposé que s'il est le seul de la machine : WinPE refuse
+alors de l'effacer s'il voit un autre disque (clé USB comprise), une autre taille
+ou un identifiant. Renseignez :
 
 - le nom du serveur (15 caractères au plus : lettres, chiffres et tirets) ;
 - le mot de passe du compte Administrator, que la stratégie de Windows Server
@@ -38,6 +41,98 @@ Renseignez :
 
 Le mot de passe et la clé sont chiffrés dans la base et servis à WinPE par HTTPS
 épinglé. Ils sont effacés dès que l'image est appliquée.
+
+## Secure Boot
+
+Avec le démarrage par défaut (iPXE), le micrologiciel doit accepter deux
+autorités de Microsoft : celle des chargeurs tiers (« Microsoft UEFI CA »), qui
+signe le shim d'iPXE et `wimboot`, et celle de Windows, qui signe
+`bootmgfw.efi`.
+
+### Sur Hyper-V
+
+Chaque modèle Secure Boot d'une VM de génération 2 n'accepte qu'une des deux :
+`MicrosoftWindows` refuse le shim, et `MicrosoftUEFICertificateAuthority` refuse
+le chargeur de Windows. Installez donc avec Secure Boot désactivé, puis
+activez-le :
+
+1. VM éteinte, désactivez Secure Boot :
+
+   ```powershell
+   Set-VMFirmware -VMName "PXE-SRV-01" -EnableSecureBoot Off
+   ```
+
+2. Installez Windows par le réseau, jusqu'à la fin du provisionnement s'il y en
+   a un.
+3. Éteignez la VM, puis activez Secure Boot avec le modèle de Windows :
+
+   ```powershell
+   Set-VMFirmware -VMName "PXE-SRV-01" -EnableSecureBoot On -SecureBootTemplate MicrosoftWindows
+   ```
+
+4. Placez le disque en premier dans l'ordre de démarrage, puis démarrez Windows
+   depuis ce disque.
+
+Toute réinstallation par le réseau demande de désactiver de nouveau Secure Boot.
+
+### Démarrer avec le chargeur de Microsoft (à l'essai)
+
+PXE Tools peut aussi démarrer Windows sans shim, iPXE ni `wimboot`, à la manière
+de WDS : le micrologiciel ne charge que `bootmgfw.efi`, signé par l'autorité de
+Windows. Ce démarrage vise les machines qui n'acceptent que cette autorité, comme
+une VM Hyper-V avec le modèle `MicrosoftWindows`. **Il n'a encore été essayé sur
+aucune machine.**
+
+Le réglage vaut pour toutes les installations de Windows du serveur :
+
+- paquet APT ou RPM : `sudo systemctl edit pxe-tools-worker.service`, ajoutez les
+  lignes ci-dessous, puis `sudo systemctl restart pxe-tools-worker.service` ;
+
+  ```ini
+  [Service]
+  Environment=PXE_WINDOWS_LOADER=microsoft
+  ```
+
+- Docker : `PXE_WINDOWS_LOADER=microsoft` dans `.env`, puis recréez le conteneur.
+
+Pour revenir au démarrage par iPXE, retirez le réglage ou mettez `ipxe`.
+
+Ensuite :
+
+1. Inventoriez la machine avant d'activer Secure Boot avec `MicrosoftWindows` : la
+   découverte démarre Linux, que ce modèle refuse.
+2. Programmez l'installation de Windows comme d'habitude.
+3. Attendez la ligne `[windows-pxe] Démarrage Microsoft prêt` dans le journal du
+   worker. PXE Tools prépare une copie de `boot.wim`, ce qui demande de l'espace
+   libre dans le dossier TFTP : deux fois sa taille.
+4. Activez Secure Boot, puis démarrez la machine sur le réseau.
+
+`boot.wim` est envoyé par TFTP, plus lent que HTTP : comptez plusieurs minutes avant
+WinPE. Il ne contient ni mot de passe ni clé.
+
+Une fois l'image appliquée, PXE Tools ne propose plus de chargeur à cette machine,
+même si elle démarre d'abord sur le réseau : le micrologiciel doit passer au disque.
+Si l'ISO ne contient pas les fichiers attendus, rien n'est publié et le journal du
+worker en donne la raison.
+
+Avec un serveur DHCP externe et le proxy DHCP désactivé, indiquez vous-même le
+fichier `windows-x64/bootmgfw.efi` pour cette machine, puis retirez-le après
+l'installation.
+
+### Ce qui est vérifié
+
+| Parcours | État |
+| --- | --- |
+| Hyper-V, installation de Windows Server 2025 avec Secure Boot désactivé | essayé avec succès |
+| Hyper-V, démarrage réseau avec `MicrosoftUEFICertificateAuthority` | échec constaté avant WinPE |
+| Hyper-V, Secure Boot activé après l'installation avec `MicrosoftWindows` | essai réel à faire |
+| Hyper-V, chargeur de Microsoft, Secure Boot actif de bout en bout avec `MicrosoftWindows` | essayé avec succès le 27 décembre 2026 : Windows Server 2025, avec le DHCP de PXE Tools et en proxy DHCP. Après l'installation, le micrologiciel n'a envoyé aucun `DHCPREQUEST` : son ACK n'a pas pu être observé |
+| Machine physique qui accepte les deux autorités, Secure Boot actif de bout en bout | essai réel à faire |
+
+La cause de l'échec est déduite des signatures des fichiers et de la
+[description des modèles par Microsoft](https://learn.microsoft.com/en-us/archive/blogs/dubaisec/secure-boot-on-virtual-machines).
+Il reste à la confirmer en démarrant l'ISO de Windows seule, sans PXE Tools, avec
+`MicrosoftUEFICertificateAuthority` : elle doit être refusée.
 
 ## Provisionnement par Ansible
 
@@ -117,8 +212,8 @@ pas.
 Sur un hôte Hyper-V relié au réseau PXE :
 
 1. Créez une VM de génération 2, avec 4 Go de mémoire, un disque de 64 Go au
-   moins et Secure Boot actif (modèle « Microsoft Windows »). Inventoriez-la
-   par un démarrage PXE.
+   moins et Secure Boot désactivé (voir [Secure Boot](#secure-boot)).
+   Inventoriez-la par un démarrage PXE.
 2. Importez Windows Server 2025 (fr-FR) depuis l'Evaluation Center, puis créez
    un modèle « Datacenter Server Core » avec un playbook qui installe une
    fonctionnalité.
@@ -128,5 +223,7 @@ Sur un hôte Hyper-V relié au réseau PXE :
    utilisable, puis l'installation passe « provisionnée » dans la console avec
    le journal du playbook. Depuis une autre machine du réseau, le port 22 du
    serveur reste fermé.
-5. Recommencez avec 2022 Standard (Expérience de bureau). Puis, sur une VM sans
+5. Éteignez la VM, activez Secure Boot avec le modèle « Microsoft Windows », puis
+   démarrez depuis le disque. Attendu : Windows démarre.
+6. Recommencez avec 2022 Standard (Expérience de bureau). Puis, sur une VM sans
    accès à Internet, vérifiez que l'échec remonte avec l'étape OpenSSH.

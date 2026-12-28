@@ -145,11 +145,12 @@ def overlay():
     return gzip.compress(archive.getvalue(), mtime=0)
 
 
-def prepared(destination):
+def prepared(http, destination):
     if not alpine.complete(destination) or alpine.recorded(destination) is None:
         return False
     if alpine.altered(destination) is None:
-        return True
+        # After a key renewal the image keeps serving BIOS clients until it is signed again.
+        return not alpine.outdated(http, destination)
     # A failed download must not leave the altered image marked as ready.
     (destination / alpine.MARKER).unlink()
     return False
@@ -170,7 +171,7 @@ def discard_interrupted(destination):
 def prepare(http, arch, source, progress=lambda share, message: None):
     version = RELEASE['version']
     destination = http / 'netboot/alpine-service' / version / arch
-    if prepared(destination):
+    if prepared(http, destination):
         return
     if os.environ.get('PXE_SERVICE_MANAGER') == 'systemd':
         subprocess.run([

@@ -1,18 +1,22 @@
 /** Toutes les actions qui touchent un appareil : une confirmation, un effet annoncé, un retour. */
 import { source } from "@donnees";
-import { Button, Checkbox, Collapsible, Input, Radio, Select, Switch, cn } from "@cloudflare/kumo";
+import { Button, Checkbox, Collapsible, Input, InputArea, Loader, Radio, Select, Switch, cn } from "@cloudflare/kumo";
 import { CaretRightIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useCallback, useState } from "react";
+import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { AppareilResume, DisqueAppareil, Effacement, EtatAppareil, FicheAppareil, ModeTest, Presence, TestDisques } from "../api/types.ts";
-import { Confirmation, nomAppareil } from "../composants.tsx";
+import { ChampConfirmation, Confirmation, nomAppareil } from "../composants.tsx";
+import { peut, useMoi } from "../droits.ts";
 import { annoncer } from "../messages.ts";
 import { lignesPartitions, taille, typeDisque } from "../releve.ts";
 import { aller } from "../route.ts";
 
 export type DemandeAction =
   | { nom: "redemarrer" | "arreter" | "inventaire" | "secours" | "quitter-secours"; appareil: AppareilResume }
-  | { nom: "tester" | "effacer"; appareil: FicheAppareil }
+  | { nom: "tester" | "modele"; appareil: FicheAppareil }
+  /** `reparer` : le chemin d’un disque à réécrire en entier, choisi d’avance avec son test en écriture. */
+  | { nom: "effacer"; appareil: FicheAppareil; reparer?: string | undefined }
   | { nom: "supprimer"; appareils: AppareilResume[]; apres?: () => void };
 
 export type NomAction = DemandeAction["nom"];
@@ -32,10 +36,10 @@ export function actionsRefusees(a: { display_state: EtatAppareil; presence: Pres
 /** « de labo-01 », « d’atelier-03 ». */
 export const de = (nom: string): string => (/^[aeiouyàâéèêîïôûh]/i.test(nom) ? `d’${nom}` : `de ${nom}`);
 
-/** Le moteur vise un disque par son chemin et son numéro de série : les autres ne peuvent pas être désignés. */
+/** Le moteur vise un disque par son chemin et son identité : sans identité valide, il ne peut pas être désigné. */
 export function disquesVisables(a: Pick<FicheAppareil, "inventory">): { valeur: string; disque: DisqueAppareil }[] {
   return (a.inventory?.disks ?? []).flatMap((disque) =>
-    disque.identity.kind === "serial" && disque.identity.status === "valid" && disque.identity.value
+    disque.identity.status === "valid" && disque.identity.value
       ? [{ valeur: `${disque.path}:${disque.identity.value}`, disque }]
       : [],
   );
@@ -63,7 +67,8 @@ export function FenetreAction({ demande, fermer }: { demande: DemandeAction | nu
   if (active.nom === "supprimer") return <Suppression key={ouverture} {...commun} appareils={active.appareils} {...(active.apres ? { apres: active.apres } : {})} />;
   // La fiche se relit toutes les 5 s : le formulaire suit les disques du dernier relevé.
   if (active.nom === "tester") return <Test key={ouverture} {...commun} appareil={active.appareil} />;
-  if (active.nom === "effacer") return <Effacer key={ouverture} {...commun} appareil={active.appareil} />;
+  if (active.nom === "effacer") return <Effacer key={ouverture} {...commun} appareil={active.appareil} reparer={active.reparer} />;
+  if (active.nom === "modele") return <Modele key={ouverture} {...commun} appareil={active.appareil} />;
 
   const { appareil, nom } = active;
   const appele = nomAppareil(appareil);
@@ -127,7 +132,7 @@ function Suppression({ ouvert, fermer, appareils, apres }: PropsFenetre & { appa
       texte="PXE Tools oublie l’appareil et son historique. L’ordinateur lui-même n’est pas modifié ; il réapparaîtra s’il démarre à nouveau par le réseau.">
       {plusieurs && <p className="mt-0 mb-4 text-base text-kumo-default">{appareils.map(nomAppareil).join(", ")}</p>}
       {operation && <p className="mt-0 mb-4 text-base font-medium text-pretty text-kumo-default">Une opération est en cours ou prévue. La suppression retire aussi son suivi, sans rien arrêter sur l’appareil.</p>}
-      <Input label="Saisissez SUPPRIMER pour confirmer" value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />
+      <ChampConfirmation mot="SUPPRIMER" valeur={saisie} surSaisie={setSaisie} />
     </Confirmation>
   );
 }
@@ -147,7 +152,7 @@ const EFFACEMENTS = { partial: "Rapide : début et fin du disque", full: "Comple
 
 type Lecture = keyof typeof LECTURES;
 
-const SANS_DISQUE = "Aucun disque de cet appareil ne porte un numéro de série qui permette de le désigner sans se tromper.";
+const SANS_DISQUE = "Aucun disque de cet appareil ne peut être désigné sans se tromper : sans numéro de série ni WWID, un disque doit être le seul de l’appareil.";
 
 function Test({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppareil }) {
   const disques = disquesVisables(appareil);
@@ -214,6 +219,9 @@ function Test({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppa
   );
 }
 
+/** Le motif fixe sur un disque à plateaux, le motif aléatoire sur une mémoire flash. */
+export const modeReparation = (d: Pick<DisqueAppareil, "rotational">): ModeTest => (d.rotational ? "badblocks_fixed_rw" : "badblocks_quick_rw");
+
 function contenu(d: DisqueAppareil): string {
   const lignes = lignesPartitions(d).map((p) => p.contenu);
   if (lignes.length) return `Contient : ${lignes.join(", ")}.`;
@@ -221,11 +229,13 @@ function contenu(d: DisqueAppareil): string {
 }
 
 /** Effacer et « tester en écrivant » détruisent tous deux les données : la même fenêtre, avec son mot à saisir. */
-function Effacer({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppareil }) {
+function Effacer({ ouvert, fermer, appareil, reparer }: PropsFenetre & { appareil: FicheAppareil; reparer?: string | undefined }) {
   const disques = disquesVisables(appareil);
-  const [operation, setOperation] = useState<"effacer" | "ecrire">("effacer");
-  const [choix, setChoix] = useState<Record<string, string>>({});
-  const [apres, setApres] = useState<NonNullable<Effacement["post_action"]>>("poweroff");
+  const vise = disques.find((d) => d.disque.path === reparer);
+  const [operation, setOperation] = useState<"effacer" | "ecrire">(vise ? "ecrire" : "effacer");
+  const [choix, setChoix] = useState<Record<string, string>>(() => (vise ? { [vise.valeur]: modeReparation(vise.disque) } : {}));
+  const [apres, setApres] = useState<NonNullable<TestDisques["post_action"]>>("poweroff");
+  const [ensemble, setEnsemble] = useState(false);
   const [saisie, setSaisie] = useState("");
   const methodes: Record<string, string> = operation === "effacer" ? EFFACEMENTS : ECRITURES;
   const parDefaut = Object.keys(methodes)[0]!;
@@ -239,6 +249,7 @@ function Effacer({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheA
     setOperation(suivante);
     setChoix((c) => Object.fromEntries(Object.keys(c).map((disque) => [disque, premiere])));
     setSaisie("");
+    if (suivante === "effacer" && apres === "wait") setApres("poweroff");
   };
   const cocher = (disque: string, coche: boolean) =>
     setChoix((c) => {
@@ -250,13 +261,14 @@ function Effacer({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheA
     if (operation === "effacer") {
       await source.effacerDisques(appareil.id, {
         targets: choisis.map((d) => ({ disk: d.valeur, mode: choix[d.valeur] as "partial" | "full" })),
-        post_action: apres,
+        post_action: apres as NonNullable<Effacement["post_action"]>,
         confirm: "EFFACER",
       });
       annoncer("Effacement demandé", `${nomAppareil(appareil)}. Il ne s’annule pas.`);
     } else {
       await source.testerDisques(appareil.id, {
         disks: choisis.map((d) => ({ disk: d.valeur, mode: choix[d.valeur] as ModeTest })),
+        parallel: ensemble && choisis.length > 1,
         post_action: apres,
         confirm: "DETRUIRE",
       });
@@ -291,9 +303,55 @@ function Effacer({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheA
             );
           })}
         </fieldset>
-        <Select label="Quand c’est fini" className="w-full" value={apres} onValueChange={(v) => setApres(v as typeof apres)} items={{ poweroff: "Éteindre l’appareil", reboot: "Le redémarrer" }} />
-        <Input label={`Saisissez ${mot} pour confirmer`} value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />
+        {operation === "ecrire" && choisis.length > 1 && <Switch label="Tester tous les disques en même temps" checked={ensemble} onCheckedChange={setEnsemble} />}
+        <Select label="Quand c’est fini" className="w-full" value={apres} onValueChange={(v) => setApres(v as typeof apres)}
+          items={{ poweroff: "Éteindre l’appareil", reboot: "Le redémarrer", ...(operation === "ecrire" && appareil.presence?.kind === "waiting" ? { wait: "Le laisser allumé, en attente" } : {}) }} />
+        <ChampConfirmation mot={mot} valeur={saisie} surSaisie={setSaisie} />
       </div>
+    </Confirmation>
+  );
+}
+
+/** La dernière installation devient un modèle, sans secret ni disque de cet appareil. */
+function Modele({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppareil }) {
+  const moi = useMoi();
+  const lire = useCallback(() => source.modelePropose(appareil.id), [appareil.id]);
+  const { donnees: reprise, erreur } = useLecture(lire);
+  const [nom, setNom] = useState("");
+  // Nul tant que rien n’est saisi : les clés de l’installation restent proposées.
+  const [saisies, setSaisies] = useState<string | null>(null);
+  const cles = saisies ?? reprise?.admin_user_pubkeys ?? "";
+
+  const enregistrer = async () => {
+    const { id } = await source.enregistrerModele(appareil.id, { name: nom.trim(), admin_user_pubkeys: cles });
+    annoncer("Modèle enregistré", nom.trim());
+    invalider();
+    if (peut(moi, "presets.read")) aller(`/systemes/modeles/${id}`);
+  };
+  const lignes = reprise ? [
+    ["Système", `Debian · ${reprise.series}`],
+    ["Partitionnement", reprise.layout],
+    ["Compte", reprise.account],
+    ["Réseau", reprise.network],
+    ...(reprise.playbook ? [["Playbook", reprise.playbook]] : reprise.playbook_dropped ? [["Playbook", "non repris : il n’est plus dans le profil validé"]] : []),
+    ...(reprise.settings ? [["Réglages Debian", "ceux qui s’écartent des valeurs par défaut"]] : []),
+  ] : [];
+
+  return (
+    <Confirmation ouvert={ouvert} fermer={fermer} titre="Enregistrer comme modèle" action="Enregistrer le modèle" bloque={!reprise || !nom.trim()} surAction={enregistrer}
+      texte={`Le modèle reprend le partitionnement et les réglages de la dernière installation demandée pour ${nomAppareil(appareil)}. Il ne contient aucun mot de passe, et ni les effacements ni les numéros de série des disques.`}>
+      {!reprise ? (erreur ? <p role="alert" className="m-0 text-base text-kumo-danger">{erreur.message}</p> : <Loader aria-label="Chargement" />) : (
+        <div className="flex flex-col gap-5">
+          <dl className="m-0 flex flex-col gap-1.5 text-base">
+            {lignes.map(([libelle, valeur]) => (
+              <div key={libelle} className="flex gap-4"><dt className="w-32 shrink-0 text-kumo-subtle">{libelle}</dt><dd className="m-0 min-w-0 flex-1 break-words">{valeur}</dd></div>
+            ))}
+          </dl>
+          <Input label="Nom du modèle" maxLength={100} value={nom} onChange={(e) => setNom(e.target.value)} autoComplete="off" />
+          <InputArea label="Clés SSH publiques (facultatif)" className="font-mono" rows={3} maxLength={8192} value={cles} onChange={(e) => setSaisies(e.target.value)} spellCheck={false}
+            description="Une clé par ligne. Sans clé, le mot de passe du compte est demandé à chaque installation, et le modèle n’est pas proposé en réinstallation groupée." />
+        </div>
+      )}
     </Confirmation>
   );
 }

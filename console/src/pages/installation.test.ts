@@ -3,9 +3,11 @@ import fiche from "../../contract/device.json";
 import options from "../../contract/install-options.json";
 import { ErreurApi, ErreurCoupure } from "../api/client.ts";
 import type { FicheAppareil, OptionsInstallation } from "../api/types.ts";
-import { apresRefus, demandeDe, disquesDe, erreursDe, modeleRetenu, modelesDe, reglagesInitiaux, systemesDe, type Choix } from "./installation.ts";
+import { REPRISE, apresRefus, demandeDe, disquesDe, erreursDe, modeleRetenu, modelesDe, reglagesInitiaux, surchargesDites, systemesDe, type Choix, type Systeme } from "./installation.ts";
 
-const OPTIONS = options as OptionsInstallation;
+const EXEMPLE = options as OptionsInstallation;
+/** Un appareil jamais installé : l’exemple du contrat, sans sa configuration enregistrée. */
+const OPTIONS: OptionsInstallation = { ...EXEMPLE, debian: { ...EXEMPLE.debian, saved: null, domain: null } };
 const DISQUE = (fiche as FicheAppareil).inventory!.disks[0]!;
 const DEBIAN = systemesDe(OPTIONS)[0]!;
 
@@ -25,7 +27,7 @@ test("revient_au_disque_sur_409", () => {
 test("programmer_ne_demande_ni_redemarrage_ni_reseau_par_defaut", () => {
   const demande = demandeDe(choix({ root: "motdepasse-de-test", root2: "motdepasse-de-test" }), "/dev/sda:DEMO-01", { enTest: false, redemarrer: false });
 
-  expect(demande).toEqual({ systeme: "debian", corps: { hostname: "srv-demo", disk: "/dev/sda:DEMO-01", image: "1", preset: "1", confirm: true } });
+  expect(demande).toEqual({ systeme: "debian", corps: { hostname: "srv-demo", disk: "/dev/sda:DEMO-01", image: "1", preset: "1", confirm: true, domain: "" } });
 });
 
 test("seule_l_adresse_fixe_envoie_ses_champs", () => {
@@ -46,10 +48,69 @@ test("un_disque_que_le_moteur_ne_vise_pas_est_refuse", () => {
   expect(disquesDe([{ ...DISQUE, path: "/dev/sda" }], { ...OPTIONS, tested_disks: [] }, DEBIAN)[0]!.refus).toContain("test");
 });
 
+const systeme = (type: "linux" | "windows", famille: string) => ({ ...DEBIAN, type, famille }) as unknown as Systeme;
+const refusDuDisque = (kind: "serial" | "wwid" | "single", value: string, pour: Systeme) => {
+  const disque = { ...DISQUE, path: "/dev/sda", serial: kind === "serial" ? value : null, identity: { kind, value, status: "valid" as const } };
+  return disquesDe([disque], { ...OPTIONS, disks: [`/dev/sda:${value}`] }, pour)[0]!.refus;
+};
+
+// Les mêmes règles que `install_disks` et `windows::disks` du serveur.
+test("un_disque_sans_numero_de_serie_s_installe_avec_les_systemes_que_le_serveur_accepte", () => {
+  for (const pour of [DEBIAN, systeme("linux", "ubuntu"), systeme("windows", "windows")]) {
+    expect(refusDuDisque("wwid", "NAA.60022480112233445566778899AABBCC", pour)).toBeUndefined();
+    expect(refusDuDisque("single", "64000000000", pour)).toBeUndefined();
+  }
+  expect(refusDuDisque("wwid", "NAA.60022480112233445566778899AABBCC", systeme("linux", "proxmox"))).toBeUndefined();
+});
+
+test("un_disque_que_l_installateur_ne_reconnaitrait_pas_reste_refuse", () => {
+  expect(refusDuDisque("single", "64000000000", systeme("linux", "proxmox"))).toContain("Proxmox VE demande");
+  expect(refusDuDisque("wwid", "NAA.50022480112233445566778899AABBCC", systeme("windows", "windows"))).toContain("Windows ne reconnaît pas");
+  for (const pour of [systeme("linux", "ubuntu"), systeme("windows", "windows")])
+    expect(refusDuDisque("serial", "DEMO 01", pour)).toContain("numéro de série contient");
+  expect(refusDuDisque("serial", "DEMO 01", DEBIAN)).toBeUndefined();
+});
+
 test("un_modele_sans_image_de_sa_version_se_remplace_avec_accord", () => {
   const modeles = { ...OPTIONS.debian.models[0]!, id: "9", series: "bookworm" };
   const remplace = modelesDe(DEBIAN, { ...OPTIONS, debian: { ...OPTIONS.debian, models: [modeles] } });
 
   expect(remplace).toMatchObject([{ id: "9", remplace: "bookworm" }]);
   expect(erreursDe({ ...choix(), modele: remplace[0] }).autreImage).toBeDefined();
+});
+
+test("la_derniere_configuration_passe_devant_les_modeles", () => {
+  const modeles = modelesDe(DEBIAN, EXEMPLE);
+  const retenu = modeleRetenu(DEBIAN, modeles, "");
+
+  expect(retenu).toMatchObject({ id: REPRISE, compte: "exploitant", remplace: null });
+  expect(demandeDe({ ...choix(), modele: retenu }, "d", { enTest: false, redemarrer: false }).corps).toMatchObject({ preset: REPRISE });
+  // Sans image de sa série, elle reste proposée et demande l’accord de remplacement.
+  const ancienne = { ...EXEMPLE, debian: { ...EXEMPLE.debian, saved: { ...EXEMPLE.debian.saved!, series: "bookworm", image: null } } };
+  expect(modelesDe(DEBIAN, ancienne)[0]).toMatchObject({ id: REPRISE, remplace: "bookworm" });
+});
+
+test("seules_les_surcharges_remplies_partent", () => {
+  const saisie = choix({ domaine: "atelier.example", identifiant: "exploitant", fins: { opt_ntp: "false", opt_proxy: "" } });
+  const { corps } = demandeDe(saisie, "d", { enTest: false, redemarrer: false });
+
+  expect(corps).toMatchObject({ domain: "atelier.example", admin_user_login: "exploitant", opt_ntp: "false" });
+  expect(Object.keys(corps)).not.toContain("opt_proxy");
+  expect(Object.keys(corps)).not.toContain("admin_user_password");
+});
+
+test("root_ouvert_pour_cette_installation_demande_son_mot_de_passe", () => {
+  expect(erreursDe(choix({ racine: "enabled" })).root).toBeDefined();
+  expect(erreursDe(choix({ secret: "court" })).secret).toBeDefined();
+  expect(erreursDe(choix({ identifiant: "root" })).identifiant).toBeDefined();
+});
+
+test("la_verification_ne_repete_ni_mot_de_passe_ni_mandataire", () => {
+  const groupes = [{ id: "apt", title: "APT", fields: [{ key: "opt_proxy", label: "Proxy", type: "text" as const, value: "", help: "", choices: [] }] }];
+  const reglages = { ...reglagesInitiaux("srv-demo", []), secret: "phrase-de-compte-demo", fins: { opt_proxy: "http://compte:secret@proxy.example" } };
+
+  expect(surchargesDites(reglages, groupes)).toEqual([
+    { libelle: "Mot de passe", valeur: "Nouveau, pour cette installation" },
+    { libelle: "Proxy", valeur: "Défini" },
+  ]);
 });

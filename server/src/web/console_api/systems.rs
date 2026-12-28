@@ -16,13 +16,15 @@ use crate::{
     catalog::proxmox,
     connect, deployment_model,
     images::{self, BlockReason, Change, Changed},
-    iso_storage, media, setting,
+    imported_media::{self, MediaKey},
+    media, setting,
     web::{
         access::{Account, Permission},
         images as pages,
         jobs::json_reply,
+        media_library::{self, Item},
         ui::components::{CatalogSeries, CatalogState},
-        winpe, ErrorBox, Reply,
+        ErrorBox, Reply,
     },
 };
 use hyper::{Method, StatusCode};
@@ -61,6 +63,22 @@ pub(in crate::web) struct Media {
     sha256: String,
     #[serde(default)]
     profile: String,
+    #[serde(default)]
+    confirmed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct RedHat {
+    images: Vec<String>,
+    token: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct Evaluation {
+    versions: Vec<String>,
+    language: String,
 }
 
 pub(in crate::web) enum Route {
@@ -74,6 +92,11 @@ pub(in crate::web) enum Route {
     Refresh(Option<Nothing>),
     Automatic(Option<Automatic>),
     Media(Option<Media>),
+    Offers,
+    RedHat(Option<RedHat>),
+    Evaluation(Option<Evaluation>),
+    MediaUsages(MediaKey),
+    RemoveMedia(MediaKey),
 }
 
 impl Route {
@@ -102,6 +125,15 @@ impl Route {
             ["catalog", "refresh"] => (Method::POST, Self::Refresh(read(body))),
             ["catalog", "auto"] => (Method::PUT, Self::Automatic(read(body))),
             ["media"] => (Method::POST, Self::Media(read(body))),
+            ["media", "offers"] => (Method::GET, Self::Offers),
+            ["media", "rhel"] => (Method::POST, Self::RedHat(read(body))),
+            ["media", "windows-evaluation"] => (Method::POST, Self::Evaluation(read(body))),
+            ["media", ref key @ .., "usages"] => {
+                (Method::GET, Self::MediaUsages(media_key(key).ok_or_else(not_found)?))
+            }
+            ["media", ref key @ ..] => {
+                (Method::DELETE, Self::RemoveMedia(media_key(key).ok_or_else(not_found)?))
+            }
             _ => return Ok(None),
         };
         if *method == expected || (expected == Method::GET && readable) {
@@ -113,7 +145,7 @@ impl Route {
 
     pub(in crate::web) fn permission(&self) -> Permission {
         match self {
-            Self::List | Self::Usages(_) | Self::Catalog => Permission::ImagesRead,
+            Self::List | Self::Usages(_) | Self::MediaUsages(_) | Self::Catalog => Permission::ImagesRead,
             _ => Permission::ImagesEdit,
         }
     }
@@ -124,10 +156,13 @@ impl Route {
         path: &Path,
         account: &Account,
         proxmox_profile: Option<&str>,
+        root: &Path,
     ) -> Result<Reply, ErrorBox> {
         match self {
-            Self::List => list(db, account.allows(Permission::ImagesEdit)),
+            Self::List => list(db, account, root),
             Self::Usages(id) => usages(db, account, *id),
+            Self::MediaUsages(key) => media_usages(db, account, root, key),
+            Self::RemoveMedia(key) => remove_media(path, account, root, key),
             Self::Catalog => catalog(db, proxmox_profile),
             Self::Enable(id, Some(body)) => change(path, *id, Change::Enable(Some(body.enabled))),
             Self::Download(id, Some(_)) => change(path, *id, Change::Download),
@@ -139,12 +174,21 @@ impl Route {
             Self::Automatic(Some(body)) => write(path, |db| automatic(db, body)),
             Self::Select(Some(body)) => select(path, &body.images, proxmox_profile),
             Self::Media(Some(body)) => import(path, body),
+            Self::Offers => offers(db),
+            Self::RedHat(Some(body)) => Ok(downloading(
+                pages::download_redhat(path, &body.images, &body.token)?,
+            )),
+            Self::Evaluation(Some(body)) => Ok(downloading(
+                pages::download_evaluation(path, &body.versions, &body.language)?,
+            )),
             Self::Enable(_, None)
             | Self::Download(_, None)
             | Self::Refresh(None)
             | Self::Automatic(None)
             | Self::Select(None)
-            | Self::Media(None) => Ok(unreadable()),
+            | Self::Media(None)
+            | Self::RedHat(None)
+            | Self::Evaluation(None) => Ok(unreadable()),
         }
     }
 }
@@ -197,6 +241,54 @@ fn write(
         tx.commit()?;
     }
     Ok(reply)
+}
+
+fn media_key(parts: &[&str]) -> Option<MediaKey> {
+    MediaKey::parse(&parts.join("/"))
+}
+
+const PREPARED_BY_HAND: &str =
+    "Ce média a été préparé à la main, hors de PXE Tools. Effacez ses fichiers directement sur le serveur.";
+const PREPARING: &str =
+    "Une préparation de ce média est en attente ou en cours. Attendez sa fin.";
+
+/// Pourquoi le média doit rester. Le worker vérifie de nouveau les installations avant d’agir.
+fn retained(
+    db: &Connection,
+    account: &Account,
+    item: &Item,
+) -> Result<Option<(&'static str, String)>, ErrorBox> {
+    if !item.managed {
+        return Ok(Some(("media_not_managed", PREPARED_BY_HAND.into())));
+    }
+    if item.key.preparing(db)? {
+        return Ok(Some(("media_preparing", PREPARING.into())));
+    }
+    let users = item.key.users(db)?;
+    Ok((!users.is_empty()).then(|| {
+        let named = account.allows(Permission::DevicesRead);
+        ("media_in_use", imported_media::in_use(&users, named))
+    }))
+}
+
+fn remove_media(
+    path: &Path,
+    account: &Account,
+    root: &Path,
+    key: &MediaKey,
+) -> Result<Reply, ErrorBox> {
+    write(path, |db| {
+        if !imported_media::removing(db)?.contains(key) {
+            let Some(item) = media_library::find(db, root, key)? else {
+                return Ok(not_found());
+            };
+            if let Some((code, message)) = retained(db, account, &item)? {
+                return Ok(error(StatusCode::CONFLICT, code, &message, None));
+            }
+        }
+        let job = key.queue_removal(db)?;
+        Ok(json_reply(StatusCode::ACCEPTED, json!({ "job": job.to_string() }))?)
+    })
 }
 
 fn change(path: &Path, id: i64, requested: Change) -> Result<Reply, ErrorBox> {
@@ -300,6 +392,7 @@ fn import(path: &Path, body: &Media) -> Result<Reply, ErrorBox> {
         redhat_token: None,
         uploaded: false,
         proxmox_version: None,
+        confirmed: body.confirmed,
     };
     if request.kind == "windows-iso" {
         let mode = if request.remote {
@@ -335,7 +428,76 @@ fn import(path: &Path, body: &Media) -> Result<Reply, ErrorBox> {
     )?)
 }
 
-fn list(db: &Connection, can_edit: bool) -> Result<Reply, ErrorBox> {
+fn downloading(outcome: Result<(), &str>) -> Reply {
+    match outcome {
+        Ok(()) => accepted(),
+        Err(message) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_media",
+            message,
+            None,
+        ),
+    }
+}
+
+/// Ce que l’éditeur met à disposition : les DVD Red Hat et les évaluations de Windows Server.
+fn offers(db: &Connection) -> Result<Reply, ErrorBox> {
+    let redhat: Vec<_> = pages::catalog_series(db, "rhel9", None)?
+        .iter()
+        .flat_map(|series| &series.versions)
+        .flat_map(|version| {
+            version.cells.iter().zip(["amd64", "arm64"]).filter_map(|(cell, arch)| {
+                cell.as_ref().map(|cell| {
+                    json!({
+                        "key": format!("{}-{arch}", version.version),
+                        "version": version.version,
+                        "arch": arch,
+                        "size": cell.detail,
+                        "state": cell_state(cell.state),
+                    })
+                })
+            })
+        })
+        .collect();
+    let versions: Vec<_> = pages::catalog_series(db, "windows", None)?
+        .iter()
+        .flat_map(|series| &series.versions)
+        .filter_map(|version| {
+            let cell = version.cells[0].as_ref()?;
+            let languages: Vec<_> = media::SERVER_EVALUATION_LANGUAGES
+                .iter()
+                .filter(|(code, _)| media::server_evaluation(&version.version, code).is_some())
+                .map(|(code, _)| code)
+                .collect();
+            Some(json!({
+                "version": version.version,
+                "state": cell_state(cell.state),
+                "languages": languages,
+            }))
+        })
+        .collect();
+    let languages: Vec<_> = media::SERVER_EVALUATION_LANGUAGES
+        .iter()
+        .map(|(code, label)| json!({ "code": code, "label": label }))
+        .collect();
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({
+            "redhat": redhat,
+            "evaluation": { "versions": versions, "languages": languages },
+            "hosts": media::download_hosts(),
+        }),
+    )?)
+}
+
+fn list(db: &Connection, account: &Account, root: &Path) -> Result<Reply, ErrorBox> {
+    let can_edit = account.allows(Permission::ImagesEdit);
+    let removing = imported_media::removing(db)?;
+    let mut imported = Vec::new();
+    for item in media_library::list(db, root)? {
+        let deleting = removing.contains(&item.key);
+        imported.push(imported_value(db, account, item, deleting)?);
+    }
     let images = managed(db, can_edit)?;
     let preparations = preparations(db)?;
     let service = service(db)?;
@@ -347,21 +509,52 @@ fn list(db: &Connection, can_edit: bool) -> Result<Reply, ErrorBox> {
     }) || preparations
         .iter()
         .any(|preparation| preparation["state"] != "failed")
-        || service["state"] == "preparing";
-    let windows: Vec<_> = winpe::image_library(&iso_storage::http_root())
-        .into_iter()
-        .map(|(title, editions)| json!({ "title": title, "editions": editions }))
-        .collect();
+        || service["state"] == "preparing"
+        || !removing.is_empty();
     Ok(json_reply(
         StatusCode::OK,
         json!({
             "images": images,
-            "windows": windows,
+            "media": imported,
             "preparations": preparations,
             "service": service,
             "active": active,
         }),
     )?)
+}
+
+fn imported_value(
+    db: &Connection,
+    account: &Account,
+    item: Item,
+    deleting: bool,
+) -> Result<Value, ErrorBox> {
+    let delete = if account.allows(Permission::ImagesEdit) && !deleting {
+        let reason = retained(db, account, &item)?.map(|(_, message)| message);
+        json!({ "allowed": reason.is_none(), "reason": reason })
+    } else {
+        Value::Null
+    };
+    let family = match &item.key {
+        MediaKey::Proxmox { .. } => "proxmox",
+        MediaKey::Rhel(_) => "rhel",
+        _ => "windows",
+    };
+    Ok(json!({
+        "key": item.key.to_string(),
+        "family": family,
+        "title": item.title,
+        "version": item.version,
+        "arch": item.arch,
+        "editions": item.editions,
+        "state": match () {
+            _ if deleting => "deleting",
+            _ if item.ready => "ready",
+            _ => "missing",
+        },
+        "size_bytes": item.size,
+        "delete": delete,
+    }))
 }
 
 struct Row {
@@ -596,6 +789,68 @@ fn usages(db: &Connection, account: &Account, id: i64) -> Result<Reply, ErrorBox
                 "id": device.id.to_string(),
                 "label": device.label,
                 "reason": device.reason,
+            }))
+            .collect::<Vec<_>>())
+    } else {
+        Value::Null
+    };
+    Ok(json_reply(
+        StatusCode::OK,
+        json!({ "models": models, "devices": devices }),
+    )?)
+}
+
+fn media_usages(
+    db: &Connection,
+    account: &Account,
+    root: &Path,
+    key: &MediaKey,
+) -> Result<Reply, ErrorBox> {
+    let models = account.allows(Permission::PresetsRead) || account.allows(Permission::PresetsEdit);
+    let devices = account.allows(Permission::DevicesRead);
+    if !models && !devices {
+        return Ok(error(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "Votre compte ne dispose pas du droit nécessaire.",
+            None,
+        ));
+    }
+    let Some(item) = media_library::find(db, root, key)? else {
+        return Ok(not_found());
+    };
+    let models = if models {
+        let mut query = db.prepare(
+            "SELECT id,name,distro,COALESCE(version_full,'') FROM presets
+             WHERE distro IN ('proxmox','rhel','windows') ORDER BY name,id",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+        })?;
+        let mut models = Vec::new();
+        for row in rows {
+            let (id, name, family, version) = row?;
+            let used = match key {
+                MediaKey::Proxmox { .. } => family == "proxmox" && item.version.as_deref() == Some(&version),
+                MediaKey::Rhel(_) => family == "rhel" && item.version.as_deref() == Some(&version),
+                _ => family == "windows" && MediaKey::of_edition(&version).as_ref() == Some(key),
+            };
+            if used {
+                models.push(json!({ "id": id.to_string(), "name": name }));
+            }
+        }
+        json!(models)
+    } else {
+        Value::Null
+    };
+    let devices = if devices {
+        json!(key
+            .users(db)?
+            .into_iter()
+            .map(|(id, label)| json!({
+                "id": id.to_string(),
+                "label": label,
+                "reason": "Installation en cours ou prévue",
             }))
             .collect::<Vec<_>>())
     } else {

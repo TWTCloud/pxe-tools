@@ -3,6 +3,7 @@
 SYS="${PXE_GUARD_SYSFS:-/sys/block}"
 SYSROOT="${PXE_GUARD_SYSROOT:-/sys}"
 EXPECTED_BOOT_MODE='__BOOTMODE__'
+TOKEN='__TOKEN__'
 MODE="$1"; PING="$2"; BOOTDEV="$3"; SMARTCTL_URL="$4"; shift 4
 SMARTCTL=""; SMARTCTL_TRIED=0
 ensure_smartctl() {
@@ -50,7 +51,7 @@ valid_wwid() {
 }
 report() {
     [ -n "$PING" ] || return 0
-    "${PXE_GUARD_WGET:-/usr/bin/wget}" -q --timeout=5 -O /dev/null "$PING&phase=disk-guard&status=$1&message=$(printf '%s' "$2" | tr ' /' '+_')" 2>/dev/null || true
+    "${PXE_GUARD_WGET:-/usr/bin/wget}" -q --timeout=5 -O /dev/null --header="Authorization: Bearer $TOKEN" "$PING&phase=disk-guard&status=$1&message=$(printf '%s' "$2" | tr ' /' '+_')" 2>/dev/null || true
 }
 # L'erreur validée, D-I continue : sans disque il ne partitionne rien, mais propose encore de monter
 # la grappe sur les anciens noms de la recette, qui désignent peut-être un disque étranger.
@@ -158,6 +159,11 @@ for spec in "$@"; do
 done
 [ -z "$bad" ] || refuse "identite-refusee-$diagnostic:$bad"
 [ "$target_count" -gt 0 ] || refuse "aucun-disque-cible-avec-identite"
+# Les autres installateurs n'ont pas Debconf : seule l'identité compte, au chemin prévu.
+if [ "$BOOTDEV" = - ]; then
+    [ -z "$changes" ] || refuse "identite-refusee-chemin-different:$changes"
+    exit 0
+fi
 if [ "$MODE" = strict ] && [ -n "$changes" ]; then
     # La recette de la grappe nomme ses partitions : un ancien nom y désignerait un autre disque.
     recipe=$(debconf-get partman-auto-raid/recipe)

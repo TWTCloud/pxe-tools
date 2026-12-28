@@ -28,7 +28,7 @@ create_lan() {
     docker network create --internal --subnet "$prefix.0/24" "$name-$id" >/dev/null
     docker network connect --ip "$prefix.2" "$name-$id" "$server"
     docker run --detach --name "$name-client-$id" --network "$name-$id" --ip "$prefix.20" \
-        --entrypoint /bin/sleep "$image" infinity >/dev/null
+        --mac-address "02:00:00:00:ae:0$id" --entrypoint /bin/sleep "$image" infinity >/dev/null
 }
 create_lan a 203.0.113
 create_lan b 198.19.77
@@ -104,6 +104,8 @@ publish_alpine() (
         install -d -m 0755 "$1/netboot/alpine-service/$version/$arch"
         cd "$1/netboot/alpine-service/$version/$arch"
         for file in linux initrd.gz modloop service.apkovl.tar.gz; do printf 'fixture' >"$file"; done
+        # As a downloaded kernel, it carries the certificate of this server’s key.
+        [[ ! -f "$1/MOK.der" ]] || cat "$1/MOK.der" >>linux
         { printf '%s\n' "$version"; sha256sum linux initrd.gz modloop service.apkovl.tar.gz; } >.alpine-ready
     done
 )

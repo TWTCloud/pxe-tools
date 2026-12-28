@@ -73,7 +73,10 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-if [ -n "${PXE_ISO_STORAGE_PATH:-}" ]; then
+# L’ISO est vérifiée, puis relue pour l’extraction. Un partage réseau pourrait la changer
+# entre les deux : elle n’y est alors déposée qu’au moment de sa conservation.
+if [ -n "${PXE_ISO_STORAGE_PATH:-}" ] \
+   && python3 "$(dirname "${BASH_SOURCE[0]}")/local_disk.py" "$PXE_ISO_STORAGE_PATH"; then
     iso_stage_dir=$(mktemp -d "$PXE_ISO_STORAGE_PATH/pxe-image.XXXXXXXX")
 fi
 iso_path="$iso_stage_dir/.tmp.iso"
@@ -101,6 +104,11 @@ publish_error() {
         "UPDATE os_images SET status='failed', error_msg='$safe', updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID" \
         2>/dev/null || true
 }
+
+if ! web_address "$iso_url" || { [ -n "$firmware_url" ] && ! web_address "$firmware_url"; }; then
+    publish_error 'Adresse de téléchargement invalide'
+    exit 1
+fi
 
 human_size() {
     local b="${1:-0}"
@@ -149,14 +157,20 @@ if [ -z "$iso_size" ] || [ "$iso_size" = "0" ]; then
     iso_size=$(curl -sL --max-time 10 -D - -o /dev/null -H "Range: bytes=0-0" "$iso_url" 2>/dev/null \
         | awk 'tolower($1) == "content-range:" { print $NF }' | awk -F/ '{gsub("\r","",$2); print $2}' | tail -1)
 fi
-iso_size=${iso_size:-0}
+[[ "$iso_size" =~ ^[1-9][0-9]{0,14}$ ]] || iso_size=0
 echo "[download-image-iso]   taille upstream : $(human_size "$iso_size")"
+if [ "$iso_size" -gt "$(( $(stat -f -c '%a*%S' "$iso_stage_dir") ))" ]; then
+    publish_error "Espace insuffisant pour télécharger l’image ($(human_size "$iso_size") nécessaires)"
+    exit 1
+fi
 
 # ------------------------------------------------------------------------
 # 2. Download avec progress live (50% du job)
 # ------------------------------------------------------------------------
 publish "$label · téléchargement…" 2
-wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" &
+# 16 Gio et 12 h : large marge pour une ISO d'installation.
+( bounded_download 16777216 43200 \
+    wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" ) &
 wget_pid=$!
 
 while kill -0 "$wget_pid" 2>/dev/null; do
@@ -256,6 +270,13 @@ mv "$extracted_kernel" "$stage_dir/linux"
 mv "$extracted_initrd" "$stage_dir/initrd.gz"
 rm -rf "$extract_tmp"
 
+# Le shim Debian du menu PXE reconnaît les noyaux de Debian, pas ceux d’Ubuntu.
+if [ "$distro" = ubuntu ] \
+   && ! bash "$(dirname "${BASH_SOURCE[0]}")/sign-kernel.sh" "$stage_dir/linux"; then
+    publish_error "Le noyau n’a pas pu être signé avec la clé Secure Boot de ce serveur."
+    exit 1
+fi
+
 extracted_size=$(( $(stat -c%s "$stage_dir/linux") + $(stat -c%s "$stage_dir/initrd.gz") ))
 publish "$label · noyau et initrd extraits ($(human_size "$extracted_size"))" 88
 
@@ -266,7 +287,8 @@ publish "$label · noyau et initrd extraits ($(human_size "$extracted_size"))" 8
 # ------------------------------------------------------------------------
 if [ -n "${firmware_url:-}" ]; then
     publish "$label · téléchargement des pilotes réseau…" 90
-    if wget -q --tries=3 --timeout=60 --connect-timeout=10 -O "$stage_dir/firmware.cpio.gz" "$firmware_url"; then
+    if ( bounded_download 2097152 14400 \
+            wget -q --tries=3 --timeout=60 --connect-timeout=10 -O "$stage_dir/firmware.cpio.gz" "$firmware_url" ); then
         # F-05 : le firmware est un 2e initrd chargé au boot → un cpio trafiqué =
         # exécution de code en initramfs. Vérif obligatoire ; échec = fatal.
         if verify_firmware "$stage_dir/firmware.cpio.gz" "$firmware_url"; then
@@ -308,8 +330,11 @@ retained_iso_bytes=0
 if [ "$keep_iso" = "on" ]; then
     mv "$iso_path" "$iso_stage_dir/source.iso"
     if [ "$distro" = ubuntu ] && [ -n "${PXE_ISO_STORAGE_PATH:-}" ]; then
-        python3 "$(dirname "$publisher")/retained_iso.py" \
-            "$iso_stage_dir/source.iso" "$HTTP_ROOT" "$distro" "$version_full" "$arch"
+        if ! python3 "$(dirname "$publisher")/retained_iso.py" \
+            "$iso_stage_dir/source.iso" "$HTTP_ROOT" "$distro" "$version_full" "$arch"; then
+            publish_error "L’ISO n’a pas pu être conservée sur le stockage choisi. Vérifiez ses droits et son espace libre."
+            exit 1
+        fi
         echo '[download-image-iso]   ISO conservée sur le volume configuré.'
     else
         python3 "$publisher" "$iso_stage_dir/source.iso" "$dest_dir/source.iso"

@@ -2,8 +2,9 @@
 
 use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RULE};
 use crate::{
-    connect, deployment_model,
-    linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Source},
+    catalog, connect, deployment_model,
+    disk_identity::SOLE_DISK,
+    linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Regional, Source, KEYMAPS, LOCALES},
     preseed, pxe,
     web::{
         admin::escape,
@@ -33,15 +34,9 @@ pub(super) fn supports(device: &Device) -> bool {
         && device.inventory["inventory"]["boot_mode"] == "UEFI"
 }
 
-fn serial_disks(device: &Device) -> impl Iterator<Item = (String, String)> {
-    device.disks().filter_map(|(path, serial, identity)| {
-        (identity["kind"] == "serial"
-            && serial
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-        .then_some((path, serial))
-    })
-}
+// La réponse automatique de Proxmox VE désigne un disque par une propriété udev : elle ne sait ni
+// compter les disques ni lire leur taille.
+const PROXMOX_SOLE_DISK: &str = "Proxmox VE demande un disque avec un numéro de série ou un WWID : son installateur ne peut pas vérifier qu’un disque sans identifiant est toujours le seul de la machine.";
 
 fn selector(entry: &Entry) -> String {
     match &entry.source {
@@ -59,7 +54,7 @@ fn selector(entry: &Entry) -> String {
     }
 }
 
-pub(super) fn identity(entry: &Entry) -> (&str, &str) {
+pub(in crate::web) fn identity(entry: &Entry) -> (&str, &str) {
     let system = match &entry.source {
         Source::Ubuntu(_) => "ubuntu",
         Source::Proxmox(_) => "proxmox",
@@ -72,6 +67,75 @@ pub(super) fn identity(entry: &Entry) -> (&str, &str) {
 fn compatible(entry: &Entry, system: &str, version: &str) -> bool {
     let (entry_system, entry_version) = identity(entry);
     entry_system == system && (version.is_empty() || version == entry_version)
+}
+
+/// Ce que l’inventaire suffit à exclure : l’installateur s’arrêterait avant de pouvoir
+/// signaler quoi que ce soit.
+fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
+    let hardware = &device.inventory["inventory"];
+    if entry.unsigned && hardware["secure_boot"] == true {
+        let remedy = match &entry.source {
+            Source::Ubuntu(_) | Source::Rpm { .. } => "Relancez son téléchargement.",
+            Source::Rhel9(url) if url.starts_with("http://") => {
+                "Il vient d’un dépôt externe : préparez plutôt le DVD RHEL depuis le catalogue."
+            }
+            Source::Rhel9(_) => "Préparez de nouveau ce DVD pour le signer.",
+            Source::Proxmox(_) => {
+                "Sélectionnez de nouveau cette image dans le catalogue pour le signer."
+            }
+        };
+        return Some(format!(
+            "Secure Boot est actif sur cet appareil et refuserait cette image {} : son noyau n’est pas signé avec la clé de ce serveur. {remedy}",
+            entry.title
+        ));
+    }
+    let Source::Rpm { distro, version } = &entry.source else {
+        return None;
+    };
+    let required = catalog::rpm_cpu_level(distro, version);
+    hardware["cpu_level"]
+        .as_u64()
+        .filter(|level| *level < required)
+        .map(|level| format!(
+            "{} demande un processeur x86-64-v{required}. Celui de cet appareil est de niveau x86-64-v{level} : choisissez une version plus ancienne.",
+            entry.title
+        ))
+}
+
+/// Langue, clavier et fuseau d’une installation par Kickstart, sur la fiche et dans un modèle.
+pub(in crate::web) fn regional_fields(
+    html: &mut String,
+    draft: &Draft,
+    saved: &Regional,
+) -> Result<(), ErrorBox> {
+    for (name, label, choices, saved, default) in [
+        ("locale", "Langue", LOCALES, &saved.locale, "Anglais (États-Unis), par défaut"),
+        ("keymap", "Clavier", KEYMAPS, &saved.keymap, "Américain, par défaut"),
+    ] {
+        write!(
+            html,
+            r#"<div class="field"><label for="install-{name}">{label}</label><select id="install-{name}" name="{name}"{}><option value="">{default}</option>"#,
+            draft.attributes(name, "")
+        )?;
+        let chosen = draft.value(name, saved);
+        for (value, label) in choices {
+            let selected = if *value == chosen { " selected" } else { "" };
+            write!(html, r#"<option value="{value}"{selected}>{label}</option>"#)?;
+        }
+        html.push_str("</select>");
+        draft.problem(html, name);
+        html.push_str("</div>");
+    }
+    write!(
+        html,
+        r#"<div class="field"><label for="install-zone">Fuseau horaire</label><input id="install-zone" name="zone" maxlength="64" autocapitalize="none" spellcheck="false"{} value=""#,
+        draft.attributes("zone", "install-zone-help")
+    )?;
+    escape(html, draft.value("zone", &saved.zone));
+    html.push_str(r#""><small id="install-zone-help">Exemple : Europe/Paris. Si vide : UTC.</small>"#);
+    draft.problem(html, "zone");
+    html.push_str("</div>");
+    Ok(())
 }
 
 fn form(
@@ -96,7 +160,10 @@ fn form(
         "127.0.0.1",
     )?;
     entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
-    let disks: Vec<_> = serial_disks(device).collect();
+    let disks: Vec<_> = device
+        .install_disks()
+        .filter(|(_, _, identity)| system != "proxmox" || identity != SOLE_DISK)
+        .collect();
     let mut blockers = readiness::device(db, id, device, None)?;
     if disks.is_empty() {
         blockers.push(readiness::disk(id));
@@ -175,17 +242,20 @@ fn form(
         draft.attributes("disk", "")
     )?;
     options.clear();
-    for (path, serial) in disks {
+    for (path, serial, _) in disks {
         options.push_str("<option value=\"");
         escape(&mut options, &format!("{path}:{serial}"));
         options.push_str("\">");
-        escape(&mut options, &format!("{path} · {serial}"));
+        escape(&mut options, &format!("{path} · {}", device.identity_label(&serial)));
         options.push_str("</option>");
     }
     draft.select(&mut options, "disk");
     html.push_str(&options);
     html.push_str("</select></label>");
     draft.problem(&mut html, "disk");
+    if system == "proxmox" && device.install_disks().any(|(_, _, identity)| identity == SOLE_DISK) {
+        write!(html, "<p>{PROXMOX_SOLE_DISK}</p>")?;
+    }
     let rule = if system == "proxmox" { "linux-hostname-fqdn" } else { "linux-hostname-help" };
     write!(
         html,
@@ -232,6 +302,12 @@ fn form(
         draft.attributes("password_confirm", "")
     )?;
     draft.problem(&mut html, "password_confirm");
+    if system.is_empty() {
+        html.push_str("<p>Langue, clavier et fuseau horaire : pour Fedora, CentOS Stream, AlmaLinux, Rocky Linux et Red Hat Enterprise Linux seulement.</p>");
+    }
+    if system.is_empty() || deployment_model::kickstart(system) {
+        regional_fields(&mut html, draft, &Regional::proposed())?;
+    }
     html.push_str("</fieldset>");
     super::erasure_consent(&mut html, device, "du disque cible", draft);
     write!(
@@ -298,6 +374,12 @@ struct Selection {
     password: String,
     #[serde(default)]
     password_confirm: String,
+    #[serde(default)]
+    locale: String,
+    #[serde(default)]
+    keymap: String,
+    #[serde(default)]
+    zone: String,
     confirm: String,
     #[serde(default)]
     replace_image: String,
@@ -420,8 +502,9 @@ pub(in crate::web) fn schedule(
     else {
         return Ok(Err(Refusal::conflict("", "Relancez l’inventaire sur le sous-réseau PXE avant de programmer l’installation.")));
     };
-    let Some((disk, serial)) =
-        serial_disks(&device).find(|(path, serial)| input.disk == format!("{path}:{serial}"))
+    let Some((disk, serial, disk_identity)) = device
+        .install_disks()
+        .find(|(path, serial, _)| input.disk == format!("{path}:{serial}"))
     else {
         return Ok(Err(Refusal::conflict("disk", "Ce disque ne correspond plus à l’inventaire. Choisissez à nouveau le disque cible.")));
     };
@@ -433,6 +516,12 @@ pub(in crate::web) fn schedule(
     if !input.system.is_empty() && input.system != distro {
         return Ok(Err(Refusal::invalid("image", "Choisissez une image du système demandé.")));
     }
+    if let Some(reason) = unbootable(&device, entry) {
+        return Ok(Err(Refusal::conflict("image", reason)));
+    }
+    if distro == "proxmox" && disk_identity == SOLE_DISK {
+        return Ok(Err(Refusal::conflict("disk", PROXMOX_SOLE_DISK)));
+    }
     let hostname = input.hostname.trim().to_ascii_lowercase();
     if distro == "proxmox" && !valid_fqdn(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", "Proxmox VE demande un nom DNS complet : lettres sans accent, chiffres et tirets, avec des points entre les parties. Exemple : pve-01.example.test")));
@@ -443,7 +532,7 @@ pub(in crate::web) fn schedule(
     if crate::ansible_hosts::names_other_hosts(&tx, &hostname)? {
         return Ok(Err(Refusal::invalid("hostname", crate::ansible_hosts::RULE)));
     }
-    let (login, hash, email) = if let Some(preset) = preset {
+    let (login, hash, email, regional) = if let Some(preset) = preset {
         let record = tx.query_row(
             "SELECT distro,COALESCE(version_full,''),admin_user_login,COALESCE(admin_user_pwhash,''),advanced_config_json
              FROM presets WHERE id=?1 AND variant=?2",
@@ -473,6 +562,7 @@ pub(in crate::web) fn schedule(
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
+            Regional::saved(&advanced),
         )
     } else {
         let email = input.proxmox_email.trim().to_ascii_lowercase();
@@ -488,13 +578,21 @@ pub(in crate::web) fn schedule(
         if input.password != input.password_confirm {
             return Ok(Err(Refusal::invalid("password_confirm", "Les deux mots de passe sont différents.")));
         }
+        let regional = Regional {
+            locale: input.locale,
+            keymap: input.keymap,
+            zone: input.zone.trim().into(),
+        };
+        if let Some((field, message)) = regional.refusal() {
+            return Ok(Err(Refusal::invalid(field, message)));
+        }
         let login = if distro == "proxmox" {
             "root".into()
         } else {
             input.login
         };
         let hash = preseed::hash_installation_password(&input.password)?;
-        (login, hash, email)
+        (login, hash, email, regional)
     };
     let plan = Plan {
         source: entry.source.clone(),
@@ -503,10 +601,13 @@ pub(in crate::web) fn schedule(
         client,
         disk,
         serial,
+        identity: disk_identity,
         hostname,
         login,
         password_hash: hash,
         proxmox_email: email,
+        // Ubuntu et Proxmox VE ne passent pas par un Kickstart : leur réponse ignore ces choix.
+        regional: if deployment_model::kickstart(distro) { regional } else { Regional::default() },
     };
     if !plan.valid() {
         return Ok(Err(Refusal::invalid("", "Ces paramètres d’installation ne conviennent pas. Vérifiez l’image, le disque et le modèle.")));
@@ -529,6 +630,8 @@ mod tests {
           '{"boot_mac":"02:00:00:00:00:07","discovery_ip":"192.0.2.50","inventory":{"boot_mode":"UEFI"},
             "disks":[{"name":"sda","serial":"DEMO-01","identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]}');"#;
 
+    const CERTIFICATE: &str = "certificat-du-serveur";
+
     struct Media(std::path::PathBuf);
 
     impl Media {
@@ -540,7 +643,21 @@ mod tests {
             let image = root.join("media/rhel9").join("a".repeat(64));
             std::fs::create_dir_all(&image).unwrap();
             std::fs::write(image.join(".pxe-media.json"), r#"{"arch":"amd64","version":"9.6"}"#).unwrap();
+            std::fs::write(root.join("MOK.der"), CERTIFICATE).unwrap();
             Self(root)
+        }
+
+        fn rpm(self, distro: &str, version: &str, signature: &str) -> Self {
+            let folder = self.0.join("netboot").join(distro).join(version).join("amd64");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("linux"), format!("noyau {signature}")).unwrap();
+            std::fs::write(folder.join("initrd.gz"), b"fixture").unwrap();
+            let mut marker = catalog::rpm_repository(distro, version, "amd64").unwrap() + "\n";
+            for name in ["vmlinuz", "initrd.img"] {
+                marker += &format!("{}  images/pxeboot/{name}\n", "a".repeat(64));
+            }
+            std::fs::write(folder.join(".rpm-verified"), marker).unwrap();
+            self
         }
     }
 
@@ -551,8 +668,16 @@ mod tests {
     }
 
     fn install(seed: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
+        install_from(Media::new(), &RhelRepositories::default(), seed, fields)
+    }
+
+    fn install_from(
+        media: Media,
+        repositories: &RhelRepositories,
+        seed: &str,
+        fields: &[(&str, &str)],
+    ) -> (StatusCode, String) {
         let file = DatabaseFile::new(&format!("{SEED}{seed}"));
-        let media = Media::new();
         let image = format!("rhel9-{}", "a".repeat(64));
         let mut values = vec![
             ("image", image.as_str()),
@@ -570,7 +695,7 @@ mod tests {
         let body = form_urlencoded::Serializer::new(String::new())
             .extend_pairs(values.iter().filter(|(_, value)| *value != "-"))
             .finish();
-        let reply = serve(&file.open(), &file.0, 7, &media.0, &RhelRepositories::default(),
+        let reply = serve(&file.open(), &file.0, 7, &media.0, repositories,
             Some(body.as_bytes()), "operator", "").unwrap();
         (reply.status(), html(reply))
     }
@@ -580,6 +705,103 @@ mod tests {
         page.split('<')
             .find(|tag| (tag.starts_with("input") || tag.starts_with("select")) && tag.contains(&name))
             .expect("form field")
+    }
+
+    #[test]
+    fn a_disk_without_serial_number_is_scheduled_with_its_identity() {
+        let wwid = "NAA.60022480112233445566778899AABBCC";
+        let bare = r#"{"name":"sda","size_bytes":137438953472}"#;
+        let hyperv = format!(
+            r#"{{"name":"sda","vendor":"Msft","model":"Virtual Disk","size_bytes":137438953472,
+                 "identity":{{"kind":"wwid","value":"{wwid}","source":"sysfs-wwid"}}}}"#
+        );
+        let seed = |disks: &str| {
+            format!("UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json('[{disks}]'));")
+        };
+        for (disk, value, identity) in [
+            (bare, "137438953472", "single"),
+            (hyperv.as_str(), wwid, "wwid"),
+        ] {
+            let file = DatabaseFile::new(&format!("{SEED}{}", seed(disk)));
+            let media = Media::new();
+            let image = format!("rhel9-{}", "a".repeat(64));
+            let target = format!("/dev/sda:{value}");
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("image", image.as_str()),
+                    ("disk", target.as_str()),
+                    ("hostname", "srv-demo"),
+                    ("login", "exploitant"),
+                    ("password", "phrase-de-demo"),
+                    ("password_confirm", "phrase-de-demo"),
+                    ("confirm", "yes"),
+                ])
+                .finish();
+            let scheduled = schedule(&file.0, 7, &media.0, &RhelRepositories::default(), body.as_bytes(), "operator");
+            assert!(scheduled.unwrap().is_ok(), "{identity}");
+            let stored: String = file
+                .open()
+                .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+                .unwrap();
+            let plan = &serde_json::from_str::<Value>(&stored).unwrap()["linux_deployment"];
+            assert_eq!((&plan["identity"], &plan["serial"]), (&json!(identity), &json!(value)));
+        }
+        let (status, page) = install(
+            &seed(&format!("{bare},{}", bare.replace("sda", "sdb"))),
+            &[("disk", "/dev/sda:137438953472")],
+        );
+        assert_eq!(status, StatusCode::CONFLICT, "{page}");
+    }
+
+    #[test]
+    fn language_keyboard_and_time_zone_come_from_the_form_or_from_the_model() {
+        let hash = preseed::hash_installation_password("phrase-de-demo").unwrap();
+        let model = |advanced: &str| {
+            format!(
+                "INSERT INTO presets(id,name,distro,variant,admin_user_login,admin_user_pwhash,advanced_config_json)
+                 VALUES(5,'RHEL','rhel','netboot','exploitant','{}',{advanced});",
+                hash.as_str()
+            )
+        };
+        let manual: &[(&str, &str)] = &[
+            ("login", "exploitant"),
+            ("password", "phrase-de-demo"),
+            ("password_confirm", "phrase-de-demo"),
+        ];
+        let choices: &[(&str, &str)] = &[
+            ("locale", "fr_FR.UTF-8"),
+            ("keymap", "fr(latin9)"),
+            ("zone", "Europe/Paris"),
+        ];
+        let french = json!({"locale": "fr_FR.UTF-8", "keymap": "fr(latin9)", "zone": "Europe/Paris"});
+        let saved = r#"'{"localization":{"locale":"fr_FR.UTF-8","keymap":"fr(latin9)"},"timezone":{"zone":"Europe/Paris"}}'"#;
+        for (case, seed, fields, expected) in [
+            ("form", String::new(), [manual, choices].concat(), &french),
+            ("older form", String::new(), manual.to_vec(), &Value::Null),
+            ("model", model(saved), vec![("preset", "5")], &french),
+            ("older model", model("NULL"), vec![("preset", "5")], &Value::Null),
+        ] {
+            let file = DatabaseFile::new(&format!("{SEED}{seed}"));
+            let media = Media::new();
+            let image = format!("rhel9-{}", "a".repeat(64));
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("image", image.as_str()),
+                    ("disk", "/dev/sda:DEMO-01"),
+                    ("hostname", "srv-demo"),
+                    ("confirm", "yes"),
+                ])
+                .extend_pairs(fields)
+                .finish();
+            let scheduled = schedule(&file.0, 7, &media.0, &RhelRepositories::default(), body.as_bytes(), "operator");
+            assert!(scheduled.unwrap().is_ok(), "{case}");
+            let stored: String = file
+                .open()
+                .query_row("SELECT install_config_json FROM machines WHERE id=7", [], |row| row.get(0))
+                .unwrap();
+            let plan = &serde_json::from_str::<Value>(&stored).unwrap()["linux_deployment"];
+            assert_eq!(&plan["regional"], expected, "{case}");
+        }
     }
 
     #[test]
@@ -609,6 +831,9 @@ mod tests {
             (("password", "courte"), 422, "password"),
             (("preset", "x"), 422, "preset"),
             (("confirm", "-"), 422, "confirm"),
+            (("locale", "xx_YY.UTF-8"), 422, "locale"),
+            (("keymap", "clavier"), 422, "keymap"),
+            (("zone", "Europe/Paris\nreboot"), 422, "zone"),
         ] {
             let (found, page) = install("", &[change]);
             assert_eq!(found.as_u16(), status, "{change:?}");
@@ -629,5 +854,98 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(page.contains(r#"role="alert" tabindex="-1" autofocus>Relancez l’inventaire sur le sous-réseau PXE"#));
         assert!(page.contains(r#"value="srv-autre""#));
+    }
+
+    #[test]
+    fn an_image_that_the_device_cannot_start_is_refused_before_scheduling() {
+        let scheduled = |distro: &str, version: &str, signature: &str, hardware: &str| {
+            let image = format!("{distro}-{version}");
+            install_from(
+                Media::new().rpm(distro, version, signature),
+                &RhelRepositories::default(),
+                &format!(
+                    "INSERT INTO os_images(distro,version,version_full,arch,enabled,status)
+                     VALUES('{distro}','{version}','{version}','amd64',1,'downloaded');
+                     UPDATE machines SET inventory_json=json_patch(inventory_json,'{{\"inventory\":{hardware}}}');"
+                ),
+                &[("image", image.as_str())],
+            )
+        };
+        for (version, signature, hardware, refusal) in [
+            ("9", "", r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
+            ("9", "ancien-certificat", r#"{"secure_boot":true}"#, Some("Secure Boot est actif")),
+            ("9", CERTIFICATE, r#"{"secure_boot":true}"#, None),
+            ("9", "", r#"{"secure_boot":false}"#, None),
+            ("9", "ancien-certificat", r#"{"secure_boot":false}"#, None),
+            ("10", CERTIFICATE, r#"{"cpu_level":2}"#, Some("demande un processeur x86-64-v3")),
+            ("9", CERTIFICATE, r#"{"cpu_level":2}"#, None),
+            ("10", CERTIFICATE, r#"{"cpu_level":3}"#, None),
+            ("10", CERTIFICATE, "{}", None),
+        ] {
+            for distro in ["almalinux", "rocky"] {
+                let (status, page) = scheduled(distro, version, signature, hardware);
+                let case = format!("{distro} {version}, signature={signature:?}, {hardware}");
+                let Some(refusal) = refusal else {
+                    assert_eq!(status, StatusCode::SEE_OTHER, "{case}: {page}");
+                    continue;
+                };
+                assert_eq!(status, StatusCode::CONFLICT, "{case}");
+                assert!(page.contains(refusal), "{case}: {page}");
+                assert!(field(&page, "image").contains(r#"aria-invalid="true""#), "{case}");
+            }
+        }
+        // Fedora still runs on every 64-bit processor.
+        assert_eq!(scheduled("fedora", "45", CERTIFICATE, r#"{"cpu_level":1}"#).0, StatusCode::SEE_OTHER);
+    }
+
+    #[test]
+    fn secure_boot_only_accepts_a_kernel_signed_by_this_server() {
+        const SECURE_BOOT: &str = r#"
+            INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+              VALUES('ubuntu','noble','24.04.4','amd64','iso_extract',1,'downloaded');
+            UPDATE machines SET inventory_json=json_patch(inventory_json,'{"inventory":{"secure_boot":true}}');"#;
+        let digest = "a".repeat(64);
+        let rhel = format!("rhel9-{digest}");
+        let rhel_kernel = format!("media/rhel9/{digest}/images/pxeboot/vmlinuz");
+        let account: &[(&str, &str)] = &[];
+        let root: &[(&str, &str)] = &[
+            ("hostname", "pve-01.example.test"),
+            ("login", "-"),
+            ("proxmox_email", "admin@example.test"),
+        ];
+        for (image, kernel, fields, remedy) in [
+            ("ubuntu-24.04.4", "netboot/ubuntu/24.04.4/amd64/linux", account, "Relancez son téléchargement"),
+            ("proxmox-9.2-1", "netboot/proxmox/9.2-1/amd64/linux", root, "Sélectionnez de nouveau"),
+            (rhel.as_str(), rhel_kernel.as_str(), account, "Préparez de nouveau ce DVD"),
+        ] {
+            for (signature, accepted) in [("", false), ("autre-certificat", false), (CERTIFICATE, true)] {
+                let media = Media::new();
+                let kernel = media.0.join(kernel);
+                let folder = kernel.parent().unwrap();
+                std::fs::create_dir_all(folder).unwrap();
+                for name in ["initrd.gz", "source.iso", ".managed-answer"] {
+                    std::fs::write(folder.join(name), b"fixture").unwrap();
+                }
+                std::fs::write(&kernel, format!("noyau {signature}")).unwrap();
+                let fields = [&[("image", image)][..], fields].concat();
+                let (status, page) = install_from(media, &RhelRepositories::default(), SECURE_BOOT, &fields);
+                let case = format!("{image}, signature={signature:?}");
+                if accepted {
+                    assert_eq!(status, StatusCode::SEE_OTHER, "{case}: {page}");
+                } else {
+                    assert_eq!(status, StatusCode::CONFLICT, "{case}: {page}");
+                    assert!(page.contains("Secure Boot est actif") && page.contains(remedy), "{case}: {page}");
+                }
+            }
+        }
+        let external = RhelRepositories {
+            amd64: "http://192.0.2.99/rhel/9/".parse().ok(),
+            arm64: None,
+        };
+        let scheduled = |seed| install_from(Media::new(), &external, seed, &[("image", "rhel9")]);
+        let (status, page) = scheduled(SECURE_BOOT);
+        assert_eq!(status, StatusCode::CONFLICT, "{page}");
+        assert!(page.contains("Il vient d’un dépôt externe"), "{page}");
+        assert_eq!(scheduled("").0, StatusCode::SEE_OTHER);
     }
 }

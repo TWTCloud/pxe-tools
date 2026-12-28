@@ -123,6 +123,64 @@ async fn resultat_inconnu_apres_cloture() {
 }
 
 #[tokio::test]
+async fn recherche_par_numero() {
+    let bench = Bench::new();
+    let db = bench.database.open();
+    for (id, mac, hostname, ip, serial) in [
+        (7, "02:00:00:00:00:07", "bureau", "192.0.2.42", "A"),
+        (8, "02:00:00:00:00:42", "cave", "192.0.2.8", "B"),
+        (9, "02:00:00:00:00:09", "atelier", "192.0.2.9", "SN42X"),
+        (10, "02:00:00:00:00:0a", "poste-42", "192.0.2.10", "C"),
+        (42, "02:00:00:00:00:2a", "zinc", "192.0.2.11", "D"),
+    ] {
+        let report = json!({"discovery_ip": ip, "inventory": {"serial": serial}});
+        db.execute(
+            "INSERT INTO machines(id,mac,hostname,status,inventory_json) VALUES(?1,?2,?3,'discovered',?4)",
+            params![id, mac, hostname, report.to_string()],
+        )
+        .unwrap();
+    }
+    for (query, expected) in [
+        ("q=42&sort=name", &["42", "9", "7", "8", "10"][..]),
+        ("q=42&sort=name&per_page=25", &["42", "9", "7", "8", "10"]),
+        ("q=%2342", &["42"]),
+        ("q=+%237+", &["7"]),
+        ("q=%23999", &[]),
+        ("q=%234&group=ready", &[]),
+        ("q=%2342x", &[]),
+        ("q=POSTE-42", &["10"]),
+    ] {
+        let list = get(&bench, ATELIER, &format!("{LIST}?{query}")).await;
+        let ids: Vec<_> = list["devices"].as_array().unwrap().iter().map(|device| device["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, expected, "{query}");
+        assert_eq!(list["total"], expected.len(), "{query}");
+    }
+    let sheet = device(&bench, ATELIER, 42).await;
+    assert_eq!(sheet["number"], 42);
+}
+
+#[tokio::test]
+async fn tri_par_derniere_apparition() {
+    let bench = Bench::new();
+    bench
+        .database
+        .open()
+        .execute_batch(
+            "INSERT INTO machines(id,mac,status,last_seen_at) VALUES
+               (1,'02:00:00:00:00:01','discovered','2026-12-26 10:00:00'),
+               (2,'02:00:00:00:00:02','discovered',NULL),
+               (3,'02:00:00:00:00:03','discovered','2026-12-26 09:00:00'),
+               (4,'02:00:00:00:00:04','discovered','2026-12-26 08:00:00');
+             INSERT INTO boot_sessions(machine_id,mac,default_menu,token,served_at)
+               VALUES(4,'','local','jeton','2026-12-26 11:00:00');",
+        )
+        .unwrap();
+    let list = get(&bench, ATELIER, &format!("{LIST}?sort=seen")).await;
+    let ids: Vec<_> = list["devices"].as_array().unwrap().iter().map(|device| device["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["4", "1", "3", "2"]);
+}
+
+#[tokio::test]
 async fn liste_filtree_et_paginee() {
     let bench = Bench::new();
     let db = bench.database.open();
@@ -239,6 +297,7 @@ const FULL_REPORT: &str = r#"{
         "pci_device_id": "0x1533", "speed_mbps": 1000, "link": "up", "mtu": 1500
     }],
     "gpus": [{"slot": "0000:03:00.0", "vendor": "Atelier Démo", "model": "Affichage intégré"}],
+    "boot_probe": {"available": true, "candidates": [{"device": "/dev/mmcblk0p1", "kind": "linux-os"}]},
     "display_probe": {"connectors": [{
         "connector": "HDMI-A-1", "status": "connected", "first_mode": "1920x1080",
         "modes_count": 4, "edid_bytes": 128
@@ -275,11 +334,13 @@ const FULL_REPORT: &str = r#"{
 fn scheduled_device(bench: &Bench) {
     let config = json!({
         "distro": "trixie", "codename": "trixie", "version_full": "13.7.0", "hostname": "atelier-04",
-        "_pending_action_id": 21,
+        "_pending_action_id": 21, "ansible_role": "base",
+        "admin_user_login": "demo", "root_login_mode": "disabled",
+        "admin_user_pubkeys": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif demo@atelier.invalid",
     });
     let db = bench.database.open();
     db.execute_batch(
-        "INSERT INTO settings(key,value) VALUES('pxe_enabled','on');
+        "INSERT INTO settings(key,value) VALUES('pxe_enabled','on'),('ansible_enabled','on');
          INSERT INTO presets(id,name,description,distro,admin_user_login)
            VALUES(1,'Debian 13 · Standard','Disque entier, accès SSH.','debian','demo');",
     )
@@ -556,10 +617,11 @@ async fn actions_selon_les_droits() {
         ("consultation", DevicesRead, &[][..]),
         ("modification", DevicesEdit, &["correct_status"]),
         ("suppression", DevicesDelete, &["delete"]),
-        ("alimentation", Power, &["reboot", "shutdown", "rediscover"]),
+        ("alimentation", Power, &["reboot", "shutdown", "rediscover", "identify"]),
         ("installation", Deploy, &["install", "cancel_install", "remove_reservation"]),
         ("diagnostic", Disks, &["disktest", "cancel_disktest"]),
         ("effacement", Wipe, &["wipe"]),
+        ("modeles", PresetsEdit, &["save_model"]),
     ] {
         let mut rights = vec![DevicesRead, right];
         rights.dedup_by(|a, b| a == b);

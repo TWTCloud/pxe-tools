@@ -17,6 +17,7 @@ Les init jobs ont **priorité absolue** sur les ansible jobs (pas de provisionin
 client tant que le serveur PXE n'est pas bootstrappé).
 """
 
+import base64
 import hashlib
 import grp
 import json
@@ -34,6 +35,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -701,25 +703,251 @@ def process_wizard_git_probe() -> None:
         db.execute("UPDATE settings SET value=? WHERE key=? AND value=?", (result, key, claimed))
 
 
-def _run_git(cmd, cwd: str, env: dict | None = None, log_lines: list[str] | None = None):
-    """CODE-05 — Wrapper subprocess git commun aux handlers preset push/pull.
+def _open_workspace(*, create: bool = False) -> tuple[int, bool]:
+    """Open WORKDIR one component at a time; also tell whether only root controls that path.
 
-    Insère `-c safe.directory=*` (le worker tourne en root mais WORKDIR est
-    owned par `ansible` UID différent — git 2.35+ refuse dubious ownership
-    sinon ; pas de risque sécu, on est dans un container isolé).
-    Loggue la commande + stdout + stderr dans log_lines (mutated in-place).
-    Retourne le CompletedProcess pour que le caller inspecte returncode.
+    A link is followed only where root alone can place one.
     """
-    if log_lines is None:
-        log_lines = []
-    full = ["git", "-c", "safe.directory=*"] + cmd[1:]
-    log_lines.append(f"[worker] $ git {' '.join(shlex.quote(c) for c in cmd[1:])}\n")
-    r = subprocess.run(full, cwd=cwd, capture_output=True, text=True, env=env)
-    if r.stdout:
-        log_lines.append(r.stdout if r.stdout.endswith("\n") else r.stdout + "\n")
-    if r.stderr:
-        log_lines.append(r.stderr if r.stderr.endswith("\n") else r.stderr + "\n")
-    return r
+    names = os.path.abspath(WORKDIR).split("/")[1:]
+    directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    private, links = True, 0
+    try:
+        while True:
+            info = os.fstat(directory)
+            shared = info.st_mode & 0o022
+            closed = info.st_uid == 0 and not shared
+            # In a sticky directory such as /tmp, others cannot replace what root created.
+            private = private and info.st_uid == 0 and (not shared or bool(names and info.st_mode & stat.S_ISVTX))
+            if not names:
+                return directory, private
+            name = names.pop(0)
+            try:
+                found = os.lstat(name, dir_fd=directory)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                os.mkdir(name, 0o755, dir_fd=directory)
+                found = os.lstat(name, dir_fd=directory)
+            if stat.S_ISLNK(found.st_mode):
+                links += 1
+                if not closed or links > 40:
+                    raise ValueError("Lien symbolique refusé dans le chemin du dépôt Ansible")
+                target = os.readlink(name, dir_fd=directory)
+                names = [part for part in target.split("/") if part not in ("", ".")] + names
+                if not target.startswith("/"):
+                    continue
+                following = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+            else:
+                following = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = following
+    except BaseException:
+        os.close(directory)
+        raise
+
+
+def _mount_points() -> set[str]:
+    with open("/proc/self/mountinfo") as mounts:
+        return {re.sub(r"\\([0-7]{3})", lambda code: chr(int(code[1], 8)), line.split()[4]) for line in mounts}
+
+
+def _require_owner(directory: int, uid: int, gid: int, name: str) -> None:
+    owner = os.fstat(directory).st_uid
+    if owner != uid:
+        raise ValueError(f"Le dépôt Ansible appartient au compte {owner} et non à {name} : lancer "
+                         f"« chown -R {uid}:{gid} {shlex.quote(WORKDIR)} » sur le serveur ou dans son conteneur")
+
+
+def _hand_over_workspace(directory: int, uid: int, gid: int) -> None:
+    """Give the account what an earlier version, running Git as root, left in its checkout.
+
+    Git left everything readable by all. Whatever root keeps private, mounts there or names
+    twice did not come from it and stays with root, like links.
+    """
+    top, mounted = os.path.realpath(f"/proc/self/fd/{directory}"), _mount_points()
+    device = os.fstat(directory).st_dev
+    if os.fstat(directory).st_uid == 0:
+        os.fchown(directory, uid, gid)
+    for place, folders, files, parent in os.fwalk(".", dir_fd=directory, follow_symlinks=False):
+        folders[:] = [name for name in folders if os.path.normpath(os.path.join(top, place, name)) not in mounted]
+        for name in folders + files:
+            try:
+                info = os.lstat(name, dir_fd=parent)
+                if info.st_uid != 0 or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                    continue
+                item = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            except OSError:
+                continue
+            try:
+                info = os.fstat(item)
+                if info.st_dev == device and info.st_uid == 0 and info.st_mode & 0o004 and (
+                        stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
+                    os.fchown(item, uid, gid)
+            except OSError as error:
+                logging.warning("Dépôt Ansible : propriétaire de %s inchangé : %s", name, error)
+            finally:
+                os.close(item)
+
+
+_handed_over: set[tuple[str, int]] = set()
+
+
+def _workspace_identity(*, create: bool = False, change: bool = False) -> tuple[dict, str | None]:
+    """The account that owns the Ansible checkout, and its home."""
+    # The console also reads the playbooks of this directory.
+    if os.geteuid() != 0:
+        return {"umask": 0o022}, None
+    # A native package always sets PXE_ANSIBLE_HOME, even without its optional Ansible module.
+    native = os.environ.get("PXE_ANSIBLE_MODE") == "system" or "PXE_ANSIBLE_HOME" in os.environ
+    name = "pxe-tools-ansible" if native else "ansible"
+    directory, private = _open_workspace(create=create)
+    try:
+        try:
+            home = pwd.getpwnam(name).pw_dir
+        except KeyError:
+            if not private:
+                raise ValueError("Compte Ansible local indisponible pour le dépôt Git") from None
+            return {"umask": 0o022}, None
+        uid, gid, options = ansible_execution_identity(name)
+        if (WORKDIR, uid) not in _handed_over:
+            _hand_over_workspace(directory, uid, gid)
+            _handed_over.add((WORKDIR, uid))
+        if change:
+            _require_owner(directory, uid, gid, name)
+        return {**options, "umask": 0o022}, home
+    finally:
+        os.close(directory)
+
+
+def _ssh_endpoint(url: str) -> tuple[str, str | None, str] | None:
+    """Destination, port and path that Git asks ssh for, or None for another protocol."""
+    match = re.fullmatch(r"ssh://((?:[^@/]+@)?(?:\[[^\]/]+\]|[^:/]+))(?::([0-9]*))?(/.+)", url)
+    if match:
+        destination, port, path = match.groups()
+        path = urllib.parse.unquote(path)
+        return re.sub(r"[\[\]]", "", destination), port, path[1:] if path.startswith("/~") else path
+    match = re.fullmatch(r"(git@[A-Za-z0-9._-]+):(.+)", url)
+    return (match[1], None, match[2]) if match else None
+
+
+@contextmanager
+def _ssh_access(url: str, options: dict):
+    """Let the checkout's account read `url` over SSH while the key stays with root.
+
+    Yields the environment for Git. Only reading this repository is possible.
+    """
+    endpoint = _ssh_endpoint(url)
+    if endpoint is None:
+        yield {}
+        return
+    destination, port, path = endpoint
+    quoted = "'" + path.replace("'", "'\\''").replace("!", "'\\!'") + "'"
+    command = [*shlex.split(_git_ssh_cmd()), "-o", "SendEnv=GIT_PROTOCOL", *(["-p", port] if port else []),
+               "--", destination, "git-upload-pack " + quoted]
+
+    # The account may open connections and leave them silent, or keep a transport running.
+    closed, places, transports = threading.Event(), threading.BoundedSemaphore(8), []
+
+    def answer(connection: socket.socket) -> None:
+        try:
+            relay(connection)
+        except OSError:
+            pass
+        finally:
+            places.release()
+
+    def relay(connection: socket.socket) -> None:
+        with connection:
+            connection.settimeout(5)
+            message, descriptors, _, _ = socket.recv_fds(connection, 65536, 3)
+            try:
+                asked, service = json.loads(message)
+                if len(descriptors) != 3 or asked != destination or shlex.split(service) != ["git-upload-pack", path]:
+                    raise ValueError("unexpected repository")
+                process = subprocess.Popen(command, stdin=descriptors[0], stdout=descriptors[1],
+                                           stderr=descriptors[2], env={**os.environ, "GIT_PROTOCOL": "version=2"})
+                transports.append(process)
+                if closed.is_set():
+                    process.kill()
+            except (OSError, ValueError, TypeError):
+                connection.sendall(b"128")
+                return
+            finally:
+                for descriptor in descriptors:
+                    os.close(descriptor)
+            connection.sendall(str(process.wait() & 0xff).encode())
+
+    def listen(listener: socket.socket) -> None:
+        while True:
+            places.acquire()
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                places.release()
+                if closed.wait(0.1):
+                    return
+                continue
+            threading.Thread(target=answer, args=(connection,), daemon=True).start()
+
+    with tempfile.TemporaryDirectory(prefix="pxe-git-") as directory, socket.socket(socket.AF_UNIX) as listener:
+        address = os.path.join(directory, "ssh")
+        listener.bind(address)
+        os.chmod(address, 0o600)
+        if "user" in options:
+            os.chmod(directory, 0o711)
+            os.chown(address, options["user"], options["group"])
+        listener.listen()
+        threading.Thread(target=listen, args=(listener,), daemon=True).start()
+        try:
+            yield {"PXE_GIT_SSH_SOCKET": address, "GIT_SSH_VARIANT": "ssh",
+                   "GIT_SSH_COMMAND": shlex.join([sys.executable, _WORKSPACE_HELPER, "--ssh"])}
+        finally:
+            closed.set()
+            # Closing a socket does not wake a thread blocked in accept().
+            with suppress(OSError):
+                listener.shutdown(socket.SHUT_RDWR)
+            for process in list(transports):
+                process.kill()
+
+
+_WORKSPACE_HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "repository_scope.py")
+# Seconds left to the account, which could otherwise hold the worker: a transfer may be long.
+_WORKSPACE_DELAY, _WORKSPACE_TRANSFER = 120, 1800
+
+
+def _workspace(operation: str, *, log_lines: list[str] | None = None, **arguments):
+    """Run one operation of repository_scope.py in the checkout, as the account that owns it."""
+    try:
+        options, home = _workspace_identity(
+            create=operation == "clone", change=operation in ("clone", "pull", "commit"))
+    except (OSError, RuntimeError) as error:
+        raise ValueError(str(error)) from error
+    env = {key: value for key, value in os.environ.items()
+           if key in ("PATH", "LANG", "HOME", "SSL_CERT_FILE", "SSL_CERT_DIR")
+           or key.startswith("GIT_") or key.lower().endswith("_proxy")}
+    env.pop("GIT_SSH", None)
+    env.pop("GIT_SSH_COMMAND", None)
+    env.update(GIT_TERMINAL_PROMPT="0", PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1")
+    if home:
+        env["HOME"] = home
+    try:
+        with _ssh_access(db_setting("ansible_repo_url", "").strip(), options) as access:
+            result = subprocess.run(
+                [sys.executable, _WORKSPACE_HELPER], cwd="/", env={**env, **access},
+                input=json.dumps({"operation": operation, "workdir": WORKDIR, "arguments": arguments}),
+                capture_output=True, text=True,
+                timeout=_WORKSPACE_TRANSFER if operation in ("clone", "pull") else _WORKSPACE_DELAY, **options)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"Dépôt Ansible : aucune réponse à temps pour l’opération « {operation} »") from None
+    try:
+        answer = json.loads(result.stdout)
+        if log_lines is not None:
+            log_lines += answer["log"]
+        if "error" in answer:
+            raise ValueError(answer["error"])
+        return answer["result"]
+    except (KeyError, TypeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Opération impossible dans le dépôt Ansible (rc={result.returncode})") from error
 
 
 def _repository_scope_module():
@@ -735,8 +963,7 @@ def _repository_profile(path: str | None = None) -> dict | None:
     path = db_setting("ansible_repo_profile", "").strip() if path is None else path
     if not path:
         return None
-    return _repository_scope_module().load_profile(
-        WORKDIR, path, env={**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd()})
+    return _workspace("profile", profile_path=path)
 
 
 def _preset_relative_directory() -> str:
@@ -768,103 +995,17 @@ def _legacy_repository_guard() -> None:
         raise ValueError("Clone filtré conservé ; préparer un clone complet contrôlé avant de retirer le profil PXE")
 
 
-def _safe_preset_target(relative: str, env: dict, *, writing: bool = False) -> str:
-    """Profile output must never follow or replace someone else's local file."""
-    root = os.path.realpath(WORKDIR)
-    target = os.path.join(WORKDIR, relative)
-    if os.path.commonpath([root, os.path.realpath(target)]) != root:
-        raise ValueError("Cible du modèle hors du dépôt")
-    current = WORKDIR
-    for part in relative.split('/'):
-        current = os.path.join(current, part)
-        if os.path.islink(current):
-            raise ValueError("Lien symbolique interdit dans le dossier des modèles")
-    if os.path.lexists(target) and not os.path.isfile(target):
-        raise ValueError("La cible du modèle n’est pas un fichier ordinaire")
-    if writing and db_setting("ansible_repo_profile", "").strip():
-        if os.path.exists(target):
-            tracked = subprocess.run(["git", "-c", "safe.directory=*", "ls-files", "--error-unmatch", "--", relative],
-                                     cwd=WORKDIR, env=env, capture_output=True)
-            if tracked.returncode != 0:
-                raise ValueError("Fichier local non suivi conservé ; publication refusée")
-        ignored = subprocess.run(["git", "-c", "safe.directory=*", "check-ignore", "--quiet", "--", relative],
-                                 cwd=WORKDIR, env=env, capture_output=True)
-        if ignored.returncode == 0:
-            raise ValueError("Fichier local ignoré conservé ; publication refusée")
-    return target
+def _fetched_document(relative: str, names: set[str]) -> bytes | None:
+    remote = _workspace("fetched", relative=relative, names=sorted(names))
+    return None if remote is None else base64.b64decode(remote)
 
 
-def _preset_file_name(contents: bytes) -> str | None:
-    try:
-        payload = json.loads(contents)
-    except (ValueError, RecursionError):
-        return None
-    if isinstance(payload, dict) and isinstance(payload.get("name"), str):
-        return payload["name"]
-    return None
-
-
-def _check_preset_file_name(relative: str, actual: str | None, accepted: set[str | None]) -> None:
-    if actual is None or actual not in accepted:
-        raise ValueError(
-            f"Collision de nom : {relative} appartient à un autre modèle "
-            "ou son nom est illisible. Fichier conservé."
-        )
-
-
-def _check_preset_git_names(directory: str, relative: str, names: set[str], env: dict) -> bytes | None:
-    """Protect the fetched tree even if a failed publication left HEAD ahead."""
-    def git(*args: str) -> bytes:
-        return subprocess.run(
-            ["git", "-c", "safe.directory=*", "--literal-pathspecs", *args],
-            cwd=WORKDIR, env=env, capture_output=True, check=True,
-        ).stdout
-
-    def read_name(revision: str, path: str) -> str | None:
-        return _preset_file_name(git("cat-file", "blob", f"{revision}:{path}"))
-
-    fetched = git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
-    remote = None
-    if git("ls-tree", "-z", fetched, "--", relative):
-        remote = git("cat-file", "blob", f"{fetched}:{relative}")
-        _check_preset_file_name(relative, _preset_file_name(remote), names)
-
-    # A retry publishes the whole local HEAD, including earlier commits.
-    modified = git("diff", "--name-only", "--no-renames", "--diff-filter=MT", "-z",
-                   fetched, "HEAD", "--", directory)
-    for path in os.fsdecode(modified).split("\0"):
-        if path != relative and path.endswith(".json") and os.path.dirname(path) == directory:
-            _check_preset_file_name(path, read_name(fetched, path), {read_name("HEAD", path)})
-    return remote
-
-
-@contextmanager
-def _preset_file_change(
-    relative: str, env: dict, log_lines: list[str], *, expected_names: set[str] | None = None
-):
-    target = _safe_preset_target(relative, env, writing=True)
-    original = None
-    original_mode = None
-    if os.path.isfile(target):
-        with open(target, 'rb') as source:
-            original = source.read()
-        original_mode = os.stat(target).st_mode & 0o777
-        if expected_names is not None:
-            _check_preset_file_name(relative, _preset_file_name(original), expected_names)
-    try:
-        yield target
-    except BaseException:
-        # Only this job's path was staged; a committed failed push stays ahead
-        # because the actual push happens after this compensated transaction.
-        _run_git(['git', 'reset', '-q', 'HEAD', '--', relative], WORKDIR, env, log_lines)
-        if original is None:
-            if os.path.lexists(target):
-                os.unlink(target)
-        else:
-            with open(target, 'wb') as output:
-                output.write(original)
-            os.chmod(target, original_mode)
-        raise
+def _commit_document(relative: str, document: bytes | None, message: str, log_lines: list[str],
+                     *, names: set[str] | None = None) -> None:
+    _workspace("commit", log_lines=log_lines, relative=relative, message=message,
+               document=None if document is None else base64.b64encode(document).decode(),
+               scoped=bool(db_setting("ansible_repo_profile", "").strip()),
+               names=None if names is None else sorted(names))
 
 
 # Empreinte de chaque modèle au dernier échange réussi avec GitHub (push ou import).
@@ -931,15 +1072,15 @@ def _preset_has_unpublished_changes(db, row) -> bool:
 
 
 
-def _push_preset_repository(env: dict, log_lines: list[str]) -> None:
+def _push_preset_repository(log_lines: list[str]) -> None:
+    """Publish the local commits from a private repository: the key and token never reach the checkout."""
     branch = _verify_repository_remote(push=True)
-    def run_git(cmd, env=None):
-        return _run_git(cmd, WORKDIR, env, log_lines)
+    url = db_setting("ansible_repo_url", "").strip()
+    env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd(), "GIT_TERMINAL_PROMPT": "0"}
 
     # Push : la clé de déploiement SSH est souvent en lecture seule.
-    # On override l'URL avec HTTPS + PAT GitHub si dispo en DB.
-    push_url = None
-    gh_token = None
+    # On publie en HTTPS avec le jeton GitHub s'il est enregistré.
+    destination, credentials = "origin", []
     gh_token_enc = db_setting("github_push_token", "")
     if gh_token_enc:
         try:
@@ -947,59 +1088,63 @@ def _push_preset_repository(env: dict, log_lines: list[str]) -> None:
             from crypto import decrypt as crypto_decrypt
             gh_token = crypto_decrypt(gh_token_enc)
             gh_user = db_setting("github_push_user", "") or "x-access-token"
-            # Récup remote URL existante (SSH format git@github.com:owner/repo.git)
-            remote_r = subprocess.run(
-                ["git", "-c", "safe.directory=*", "remote", "get-url", "origin"],
-                cwd=WORKDIR, capture_output=True, text=True,
-            )
-            remote_url = remote_r.stdout.strip()
             log_lines.append("[worker] Authentification de publication Git préparée\n")
             # Conversion SSH → HTTPS. Couvre :
             #   - SCP : git@host:owner/repo.git
             #   - URL : ssh://git@host[:port]/owner/repo.git
-            m = re.match(r"^(?:ssh://)?git@([^:/]+)(?::\d+)?[:/](.+?)(?:\.git)?$", remote_url)
+            m = re.match(r"^(?:ssh://)?git@([^:/]+)(?::\d+)?[:/](.+?)(?:\.git)?$", url)
             if m:
-                host, owner_repo = m.group(1), m.group(2)
-                if host not in {"github.com", "ssh.github.com"}:
+                # ssh.github.com:443 est un alias SSH-over-HTTPS de github.com.
+                if m[1] not in {"github.com", "ssh.github.com"}:
                     raise ValueError("Le jeton GitHub ne peut pas être envoyé à cet hôte")
-                # ssh.github.com:443 est un alias SSH-over-HTTPS — pour le push HTTPS
-                # on cible le host HTTPS canonique github.com (sans le préfixe ssh.).
-                https_host = "github.com" if host in {"github.com", "ssh.github.com"} else host
-                push_url = f"https://{gh_user}:{gh_token}@{https_host}/{owner_repo}.git"
-                log_lines.append(f"[worker] push via HTTPS+PAT (user={gh_user}, host={https_host})\n")
+                destination = f"https://github.com/{m[2]}.git"
+                env.update(PXE_GIT_PUSH_USER=gh_user, PXE_GIT_PUSH_TOKEN=gh_token)
+                credentials = [
+                    "-c", "credential.helper=",
+                    "-c", "credential.https://github.com.helper=!f() { test \"$1\" = get || exit 0; "
+                          "printf 'username=%s\\npassword=%s\\n' \"$PXE_GIT_PUSH_USER\" \"$PXE_GIT_PUSH_TOKEN\"; }; f",
+                ]
+                log_lines.append(f"[worker] push via HTTPS+PAT (user={gh_user}, host=github.com)\n")
             else:
-                log_lines.append(f"[worker] remote URL non parseable, fallback git push\n")
+                log_lines.append("[worker] remote URL non parseable, fallback git push\n")
         except Exception as e:
             raise RuntimeError(f"Authentification GitHub impossible ({type(e).__name__})") from e
 
-    if push_url:
-        # The SSH-to-HTTPS conversion creates a second URL that Git could
-        # rewrite independently of origin. Do not risk sending the GitHub
-        # token to a host selected by url.*.insteadOf/pushInsteadOf.
-        rewrites = subprocess.run(
-            ['git', '-c', 'safe.directory=*', '-C', WORKDIR, 'config', '--get-regexp',
-             r'^url\..*\.(insteadof|pushinsteadof)$'],
-            capture_output=True, text=True, timeout=10,
-        )
-        if rewrites.returncode != 1:
-            raise RuntimeError('Publication avec jeton refusée : réécritures Git présentes ou impossibles à vérifier')
-        # Push explicite vers URL HTTPS+PAT, on évite de log l'URL (contient le token)
-        push_cmd = ["git", "-c", "safe.directory=*", "push", push_url, f"HEAD:refs/heads/{branch}"]
-        log_lines.append("[worker] $ git push <https://***:***@host/owner/repo.git> HEAD\n")
-        r = subprocess.run(push_cmd, cwd=WORKDIR, capture_output=True, text=True)
-        if r.stdout:
-            safe_stdout = r.stdout.replace(gh_token, "***") if gh_token else r.stdout
-            log_lines.append(safe_stdout if safe_stdout.endswith("\n") else safe_stdout + "\n")
-        if r.stderr:
-            # Masque le token si présent dans stderr
-            safe_stderr = r.stderr.replace(gh_token, "***") if gh_token else r.stderr
-            log_lines.append(safe_stderr if safe_stderr.endswith("\n") else safe_stderr + "\n")
-        if r.returncode != 0:
-            raise RuntimeError(f"git push (HTTPS+PAT) a échoué (rc={r.returncode})")
-    else:
-        r = run_git(["git", "push", "origin", f"HEAD:refs/heads/{branch}"], env=env)
-        if r.returncode != 0:
-            raise RuntimeError(f"git push a échoué (rc={r.returncode})")
+    with tempfile.TemporaryDirectory(prefix="pxe-git-push-") as temporary:
+        def git(*args: str) -> str:
+            result = subprocess.run(["git", "-C", temporary, *args], env=env, capture_output=True, text=True)
+            if result.returncode != 0:
+                name = "push" if "push" in args else "fetch" if "fetch" in args else args[0]
+                if name == "push":
+                    log_lines.append(result.stderr if result.stderr.endswith("\n") else result.stderr + "\n")
+                raise RuntimeError(f"git {name} a échoué (rc={result.returncode})")
+            return result.stdout
+
+        git("init", "-q", "--bare")
+        git("config", "remote.origin.url", url)
+        git("fetch", "-q", "--no-tags", "--filter=blob:none", "origin", f"+refs/heads/{branch}:refs/heads/published")
+        published = git("rev-parse", "refs/heads/published").strip()
+        outgoing = _workspace("outgoing", base=published)
+        if outgoing is None:
+            log_lines.append("[worker] dépôt distant déjà à jour\n")
+            return
+        bundle = os.path.join(temporary, "outgoing.bundle")
+        with open(bundle, "wb") as output:
+            output.write(base64.b64decode(outgoing))
+        git("-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", bundle, "HEAD:refs/heads/outgoing")
+        if credentials:
+            # The SSH-to-HTTPS conversion creates a second URL that Git could
+            # rewrite independently of origin. Do not risk sending the GitHub
+            # token to a host selected by url.*.insteadOf/pushInsteadOf.
+            rewrites = subprocess.run(
+                ["git", "-C", temporary, "config", "--get-regexp", r"^url\..*\.(insteadof|pushinsteadof)$"],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            if rewrites.returncode != 1:
+                raise RuntimeError("Publication avec jeton refusée : réécritures Git présentes ou impossibles à vérifier")
+        log_lines.append(f"[worker] $ git push {destination} HEAD:refs/heads/{branch}\n")
+        git(*credentials, "push", destination, f"refs/heads/outgoing:refs/heads/{branch}")
+
 
 def run_preset_push_github(job: dict) -> None:
     """Pousse un preset (JSON dump du row DB) dans le dossier déclaré par le
@@ -1025,10 +1170,6 @@ def run_preset_push_github(job: dict) -> None:
             append_init_log(job_id, "".join(log_lines))
             log_lines.clear()
 
-    # CODE-05 : factorisation _run_git module-level (cf. en haut du fichier).
-    def run_git(cmd, env=None):
-        return _run_git(cmd, WORKDIR, env, log_lines)
-
     try:
         with db_connect() as db:
             row = db.execute("SELECT * FROM presets WHERE id=?", (preset_id,)).fetchone()
@@ -1041,8 +1182,6 @@ def run_preset_push_github(job: dict) -> None:
 
         if not os.path.isdir(os.path.join(WORKDIR, ".git")):
             raise RuntimeError(f"repo ansible non cloné dans {WORKDIR} — vérifier ansible_repo_url + bootstrap")
-
-        env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd()}
 
         _pull_preset_repository(log_lines)
         branch = _verify_repository_remote(push=True)
@@ -1058,7 +1197,7 @@ def run_preset_push_github(job: dict) -> None:
                 "SELECT value FROM settings WHERE key = ?", (f"preset_sync_name:{preset_id}",)
             ).fetchone()
         owner_names = {name, previous["value"]} if previous else {name}
-        remote = _check_preset_git_names(preset_directory, rel_path, owner_names, env)
+        remote = _fetched_document(rel_path, owner_names)
         outgoing = json.dumps(preset, indent=2, sort_keys=True, default=str).encode()
         document = _preset_git_document(rel_path, branch, remote)
         with db_connect() as db:
@@ -1084,25 +1223,8 @@ def run_preset_push_github(job: dict) -> None:
                 )
         if not matches:
             return
-        with _preset_file_change(rel_path, env, log_lines, expected_names=owner_names) as target:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "wb") as f:
-                f.write(outgoing)
-            log_lines.append(f"[worker] wrote {rel_path} ({os.path.getsize(target)} bytes)\n")
-            update_init_job(job_id, progress_percent=50, updated_at=now())
-
-            r = run_git(["git", "add", rel_path])
-            if r.returncode != 0:
-                raise RuntimeError(f"git add a échoué (rc={r.returncode})")
-
-            diff = subprocess.run(["git", "-c", "safe.directory=*", "diff", "--cached", "--quiet"], cwd=WORKDIR)
-            if diff.returncode == 0:
-                log_lines.append("[worker] aucun nouveau changement à committer (preset identique au repo)\n")
-            else:
-                r = run_git(["git", "-c", "user.name=PXE Tools", "-c", "user.email=pxe-tools@example.invalid", "commit", "-m", f"preset: backup {slug} from PXE Tools"])
-                if r.returncode != 0:
-                    raise RuntimeError(f"git commit a échoué (rc={r.returncode})")
-
+        update_init_job(job_id, progress_percent=50, updated_at=now())
+        _commit_document(rel_path, outgoing, f"preset: backup {slug} from PXE Tools", log_lines, names=owner_names)
         update_init_job(job_id, progress_percent=80, updated_at=now())
         flush_log()
 
@@ -1111,7 +1233,7 @@ def run_preset_push_github(job: dict) -> None:
         # read-only par exemple). `git push` est no-op si déjà à jour.
         # CODE-06 : `if True:` retiré (artefact dev).
 
-        _push_preset_repository(env, log_lines)
+        _push_preset_repository(log_lines)
 
         with db_connect() as db:
             _remember_preset_sync(db, preset_id, preset, rel_path, outgoing)
@@ -1143,24 +1265,11 @@ def run_preset_delete_github(job: dict) -> None:
     try:
         if not os.path.isdir(os.path.join(WORKDIR, ".git")):
             raise RuntimeError("Dépôt Ansible absent")
-        env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd()}
         _pull_preset_repository(log_lines)
         _verify_repository_remote(push=True)
         rel_path = f"{_preset_relative_directory()}/{slug}.json"
-        with _preset_file_change(rel_path, env, log_lines) as target:
-            if os.path.isfile(target):
-                os.unlink(target)
-                if _run_git(["git", "add", "-u", "--", rel_path], WORKDIR, env, log_lines).returncode != 0:
-                    raise RuntimeError("git add a échoué")
-                staged = _run_git(["git", "diff", "--cached", "--quiet"], WORKDIR, env, log_lines)
-                if staged.returncode == 1:
-                    if _run_git(["git", "-c", "user.name=PXE Tools", "-c",
-                                 "user.email=pxe-tools@example.invalid", "commit", "-m",
-                                 f"preset: remove {slug} from PXE Tools"], WORKDIR, env, log_lines).returncode != 0:
-                        raise RuntimeError("git commit a échoué")
-                elif staged.returncode != 0:
-                    raise RuntimeError("git diff a échoué")
-        _push_preset_repository(env, log_lines)
+        _commit_document(rel_path, None, f"preset: remove {slug} from PXE Tools", log_lines)
+        _push_preset_repository(log_lines)
         update_init_job(job_id, status="success", ended_at=now(), updated_at=now(),
                         progress_percent=100, message=f"Modèle {slug} supprimé de GitHub")
     except Exception as e:
@@ -1196,10 +1305,6 @@ def run_preset_pull_github(job: dict) -> None:
         if log_lines:
             append_init_log(job_id, "".join(log_lines))
             log_lines.clear()
-
-    # CODE-05 : factorisation _run_git module-level.
-    def run_git(cmd, env=None):
-        return _run_git(cmd, WORKDIR, env, log_lines)
 
     try:
         if job_type not in ("preset:pull_github", "preset:pull_github:autoseed"):
@@ -1246,7 +1351,6 @@ def run_preset_pull_github(job: dict) -> None:
                 f"repo ansible non cloné dans {WORKDIR} — vérifier bootstrap_ansible_workspace"
             )
 
-        env = {**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd()}
         _pull_preset_repository(log_lines)
         update_init_job(job_id, progress_percent=25, updated_at=now())
         flush_log()
@@ -1254,19 +1358,20 @@ def run_preset_pull_github(job: dict) -> None:
         profile_path = db_setting("ansible_repo_profile", "").strip()
         profile = _repository_profile(profile_path)
         preset_directory = profile["presets_path"] if profile else "host_vars"
-        host_vars_dir = os.path.join(WORKDIR, preset_directory)
         if target_id is not None:
             slug = re.sub(r"[^a-z0-9-]+", "-", target_name.lower()).strip("-") or f"preset-{target_id}"
             relative = f"{preset_directory}/{slug}.json"
             branch = _verify_repository_remote()
-            remote = _check_preset_git_names(preset_directory, relative, target_names, env)
+            remote = _fetched_document(relative, target_names)
             current = _preset_git_document(relative, branch, remote)
             if any(document[key] != current[key] for key in ("relative", "branch", "repository")):
                 raise RuntimeError("Le chemin du modèle ou le dépôt Git a changé")
             if remote is None:
                 raise RuntimeError("Le modèle est introuvable dans Git")
-            files = [f"{slug}.json"]
-        elif not os.path.isdir(host_vars_dir):
+            files = [{"name": f"{slug}.json"}]
+        else:
+            files = _workspace("documents", directory=preset_directory, scoped=bool(profile_path))
+        if files is None:
             if pending:
                 raise RuntimeError("Amorçage incomplet : dossier des modèles absent")
             log_lines.append(f"[worker] aucun dossier {preset_directory}/ dans le repo, rien à importer\n")
@@ -1276,18 +1381,6 @@ def run_preset_pull_github(job: dict) -> None:
                             message=f"Aucun {preset_directory}/ dans le repo")
             return
 
-        elif profile_path:
-            tracked = subprocess.run(["git", "-c", "safe.directory=*", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", preset_directory],
-                                     cwd=WORKDIR, env=env, capture_output=True, text=True)
-            if tracked.returncode != 0:
-                raise RuntimeError("Impossible de lire les modèles suivis dans Git")
-            files = sorted(os.path.basename(path) for path in tracked.stdout.split('\0')
-                           if path.endswith('.json') and os.path.dirname(path) == preset_directory)
-            for fname in files:
-                _safe_preset_target(f"{preset_directory}/{fname}", env)
-        else:
-            files = sorted(f for f in os.listdir(host_vars_dir)
-                           if f.endswith(".json") and os.path.isfile(os.path.join(host_vars_dir, f)))
         if not files:
             if pending:
                 raise RuntimeError("Amorçage incomplet : aucun modèle dans le dépôt")
@@ -1323,8 +1416,8 @@ def run_preset_pull_github(job: dict) -> None:
         unchanged = 0
         failed = 0
         skipped = 0
-        for idx, fname in enumerate(files, start=1):
-            path = os.path.join(host_vars_dir, fname)
+        for idx, entry in enumerate(files, start=1):
+            fname = entry["name"]
             slug = fname[:-5]
             with db_connect() as db:
                 deleting = db.execute(
@@ -1345,13 +1438,11 @@ def run_preset_pull_github(job: dict) -> None:
                 if target_id is not None:
                     source_bytes = remote
                 else:
-                    # Read the fetched document so an unpublished local commit
-                    # never becomes the recorded parent of an import.
-                    source_bytes = subprocess.run(
-                        ["git", "-c", "safe.directory=*", "cat-file", "blob",
-                         f"FETCH_HEAD:{preset_directory}/{fname}"],
-                        cwd=WORKDIR, env=env, capture_output=True, check=True,
-                    ).stdout
+                    if entry["document"] is None:
+                        skipped += 1
+                        log_lines.append(f"[worker]   {fname} → absent du dépôt distant\n")
+                        continue
+                    source_bytes = base64.b64decode(entry["document"])
                 payload = json.loads(source_bytes)
                 if target_id is None and not is_autoseed and isinstance(payload, dict):
                     imported_name = payload.get("name")
@@ -1380,10 +1471,6 @@ def run_preset_pull_github(job: dict) -> None:
                             f"[worker]   {fname} → import ignoré : le modèle a été modifié localement "
                             "sans être publié sur GitHub (l'enregistrer dans l'interface le publie)\n")
                         continue
-            except subprocess.CalledProcessError:
-                skipped += 1
-                log_lines.append(f"[worker]   {fname} → absent du dépôt distant\n")
-                continue
             except (ValueError, AttributeError):
                 pass  # Le CLI d'import remontera l'erreur du fichier invalide.
             if rust_guided:
@@ -1402,13 +1489,16 @@ def run_preset_pull_github(job: dict) -> None:
                 else:
                     r = subprocess.CompletedProcess(command, 2, stderr="Modèle JSON invalide.")
             elif target_id is None:
-                # The legacy importer takes a file path; only import when it
-                # still has the same contents as the fetched document.
-                with open(path, "rb") as source:
-                    if source.read() != source_bytes:
-                        skipped += 1
-                        continue
-                r = import_preset(path, create_only=True) if is_autoseed else import_preset(path)
+                # The legacy importer takes a file path; only import when the
+                # local file still has the contents of the fetched document.
+                if not entry["current"]:
+                    skipped += 1
+                    continue
+                with tempfile.TemporaryDirectory(prefix="pxe-preset-") as temporary:
+                    path = os.path.join(temporary, fname)
+                    with open(path, "wb") as output:
+                        output.write(source_bytes)
+                    r = import_preset(path, create_only=True) if is_autoseed else import_preset(path)
             else:
                 raise RuntimeError("Le choix de la version Git nécessite la console Rust")
             if r.returncode == 0:
@@ -2083,8 +2173,7 @@ def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: s
         with db_connect() as db:
             required = approval_required(db)
         if required:
-            current = _repository_scope_module().approved_sources(
-                WORKDIR, db_setting("ansible_repo_profile", "").strip())
+            current = _workspace("sources", profile_path=db_setting("ansible_repo_profile", "").strip())
             with db_connect() as db:
                 approved = standing_workspace(db, role, current, extra_vars)
     except UnapprovedVariables:
@@ -2226,12 +2315,8 @@ def run_ansible_repo_pull_job(job: dict) -> None:
 
     def _head_sha() -> str:
         try:
-            r = subprocess.run(
-                ["git", "-c", "safe.directory=*", "-C", WORKDIR, "rev-parse", "HEAD"],
-                capture_output=True, text=True, timeout=10,
-            )
-            return r.stdout.strip() if r.returncode == 0 else ""
-        except (subprocess.TimeoutExpired, OSError):
+            return _workspace("head")
+        except (ValueError, OSError):
             return ""
 
     sha_before = _head_sha()
@@ -2255,17 +2340,13 @@ def run_ansible_repo_pull_job(job: dict) -> None:
     elif sha_before and sha_after:
         # Compte les commits récupérés via git log --oneline
         try:
-            r = subprocess.run(
-                ["git", "-c", "safe.directory=*", "-C", WORKDIR, "log", "--oneline",
-                 f"{sha_before}..{sha_after}"],
-                capture_output=True, text=True, timeout=10,
-            )
-            n_commits = len([l for l in r.stdout.splitlines() if l.strip()]) if r.returncode == 0 else 0
-        except (subprocess.TimeoutExpired, OSError):
-            n_commits = 0
+            commits = _workspace("history", since=sha_before)
+        except (ValueError, OSError):
+            commits = ""
+        n_commits = len([line for line in commits.splitlines() if line.strip()])
         if n_commits > 0:
             summary = f"{n_commits} commit(s) récupéré(s) ({sha_before[:7]} → {sha_after[:7]})"
-            _log(f"\n[worker] {summary}\n{r.stdout}")
+            _log(f"\n[worker] {summary}\n{commits}")
         else:
             summary = f"Mise à jour : {sha_before[:7]} → {sha_after[:7]}"
     else:
@@ -2384,54 +2465,29 @@ def fetch_pending_ansible(installation_id: int | None = None) -> dict | None:
 # ============================================================================
 
 def _verify_repository_remote(*, push: bool = False) -> str:
-    """Require the effective origin and current branch selected by the operator.
-
-    Git expands insteadOf/pushInsteadOf in get-url. Do not log URLs or stderr:
-    an old checkout may contain credentials. No checkout or config is modified.
-    """
+    """Require the effective origin and current branch selected by the operator."""
     expected = db_setting('ansible_repo_url', '').strip()
     branch = db_setting('ansible_repo_branch', 'main').strip() or 'main'
     if not expected:
         raise ValueError('Aucun dépôt Git configuré pour cette opération')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,254}', branch):
         raise ValueError('Branche Git configurée invalide')
-    def git(*args):
-        try:
-            result = subprocess.run(['git', '-c', 'safe.directory=*', '-C', WORKDIR, *args],
-                                    capture_output=True, text=True, timeout=10, check=True)
-            return result.stdout.splitlines()
-        except (OSError, subprocess.SubprocessError, UnicodeError) as error:
-            raise ValueError('Dépôt Git, branche ou origine impossible à vérifier') from error
-    if git('check-ref-format', '--branch', branch) != [branch]:
-        raise ValueError('Branche Git configurée invalide')
-    if git('symbolic-ref', '--quiet', '--short', 'HEAD') != [branch]:
-        raise ValueError('La branche du clone diffère de la branche configurée ; clone conservé')
-    if git('remote', 'get-url', '--all', 'origin') != [expected]:
-        raise ValueError('L’origine du clone diffère de l’URL configurée ; clone conservé')
-    if push and git('remote', 'get-url', '--push', '--all', 'origin') != [expected]:
-        raise ValueError('La destination de publication diffère de l’URL configurée ; clone conservé')
+    _workspace("verify", url=expected, branch=branch, push=push)
     return branch
 
 
 def git_pull_workdir(log_callback) -> tuple[bool, str]:
-    """Update the configured checkout; callers refuse execution after failure.
-
-    safe.directory=* contourne git>=2.35 "dubious ownership" (worker root +
-    WORKDIR owned by ansible uid 1000).
-    """
+    """Update the configured checkout; callers refuse execution after failure."""
     try:
         branch = _verify_repository_remote()
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         message = f"[worker] Synchronisation du dépôt refusée : {error}\n"
         log_callback(message)
         return False, message
     profile_path = db_setting("ansible_repo_profile", "").strip()
     if profile_path:
         try:
-            profile = _repository_scope_module().pull_scoped(
-                WORKDIR, branch=branch,
-                profile_path=profile_path,
-                env={**os.environ, "GIT_SSH_COMMAND": _git_ssh_cmd()})
+            profile = _workspace("pull", branch=branch, profile_path=profile_path)
             message = (f"[worker] Profil {profile['name']} actualisé : "
                        f"{len(profile['paths'])} chemins, modèles dans {profile['presets_path']}\n")
             log_callback(message)
@@ -2446,19 +2502,14 @@ def git_pull_workdir(log_callback) -> tuple[bool, str]:
         message = f"[worker] Actualisation du dépôt refusée : {error}\n"
         log_callback(message)
         return False, message
-    git_ssh_cmd = _git_ssh_cmd()
-    pull = subprocess.run(
-        ["git", "-c", "safe.directory=*", "-C", WORKDIR, "pull", "--ff-only", "origin", f"refs/heads/{branch}"],
-        env={**os.environ, "GIT_SSH_COMMAND": git_ssh_cmd},
-        capture_output=True,
-        text=True,
-    )
-    if pull.returncode == 0:
-        log_callback(f"[worker] git pull OK\n{pull.stdout}\n")
-        return (True, pull.stdout)
-    message = "[worker] Échec de synchronisation Git ; le clone est conservé.\n"
-    log_callback(message)
-    return (False, message)
+    try:
+        report = _workspace("pull", branch=branch, profile_path="")
+    except (OSError, ValueError):
+        message = "[worker] Échec de synchronisation Git ; le clone est conservé.\n"
+        log_callback(message)
+        return False, message
+    log_callback(f"[worker] git pull OK\n{report}\n")
+    return True, report
 
 
 def playbook_command(executable: str, playbook: str, hostname: str, target_user: str,
@@ -2547,9 +2598,9 @@ def ansible_home() -> str:
     return '/var/lib/pxe-tools-ansible/home' if os.environ.get('PXE_ANSIBLE_MODE') == 'system' else '/home/ansible'
 
 
-def ansible_execution_identity() -> tuple[int, int, dict]:
+def ansible_execution_identity(name: str | None = None) -> tuple[int, int, dict]:
     """The optional runtime and playbooks run as the non-root appliance account."""
-    name = 'pxe-tools-ansible' if os.environ.get('PXE_ANSIBLE_MODE') == 'system' else 'ansible'
+    name = name or ('pxe-tools-ansible' if os.environ.get('PXE_ANSIBLE_MODE') == 'system' else 'ansible')
     try:
         account = pwd.getpwnam(name)
         dedicated_group = grp.getgrnam(name).gr_gid
@@ -2749,7 +2800,7 @@ def publish_ansible_runtime_status() -> None:
     if (scope[2].strip() and db_setting("ansible_approved_sources") == "on"
             and "playbooks" in status):
         try:
-            candidate = _repository_scope_module().approved_sources(WORKDIR, scope[2].strip())
+            candidate = _workspace("sources", profile_path=scope[2].strip())
             from ansible_approved_sources import MAX_RECEIPT_BYTES
             if len(json.dumps(candidate, ensure_ascii=False).encode()) > MAX_RECEIPT_BYTES:
                 candidate = {}
@@ -3383,6 +3434,56 @@ def run_machine_power_job(job: dict, verb: str) -> None:
         _log_machine_event(machine_id, None, "warning", f"Échec arrêt SSH via worker ({ssh_error or 'IP inconnue'})")
 
 
+def _postboot_directory(name: str, parent: int | None, gid: int) -> int:
+    """Ouvre le dossier sans suivre de lien, en le créant au besoin."""
+    created = False
+    try:
+        os.mkdir(name, 0o750, dir_fd=parent)
+        created = True
+    except FileExistsError:
+        pass
+    directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        if created:
+            if os.fstat(directory).st_uid != os.geteuid() or os.listdir(directory):
+                raise ValueError("unexpected postboot directory")
+            os.fchown(directory, -1, gid)
+            os.fchmod(directory, 0o750)
+        if os.fstat(directory).st_mode & 0o022:
+            raise ValueError("unsafe postboot directory")
+    except BaseException:
+        os.close(directory)
+        raise
+    return directory
+
+
+def _publish_postboot(action: str, files: dict[str, str]) -> None:
+    # Toutes les opérations portent sur le dossier ouvert une seule fois.
+    gid = grp.getgrnam("www-data").gr_gid if os.geteuid() == 0 else -1
+    root = _postboot_directory(os.path.normpath(POSTBOOT_OUTPUT_DIR), None, gid)
+    try:
+        folder = _postboot_directory(action, root, gid)
+    finally:
+        os.close(root)
+    try:
+        for name, contents in files.items():
+            staging = f".{name}.{os.urandom(16).hex()}"
+            fd = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as output:
+                    os.fchown(output.fileno(), -1, gid)
+                    output.write(contents)
+                    output.flush()
+                    os.fchmod(output.fileno(), 0o640)
+                os.rename(staging, name, src_dir_fd=folder, dst_dir_fd=folder)
+            except BaseException:
+                with suppress(FileNotFoundError):
+                    os.unlink(staging, dir_fd=folder)
+                raise
+    finally:
+        os.close(folder)
+
+
 def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str) -> str | None:
     """Rend postboot.sh + pxe-postboot.service pour une action donnée.
 
@@ -3391,10 +3492,8 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
     Servis par la route PHP /postboot/{id}/postboot.sh qui authentifie
     REMOTE_ADDR vs dernière IP DHCP loggée pour la MAC de l'action.
 
-    Perms 0640 www-data:www-data : php-fpm tourne en www-data, doit pouvoir
-    lire ; personne d'autre n'a besoin (hors root). Si l'uid www-data
-    n'existe pas (cas tests hors container), on retombe sur 0640 default
-    sans chown.
+    Perms 0640 root:www-data : le service web doit pouvoir lire ; personne
+    d'autre n'a besoin.
 
     Retourne le chemin du dossier rendu ou None en cas d'échec.
     """
@@ -3428,25 +3527,7 @@ def render_postboot_for_action(action_id: int, token: str, mac: str, pxe_ip: str
             )
             script = env.get_template("postboot.sh.j2").render(**ctx)
             service = env.get_template("pxe-postboot.service.j2").render(**ctx)
-        os.makedirs(out_dir, mode=0o750, exist_ok=True)
-        sh_path = os.path.join(out_dir, "postboot.sh")
-        svc_path = os.path.join(out_dir, "pxe-postboot.service")
-        for path, contents in ((sh_path, script), (svc_path, service)):
-            with open(path, "w", encoding="utf-8") as output:
-                output.write(contents)
-            os.chmod(path, 0o640)
-
-        # Best-effort chown www-data:www-data (worker tourne typiquement en
-        # root dans le container). Skip silencieux hors container/tests.
-        try:
-            import pwd, grp
-            uid = pwd.getpwnam("www-data").pw_uid
-            gid = grp.getgrnam("www-data").gr_gid
-            os.chown(out_dir, uid, gid)
-            os.chown(sh_path, uid, gid)
-            os.chown(svc_path, uid, gid)
-        except (KeyError, PermissionError, OSError):
-            pass
+        _publish_postboot(str(action_id), {"postboot.sh": script, "pxe-postboot.service": service})
 
         logging.info("postboot rendered for action_id=%s → %s", action_id, out_dir)
         return out_dir
@@ -4011,7 +4092,6 @@ def bootstrap_ansible_workspace() -> None:
     if not (sync_presets or is_ansible_enabled()):
         return
     deploy_key = os.environ.get("PXE_GIT_SSH_KEY", "").strip()
-    git_ssh_cmd = _git_ssh_cmd()
 
     # 1. Clone initial si nécessaire
     if not os.path.isdir(os.path.join(WORKDIR, ".git")):
@@ -4021,27 +4101,14 @@ def bootstrap_ansible_workspace() -> None:
         elif deploy_key and not os.path.isfile(deploy_key):
             print("[worker] Clé Git configurée absente : clonage initial refusé.", flush=True)
         else:
-            os.makedirs(WORKDIR, exist_ok=True)
             print(f"[worker] Clonage du dépôt Ansible → {WORKDIR}", flush=True)
             profile_path = db_setting("ansible_repo_profile", "").strip()
-            if profile_path:
-                _repository_scope_module().clone_scoped(
-                    repo_url, WORKDIR, branch=db_setting("ansible_repo_branch", "main").strip(),
-                    profile_path=profile_path,
-                    env={**os.environ, "GIT_SSH_COMMAND": git_ssh_cmd})
-                rc = None
-            else:
-                branch = db_setting("ansible_repo_branch", "").strip()
-                branch_option = ["--branch", branch] if branch else []
-                rc = subprocess.run(
-                    ["git", "clone", *branch_option, "--", repo_url, WORKDIR],
-                    env={**os.environ, "GIT_SSH_COMMAND": git_ssh_cmd, "GIT_TERMINAL_PROMPT": "0"},
-                    capture_output=True, text=True, timeout=90,
-                )
-            if rc is None or rc.returncode == 0:
+            try:
+                _workspace("clone", url=repo_url, branch=db_setting("ansible_repo_branch", "").strip()
+                           or ("main" if profile_path else ""), profile_path=profile_path)
                 print("[worker] git clone OK", flush=True)
-            else:
-                print(f"[worker] git clone failed (rc={rc.returncode})", flush=True)
+            except ValueError as error:
+                print(f"[worker] git clone failed ({error})", flush=True)
 
     if not sync_presets:
         return

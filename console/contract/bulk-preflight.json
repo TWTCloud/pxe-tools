@@ -7,6 +7,7 @@
       "reasons": [],
       "disks": [{"path": "/dev/sda", "serial": "DEMO-01", "size_mb": 64000}],
       "pre_wipe": [],
+      "network_lines": [],
       "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   ],

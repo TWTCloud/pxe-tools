@@ -13,10 +13,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
       - name: Install test tools
@@ -43,6 +43,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_release_asset.py' -v
       - name: Verify approved release highlighting
         run: python3 -m unittest discover -s tests -p 'test_highlight_release.py' -v
+      - name: Verify signing subkey rotation with disposable keys
+        run: python3 tests/integration/test_apt_signing_rotation.py -v
       - name: Verify CI signer with disposable keys
         run: PXE_CI_SIGNING_FIXTURE=1 PXE_STATIC_WRANGLER=1 bash tests/integration/test_ci_signing_candidate.sh
       - name: Verify signed Test renewal and preserve exact Stable bytes
@@ -57,7 +59,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install signing tools

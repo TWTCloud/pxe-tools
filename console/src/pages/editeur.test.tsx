@@ -1,0 +1,21 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, test } from "vitest";
+import contrat from "../../contract/media-offers.json";
+import type { SaisieMedia } from "../api/media.ts";
+import type { OffresMedias } from "../api/types.ts";
+import { ChoixEvaluation, ChoixRedHat } from "./editeur.tsx";
+
+const offres = contrat as OffresMedias;
+const saisie: SaisieMedia = { kind: "rhel9", origine: "editeur", fichier: false, nom: "", lien: "", sha256: "", profile: "", dvds: [], jeton: "", versions: [], langue: "fr-fr" };
+
+test("le_jeton_red_hat_est_masque_et_le_dvd_annonce_sa_taille", () => {
+  const page = renderToStaticMarkup(<ChoixRedHat offres={offres} saisie={saisie} changer={() => {}} />);
+  expect(page).toContain("RHEL 9.9 · Intel / AMD 64 bits · 15,1 Go");
+  expect(page).toContain('type="password"');
+});
+
+test("l_evaluation_dit_ses_conditions", () => {
+  const page = renderToStaticMarkup(<ChoixEvaluation offres={offres} saisie={{ ...saisie, kind: "windows-iso", versions: ["2025"] }} changer={() => {}} />);
+  expect(page).toContain("Windows Server 2025");
+  expect(page).toContain("180 jours");
+});

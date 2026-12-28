@@ -1,7 +1,7 @@
 # Plan : images retirables, Alpine exigée pour PXE, usage sans PXE
 
-Date : 26 décembre 2026. État : décidé, rien n'est codé. À lancer après la fusion des PR ouvertes
-(pile de la console React, PR Ansible 454 à 462).
+Date : 26 décembre 2026. État : lots 1, 2 et 4 fusionnés, lot 3 fusionné côté serveur
+(voir « État des lots 1 à 4 »). Les écrans attendent la pile de la console React.
 
 ## Règles décidées
 
@@ -14,7 +14,7 @@ Date : 26 décembre 2026. État : décidé, rien n'est codé. À lancer après l
 
 Pourquoi la règle 3 : un serveur PXE sans image de découverte laisse une machine inconnue sans rien à démarrer.
 
-## Ce que le code fait déjà (lecture de `main` au commit `09b770f`, rien n'a été exécuté)
+## Ce que le code faisait avant les lots 1 à 4 (lecture de `main` au commit `09b770f`, rien n'a été exécuté)
 
 - Alpine est téléchargée par le worker, avec contrôle de l'empreinte SHA-256 et de la signature
   (`docker/worker/scripts/prepare-alpine-service.py`). Ensuite, seule la présence des fichiers est contrôlée
@@ -41,11 +41,28 @@ Pourquoi la règle 3 : un serveur PXE sans image de découverte laisse une machi
 | 6. Écrans | Boutons « Retirer » et messages dans la console React. | 4, 5 et pile de la console |
 | 7. Sans PXE | Dire dans l'assistant et les réglages que l'outil peut servir au seul provisionnement ; masquer ou refuser ce qui a besoin du réseau PXE (nouvel inventaire, secours). Suite : serveurs distants, PR 453. | 6 |
 
+### État des lots 1 à 4 (26 décembre 2026)
+
+| Lot | Fusionné dans `main` | Reste à faire |
+|---|---|---|
+| 1. Alpine exigée | PR 470 : contrôle avant chaque démarrage de dnsmasq (réglages, « Appliquer la configuration », tâche réseau, assistant, redémarrage). Sans image vérifiée, ni DHCP ni TFTP, et la tâche échoue en disant de télécharger Alpine. | Essais sur VM |
+| 2. Alpine vérifiée | PR 470 : empreintes SHA-256 enregistrées à la préparation, recalculées à chaque démarrage du réseau PXE. | Essais sur VM |
+| 3. Télécharger Alpine à l'avance | PR 474, côté serveur : API d'état et de téléchargement, progression, raison d'un échec, relance. | Écrans, essais sur VM |
+| 4. Retirer Alpine | PR 474, côté serveur : API de retrait, refus prévus, nom vérifié par le serveur, conditions revérifiées par le worker. | Bouton dans la console (lot 6), essais sur VM |
+
+Les essais sur VM sont listés dans les PR 470 et 474.
+
+Choix retenu : le refus se fait dans la tâche réseau, pas à l'enregistrement des réglages. PXE reste noté
+« activé », mais le serveur ne répond à aucune machine. Raison : le worker lance alors lui-même le
+téléchargement d'Alpine, sauf si le précédent a échoué, puis reprend l'activation une fois l'image vérifiée.
+Un refus à l'enregistrement supprimerait cette reprise, et ne couvrirait pas un redémarrage du service.
+
 ## Points à trancher en codant
 
 - Mise à jour qui change la version d'Alpine alors que PXE est actif : garder l'ancienne image en service
-  jusqu'à ce que la nouvelle soit vérifiée, plutôt que couper le serveur.
-- Nettoyage des anciennes versions d'Alpine, absent aujourd'hui.
+  jusqu'à ce que la nouvelle soit vérifiée, plutôt que couper le serveur. Tranché ainsi (PR 470).
+- Nettoyage des anciennes versions d'Alpine. Tranché (PR 474) : rien n'est effacé automatiquement, le retrait
+  efface toutes les versions.
 - Retrait d'un média Windows ou Red Hat utilisé par une installation en cours : refus, comme pour les autres.
 
 ## Essais réels à prévoir
@@ -140,6 +157,9 @@ Lots, après les lots 1 à 7 :
 | 9. Partage | Service NFS optionnel, désactivé par défaut, arborescence attendue par Proxmox VE, liste d'adresses et de sous-réseaux autorisés, pare-feu. | 8 |
 | 10. ISO libre | Ajout par adresse et empreinte, progression, retrait (lot 5), place disponible vérifiée avant le téléchargement. | 9 |
 | 11. Écrans et API | Réglages du partage, liste des images partagées, mêmes actions par l'API. | 10 et pile de la console |
+
+Lot 9 codé avant l'essai du lot 8, faute de machine : le partage reste désactivé par défaut, et ce que l'essai
+doit confirmer est listé dans [partage-nfs-images.md](partage-nfs-images.md).
 
 ## Repérer une machine en découverte (demandé le 26 décembre 2026)
 

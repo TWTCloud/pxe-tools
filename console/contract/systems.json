@@ -30,7 +30,22 @@
       }
     }
   ],
-  "windows": [],
+  "media": [
+    {
+      "key": "proxmox/9.2-1/amd64",
+      "family": "proxmox",
+      "title": "Proxmox VE 9.2-1",
+      "version": "9.2-1",
+      "arch": "amd64",
+      "editions": [],
+      "state": "ready",
+      "size_bytes": 1500000000,
+      "delete": {
+        "allowed": true,
+        "reason": null
+      }
+    }
+  ],
   "preparations": [
     {
       "job": "6",

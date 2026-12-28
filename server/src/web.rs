@@ -27,6 +27,8 @@ mod hostnames;
 mod images;
 mod jobs;
 mod linux_boot;
+mod login;
+mod media_library;
 mod media_upload;
 mod notifications;
 mod oidc;
@@ -52,6 +54,7 @@ pub(crate) use ansible_settings::save_vault;
 pub(crate) use console_port::{
     configured as configured_console_port, set_configured as set_console_port,
 };
+pub(crate) use devices::windows::awaited_edition;
 pub(crate) use onboarding::{
     activate_initial_network, finish_pxe_address, onboarding_git_pending, queue_initial_activation,
     refresh_pxe_address, ACTIVATE_PXE, DEFERRED_NETWORK,
@@ -99,13 +102,22 @@ use tokio::{
 };
 
 type ErrorBox = Box<dyn Error + Send + Sync>;
+
+/// Exists only with the React console: without it, the offer is on `/init/welcome`.
+const UPDATE: &str = "/init/update";
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Response<Body>;
 
+pub(crate) use devices::windows::BootTarget;
+
 pub(crate) fn windows_boot_target(
     db: &rusqlite::Connection,
-) -> Result<Option<(Ipv4Addr, String)>, ErrorBox> {
+) -> Result<Option<BootTarget>, ErrorBox> {
     devices::windows::boot_target(db)
+}
+
+pub(crate) fn windows_native_files(server: Ipv4Addr, port: u16, mac: &str) -> [(&'static str, String); 2] {
+    winpe::native_files(server, port, mac)
 }
 
 struct Site {
@@ -608,6 +620,10 @@ async fn dispatch(
         }
         if !matches!(path, console_port::ROUTE | sessions::ROUTE | "/login")
             && !path.starts_with("/console-assets/")
+            && !(site.console_app.is_some()
+                && (path == console_port::API
+                    || path.starts_with(login::API)
+                    || path.starts_with(console::ASSETS)))
         {
             return setup::redirect(StatusCode::SEE_OTHER, console_port::ROUTE);
         }
@@ -628,7 +644,8 @@ async fn dispatch(
             | startup_updates::STATUS
             | startup_updates::RETRY
             | startup_updates::INSTALL
-    );
+    ) || path.starts_with(setup::API)
+        || (path == UPDATE && site.console_app.is_some());
     let onboarding_route = onboarding::is_route(path);
     let setup_entry = matches!(path, "/admin/" | "/login");
     if secure
@@ -668,13 +685,28 @@ async fn dispatch(
             .body(bytes(""))
             .expect("valid redirect");
     }
-    if path == console_port::ROUTE {
+    let trial = (listener.port() != https_port).then(|| listener.port());
+    if path == console_port::ROUTE || (path == console_port::API && site.console_app.is_some()) {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let host = admin_authority(&parts.headers, HOST.as_str(), site)
             .filter(|authority| authority.port_u16().unwrap_or(443) == listener.port())
             .map(|authority| authority.host().to_owned());
+        if path == console_port::API {
+            let data = match console_api::received_on(site, &parts, peer, trial, body, console_api::MAX_BODY).await {
+                Ok(data) => data,
+                Err(refusal) => return refusal,
+            };
+            let action = admin::Action::ConsolePort(console_port::Visit {
+                site: site.clone(),
+                port: listener.port(),
+                host,
+                form: None,
+                api: Some(console_port::trying(data)),
+            });
+            return console_api::authorized(site, &parts, peer, action).await;
+        }
         let form = if readable {
             None
         } else if parts.method == Method::POST {
@@ -690,7 +722,7 @@ async fn dispatch(
         } else {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
         };
-        return site
+        let reply = site
             .admin
             .serve(
                 &parts,
@@ -701,9 +733,16 @@ async fn dispatch(
                     port: listener.port(),
                     host,
                     form,
+                    api: None,
                 }),
             )
             .await;
+        return match site.console_app {
+            Some(app) if trial.is_some() && readable && reply.status() == StatusCode::OK => {
+                app.entrance()
+            }
+            _ => reply,
+        };
     }
     let canonical_path;
     let path = if let Some(suffix) = ["/machines", "/admin/devices"]
@@ -762,9 +801,9 @@ async fn dispatch(
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         let Ok(_permit) = site.requests.try_acquire() else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
+            return api::error(StatusCode::SERVICE_UNAVAILABLE, "api_busy").expect("valid error response");
         };
-        let mut reply = api::serve(parts, body, &site.database)
+        let mut reply = api::serve(parts, body, &site.database, site.catalog.clone())
             .await
             .unwrap_or_else(|_| {
                 api::error(StatusCode::SERVICE_UNAVAILABLE, "api_unavailable")
@@ -790,6 +829,12 @@ async fn dispatch(
         let reset_view = readable && matches!(path, "/init" | setup::RESET_STATUS);
         if !secure || !setup_network || (pxe_active && !reset_view) {
             return setup::not_found();
+        }
+        if let Some(route) = path.strip_prefix(setup::API) {
+            if site.console_app.is_none() || !setup_on_console {
+                return setup::not_found();
+            }
+            return setup::serve_api(site, route, &parts, peer, body).await;
         }
         if matches!(path, startup_updates::RETRY | startup_updates::INSTALL) {
             if !setup_on_console || !setup::before_account(&site.database).await {
@@ -826,7 +871,13 @@ async fn dispatch(
             }
             return site
                 .setup
-                .page(path, &site.database, &parts.headers, pxe_active)
+                .page(
+                    path,
+                    &site.database,
+                    &parts.headers,
+                    pxe_active,
+                    site.console_app,
+                )
                 .await;
         }
         if parts.method == Method::POST && matches!(path, "/init/code" | "/init/db" | "/init/admin")
@@ -851,12 +902,22 @@ async fn dispatch(
         }
         return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
     }
+    if let Some(route) = path.strip_prefix(login::API) {
+        if !secure || site.console_app.is_none() {
+            return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+        }
+        return login::serve(site, route, &parts, peer, body, setup_on_console, trial).await;
+    }
     if matches!(path, "/login" | "/logout") {
         if !secure {
             return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
         }
         if path == "/login" && readable {
-            return site.admin.login(&parts, peer, &site.database, None).await;
+            let page = site.admin.login(&parts, peer, &site.database, None).await;
+            return match site.console_app {
+                Some(app) if !page.status().is_redirection() => app.entrance(),
+                _ => page,
+            };
         }
         if parts.method != Method::POST {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "Méthode non autorisée\n");
@@ -906,12 +967,19 @@ async fn dispatch(
         let Some(origin) = public_origin(&parts.headers, peer, site) else {
             return plain(StatusCode::FORBIDDEN, "Invalid host\n");
         };
+        let shown = |reply, provider| {
+            if site.console_app.is_some() {
+                login::outcome(reply, provider)
+            } else {
+                reply
+            }
+        };
         return match route {
             oidc::Route::Start(provider) => {
-                site.admin.oidc_start(&parts, peer, provider, &origin).await
+                shown(site.admin.oidc_start(&parts, peer, provider, &origin).await, provider)
             }
             oidc::Route::Callback(provider) => {
-                site.admin.oidc_callback(&parts, &site.database, provider).await
+                shown(site.admin.oidc_callback(&parts, &site.database, provider).await, provider)
             }
             oidc::Route::Link(provider) => {
                 if !admin_origin(&parts.headers, peer, site) {
@@ -1272,7 +1340,7 @@ async fn dispatch(
                 &parts,
                 peer,
                 &site.database,
-                admin::Action::Setup(endpoint, form),
+                admin::Action::Setup(endpoint, form, site.console_app),
             )
             .await;
     }
@@ -1520,6 +1588,7 @@ async fn dispatch(
     } else if matches!(path, "/boot.ipxe" | winpe::BOOT)
         || path.starts_with(winpe::STOCK)
         || path.starts_with(winpe::LAUNCHER)
+        || path.starts_with(winpe::NATIVE)
     {
         let config = site.database.clone();
         let path = path.to_owned();
@@ -1621,6 +1690,25 @@ async fn dispatch(
                 ),
                 "winpeshl.ini" => winpe::response(winpe::startup_settings()),
                 _ => site.assets.windows_helper(&parts.headers, parts.method == Method::HEAD).await,
+            };
+        }
+        if let Some(mac) = winpe::native_target(path) {
+            if parts.method != Method::GET {
+                return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
+            }
+            let root = site.assets.http_root().to_owned();
+            let config = site.database.clone();
+            let mac = mac.to_owned();
+            let port = site.http_port;
+            let pin = site.tls.pin();
+            return match task::spawn_blocking(move || {
+                winpe::native_installer(&config, &root, &mac, peer, server, port, (https_port, &pin))
+            })
+            .await
+            {
+                Ok(Ok(Some(commands))) => winpe::response(commands),
+                Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Page introuvable\n"),
+                _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows installation script unavailable\n"),
             };
         }
         if path == winpe::BOOT {

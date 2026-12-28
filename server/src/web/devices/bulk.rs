@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{advanced, escape, page, removal, Device, ErrorBox, Reply};
-use crate::web::ui::ConsoleSection;
+use crate::web::ui::{copy_word, ConsoleSection};
 use crate::{connect, install, migrations, preseed, pxe, web::jobs::json_reply};
 use hyper::{Method, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
@@ -158,8 +158,13 @@ fn delete_form(db: &Connection, number: u32, query: &str) -> Result<Reply, Error
 <form method="post" action="/admin/inventaire/bulk-delete">"#,
     );
     let next = device_checkboxes(db, number, query, &mut html)?;
-    html.push_str(r#"<p><label>Saisissez SUPPRIMER <input name="confirm" required autocomplete="off"></label></p>
-<button>Supprimer les appareils sélectionnés</button></form>"#);
+    write!(
+        html,
+        r#"<div class="field"><label for="bulk-delete-confirm">Saisissez {}</label>
+<input id="bulk-delete-confirm" name="confirm" required autocomplete="off"></div>
+<button>Supprimer les appareils sélectionnés</button></form>"#,
+        copy_word("SUPPRIMER")
+    )?;
     pagination(&mut html, "/admin/inventaire/bulk-delete", number, next)?;
     Ok(page(ConsoleSection::Devices, "Suppression par lots", &html))
 }
@@ -432,10 +437,10 @@ fn preview(db: &Connection, selection: &Selection) -> Result<Reply, ErrorBox> {
                 let disks: Vec<_> = plan.disks.iter().map(|(path, serial, capacity)|
                     json!({"path":path,"serial":serial,"size_mb":capacity})).collect();
                 json!({"id":id,"label":name,"state":"ready","reasons":[],"network":plan.snapshot["network"],
-                       "disks":disks,"pre_wipe":plan.wipe,"fingerprint":plan.fingerprint})
+                       "disks":disks,"pre_wipe":plan.wipe,"network_lines":own_network(&plan.snapshot["network"]),"fingerprint":plan.fingerprint})
             }
             Err(error) => json!({"id":id,"label":name,"state":error.state,"reasons":[error.reason],
-                                "network":[],"disks":[],"pre_wipe":[]}),
+                                "network":[],"disks":[],"pre_wipe":[],"network_lines":[]}),
         });
     }
     tx.commit()?;
@@ -446,6 +451,14 @@ fn preview(db: &Connection, selection: &Selection) -> Result<Reply, ErrorBox> {
         );
     }
     preview_page(selection, &targets, ready)
+}
+
+/// Ce que le modèle règle lui-même : le DHCP simple ne demande pas de vérification.
+fn own_network(plan: &Value) -> Vec<String> {
+    let chosen = pxe::array_values(&plan["interfaces"]).any(|nic| {
+        nic["mode"] == "static" || !nic["vlan"].is_null() || !nic["bond"].is_null()
+    });
+    if chosen { advanced::network_lines(plan) } else { Vec::new() }
 }
 
 fn preview_page(selection: &Selection, targets: &[Value], ready: usize) -> Result<Reply, ErrorBox> {
@@ -484,9 +497,7 @@ fn preview_page(selection: &Selection, targets: &[Value], ready: usize) -> Resul
                 });
             }
             html.push_str("</ul>");
-            if pxe::array_values(&target["network"]["interfaces"]).any(|nic| {
-                nic["mode"] == "static" || !nic["vlan"].is_null() || !nic["bond"].is_null()
-            }) {
+            if !own_network(&target["network"]).is_empty() {
                 advanced::network_review(&target["network"], &mut html);
             }
         } else {
@@ -503,7 +514,12 @@ fn preview_page(selection: &Selection, targets: &[Value], ready: usize) -> Resul
         html.push_str(r#"<input type="hidden" name="wake_now" value="1"><p>Le serveur demandera le redémarrage des appareils prêts.</p>"#);
     }
     if erase {
-        html.push_str(r#"<p><label>Saisissez EFFACER pour confirmer le pré-effacement des disques indiqués <input name="erase" required autocomplete="off"></label></p>"#);
+        write!(
+            html,
+            r#"<div class="field"><label for="bulk-erase">Saisissez {} pour confirmer le pré-effacement des disques indiqués</label>
+<input id="bulk-erase" name="erase" required autocomplete="off"></div>"#,
+            copy_word("EFFACER")
+        )?;
     }
     if ready > 0 {
         write!(html, "<p>Toutes les données des disques indiqués seront effacées au prochain démarrage PXE.</p><button class=\"button--danger\">Effacer les disques et installer {ready} appareil(s)</button>")?;
