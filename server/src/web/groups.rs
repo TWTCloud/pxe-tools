@@ -4,14 +4,13 @@
 //!
 //! An account is managed by groups while one of its identities comes from a provider whose
 //! `AUTH_OIDC_<NOM>_GROUPS_CLAIM` is set. Its rights are then the union of the `group_rights`
-//! that match the groups received at its last sign-in, compared as exact strings. They are
-//! recalculated at each sign-in through that provider and whenever a mapping changes, so such
-//! an account signs in only through its provider, never with a password. A break-glass account
-//! has no identity, so groups never touch it.
+//! that match the groups confirmed during sign-in, compared as exact strings. They are
+//! recalculated at sign-in and whenever a mapping changes. A break-glass account has no
+//! linked identity.
 
 use super::{access, oidc::SignIn};
 use one_auth::Identity;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection};
 
 pub(super) struct Mapping {
     pub(super) id: i64,
@@ -37,7 +36,7 @@ pub(super) fn mappings(db: &Connection) -> rusqlite::Result<Vec<Mapping>> {
     rows.collect()
 }
 
-/// The groups received at the last sign-in, by identity.
+/// The groups last confirmed for the account, by identity.
 pub(super) fn received(db: &Connection, identity_id: i64) -> rusqlite::Result<Vec<String>> {
     let mut statement =
         db.prepare("SELECT name FROM identity_groups WHERE identity_id=?1 ORDER BY rowid")?;
@@ -45,47 +44,48 @@ pub(super) fn received(db: &Connection, identity_id: i64) -> rusqlite::Result<Ve
     rows.collect()
 }
 
-/// After a sign-in through a provider that passes on groups: keeps `groups` for `identity` and
-/// recalculates the rights of its account. An empty list takes away every right that came from
-/// groups.
+/// The linked identities that must confirm their groups during sign-in.
+pub(super) fn sources(
+    db: &Connection,
+    user_id: i64,
+    sign_in: &SignIn,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut statement =
+        db.prepare("SELECT issuer,subject FROM user_identities WHERE user_id=?1 ORDER BY id")?;
+    let mut identities = statement
+        .query_map([user_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    identities.retain(|(issuer, _)| sign_in.reads_groups(issuer));
+    Ok(identities)
+}
+
+/// Replaces the account's stored groups with those just confirmed and recalculates its
+/// rights in the caller's transaction.
 pub(super) fn sync(
-    db: &mut Connection,
-    identity: &Identity,
-    groups: &[String],
+    db: &Connection,
+    user_id: i64,
+    username: &str,
+    confirmed: &[(Identity, Vec<String>)],
     sign_in: &SignIn,
 ) -> rusqlite::Result<()> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some((identity_id, user_id, username)) = tx
-        .query_row(
-            "SELECT i.id,i.user_id,u.username FROM user_identities i JOIN users u ON u.id=i.user_id
-             WHERE i.issuer=?1 AND i.subject=?2",
-            params![identity.issuer, identity.subject],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()?
-    else {
-        return Ok(());
-    };
-    tx.execute(
-        "DELETE FROM identity_groups WHERE identity_id=?1",
-        [identity_id],
+    db.execute(
+        "DELETE FROM identity_groups
+         WHERE identity_id IN (SELECT id FROM user_identities WHERE user_id=?1)",
+        [user_id],
     )?;
-    let mut insert =
-        tx.prepare("INSERT OR IGNORE INTO identity_groups(identity_id,name) VALUES(?1,?2)")?;
-    for group in groups {
-        insert.execute(params![identity_id, group])?;
+    let mut insert = db.prepare(
+        "INSERT OR IGNORE INTO identity_groups(identity_id,name)
+         SELECT id,?4 FROM user_identities WHERE user_id=?1 AND issuer=?2 AND subject=?3",
+    )?;
+    for (identity, groups) in confirmed {
+        for group in groups {
+            insert.execute(params![user_id, identity.issuer, identity.subject, group])?;
+        }
     }
-    drop(insert);
-    if apply(&tx, user_id, sign_in)? == Some(true) {
-        access::record_as(&tx, &username, "account.group_rights", &username)?;
+    if apply(db, user_id, sign_in)? == Some(true) {
+        access::record_as(db, username, "account.group_rights", username)?;
     }
-    tx.commit()
+    Ok(())
 }
 
 /// Whether the account `username` takes its rights from its groups.
@@ -152,7 +152,7 @@ pub(super) fn apply(
 }
 
 /// After a mapping changed: recalculates every account managed by groups at once, from the
-/// groups of its last sign-in.
+/// groups last confirmed for that account.
 pub(super) fn apply_all(db: &Connection, sign_in: &SignIn) -> rusqlite::Result<()> {
     let mut statement = db.prepare("SELECT DISTINCT user_id FROM user_identities")?;
     let users = statement
@@ -162,4 +162,131 @@ pub(super) fn apply_all(db: &Connection, sign_in: &SignIn) -> rusqlite::Result<(
         apply(db, user_id, sign_in)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::web::testing::database;
+    use one_auth::AuthSettings;
+    use std::collections::HashMap;
+
+    fn fixture() -> (Connection, SignIn) {
+        let client_secret = crate::random_token().unwrap();
+        let variables = HashMap::from([
+            ("AUTH_OIDC_PROVIDERS", "alpha,beta,other"),
+            ("AUTH_OIDC_ALPHA_ISSUER", "https://alpha.example.test/"),
+            ("AUTH_OIDC_ALPHA_CLIENT_ID", "console"),
+            ("AUTH_OIDC_ALPHA_CLIENT_SECRET", client_secret.as_str()),
+            ("AUTH_OIDC_ALPHA_GROUPS_CLAIM", "groups"),
+            ("AUTH_OIDC_BETA_ISSUER", "https://beta.example.test"),
+            ("AUTH_OIDC_BETA_CLIENT_ID", "console"),
+            ("AUTH_OIDC_BETA_CLIENT_SECRET", client_secret.as_str()),
+            ("AUTH_OIDC_BETA_GROUPS_CLAIM", "groups"),
+            ("AUTH_OIDC_OTHER_ISSUER", "https://other.example.test"),
+            ("AUTH_OIDC_OTHER_CLIENT_ID", "console"),
+            ("AUTH_OIDC_OTHER_CLIENT_SECRET", client_secret.as_str()),
+        ]);
+        let sign_in = SignIn::new(AuthSettings::from_vars(|name| {
+            variables.get(name).map(ToString::to_string)
+        }));
+        assert!(sign_in.enabled());
+        let db = database();
+        db.execute_batch(
+            "INSERT INTO users(id,username,password_hash,is_admin) VALUES
+                (1,'operator','!',0),(2,'local-admin','$2-fixture',1);
+             INSERT INTO user_identities(id,user_id,issuer,subject) VALUES
+                (1,1,'https://alpha.example.test/','alpha-user'),
+                (2,1,'https://beta.example.test','beta-user'),
+                (3,1,'https://other.example.test','other-user');
+             INSERT INTO group_rights(issuer,name,is_admin,permissions) VALUES
+                ('https://alpha.example.test','admins',1,0),
+                ('https://alpha.example.test','operators',0,8),
+                ('https://beta.example.test','operators',0,1);",
+        )
+        .unwrap();
+        (db, sign_in)
+    }
+
+    fn groups(issuer: &str, subject: &str, names: &[&str]) -> (Identity, Vec<String>) {
+        (
+            Identity {
+                issuer: issuer.to_owned(),
+                subject: subject.to_owned(),
+                email: None,
+                email_verified: false,
+            },
+            names.iter().map(|name| (*name).to_owned()).collect(),
+        )
+    }
+
+    fn rights(db: &Connection) -> (bool, i64) {
+        db.query_row(
+            "SELECT is_admin,permissions FROM users WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn confirmed_groups_combine_the_rights_of_linked_providers() {
+        let (mut db, sign_in) = fixture();
+        let alpha = groups("https://alpha.example.test/", "alpha-user", &["operators"]);
+        let beta = groups("https://beta.example.test", "beta-user", &["operators"]);
+        assert_eq!(
+            sources(&db, 1, &sign_in).unwrap(),
+            [
+                (alpha.0.issuer.clone(), alpha.0.subject.clone()),
+                (beta.0.issuer.clone(), beta.0.subject.clone()),
+            ]
+        );
+        let tx = db.transaction().unwrap();
+        sync(&tx, 1, "operator", &[alpha, beta], &sign_in).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(rights(&db), (false, 9));
+        assert!(access::last_break_glass(&db, 2).unwrap());
+    }
+
+    #[test]
+    fn confirming_fewer_groups_reduces_the_accounts_rights_and_tokens() {
+        let (mut db, sign_in) = fixture();
+        db.execute_batch(
+            "UPDATE users SET is_admin=1 WHERE id=1;
+             INSERT INTO identity_groups(identity_id,name) VALUES (1,'admins'),(2,'operators');
+             INSERT INTO api_tokens(user_id,name,secret_hash,scopes,expires_at)
+                 VALUES (1,'fixture',zeroblob(32),9,unixepoch()+60);",
+        )
+        .unwrap();
+        let alpha = groups("https://alpha.example.test/", "alpha-user", &[]);
+        let beta = groups("https://beta.example.test", "beta-user", &["operators"]);
+        let tx = db.transaction().unwrap();
+        sync(&tx, 1, "operator", &[alpha, beta], &sign_in).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(rights(&db), (false, 1));
+        let scopes = db
+            .query_row("SELECT scopes FROM api_tokens", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap();
+        assert_eq!(scopes, 1);
+    }
+
+    #[test]
+    fn replacing_confirmed_groups_uses_only_the_identities_just_confirmed() {
+        let (mut db, sign_in) = fixture();
+        db.execute_batch(
+            "UPDATE users SET is_admin=1 WHERE id=1;
+             INSERT INTO identity_groups(identity_id,name) VALUES (1,'admins'),(2,'operators');",
+        )
+        .unwrap();
+        let beta = groups("https://beta.example.test", "beta-user", &["operators"]);
+        let tx = db.transaction().unwrap();
+        sync(&tx, 1, "operator", &[beta], &sign_in).unwrap();
+        apply_all(&tx, &sign_in).unwrap();
+        tx.commit().unwrap();
+        assert!(received(&db, 1).unwrap().is_empty());
+        assert_eq!(rights(&db), (false, 1));
+        assert!(access::last_break_glass(&db, 2).unwrap());
+    }
 }

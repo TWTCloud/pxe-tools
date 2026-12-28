@@ -913,6 +913,143 @@ fn link_codes_tolerate_how_people_copy_them() {
 const DEVICES_READ: i64 = 1;
 const POWER: i64 = 1 << 3;
 
+fn confirmation_bench() -> Bench {
+    let mut bench = Bench::with(None, "https://first.example.test".to_owned(), false);
+    let client_secret = crate::random_token().unwrap();
+    let variables = HashMap::from([
+        ("AUTH_LOCAL_ENABLED", "false"),
+        ("AUTH_OIDC_PROVIDERS", "first,second,other"),
+        ("AUTH_OIDC_FIRST_ISSUER", bench.issuer.as_str()),
+        ("AUTH_OIDC_FIRST_CLIENT_ID", CLIENT_ID),
+        ("AUTH_OIDC_FIRST_CLIENT_SECRET", client_secret.as_str()),
+        ("AUTH_OIDC_FIRST_GROUPS_CLAIM", "groups"),
+        ("AUTH_OIDC_SECOND_ISSUER", "https://second.example.test"),
+        ("AUTH_OIDC_SECOND_CLIENT_ID", CLIENT_ID),
+        ("AUTH_OIDC_SECOND_CLIENT_SECRET", client_secret.as_str()),
+        ("AUTH_OIDC_SECOND_GROUPS_CLAIM", "groups"),
+        ("AUTH_OIDC_OTHER_ISSUER", "https://other.example.test"),
+        ("AUTH_OIDC_OTHER_CLIENT_ID", CLIENT_ID),
+        ("AUTH_OIDC_OTHER_CLIENT_SECRET", client_secret.as_str()),
+    ]);
+    let sign_in = SignIn::new(AuthSettings::from_vars(|name| {
+        variables.get(name).map(ToString::to_string)
+    }));
+    bench.console = Console::for_tests(Sessions::at(bench.root.join("sessions")), sign_in);
+    bench.database.open().execute_batch(
+        "INSERT INTO user_identities(user_id,issuer,subject) VALUES
+            (2,'https://second.example.test','alice-sub'),(2,'https://other.example.test','alice-sub');
+         INSERT INTO group_rights(issuer,name,is_admin,permissions) VALUES
+            ('https://first.example.test','admins',1,0),('https://first.example.test','readers',0,1),
+            ('https://second.example.test','operators',0,8);
+         INSERT INTO identity_groups(identity_id,name) VALUES(1,'admins');
+         UPDATE users SET is_admin=1 WHERE id=2;",
+    ).unwrap();
+    bench
+}
+
+fn verified_step(
+    bench: &Bench,
+    flow: SignInFlow,
+    provider: &str,
+    groups: Option<&[&str]>,
+) -> crate::web::admin::OidcStep {
+    let identity = Identity {
+        issuer: format!("https://{provider}.example.test"),
+        subject: "alice-sub".into(),
+        email: None,
+        email_verified: false,
+    };
+    crate::web::admin::finish_oidc_sign_in(
+        &mut bench.database.open(),
+        &bench.database.0,
+        &bench.console.sessions,
+        &bench.console.sign_in,
+        flow,
+        identity,
+        groups.map(|groups| groups.iter().map(|name| (*name).to_owned()).collect()),
+    )
+    .unwrap()
+}
+
+fn next_confirmation(step: crate::web::admin::OidcStep, expected: &str) -> SignInFlow {
+    match step {
+        crate::web::admin::OidcStep::Confirm(provider, flow) => {
+            assert_eq!(provider, expected);
+            flow
+        }
+        crate::web::admin::OidcStep::Reply(_) => panic!("a group confirmation is required"),
+    }
+}
+
+fn opened_session(bench: &Bench, step: crate::web::admin::OidcStep) {
+    let crate::web::admin::OidcStep::Reply(reply) = step else {
+        panic!("a session is expected when all groups are confirmed");
+    };
+    assert_eq!(bench.session_user(&reply).as_deref(), Some("alice"));
+}
+
+#[test]
+fn a_provider_without_groups_waits_for_the_group_confirmations() {
+    let bench = confirmation_bench();
+    let flow = SignInFlow::new("/admin/".into(), ORIGIN.into());
+    let flow = next_confirmation(verified_step(&bench, flow, "other", None), "first");
+    let flow = next_confirmation(verified_step(&bench, flow, "first", Some(&[])), "second");
+    opened_session(&bench, verified_step(&bench, flow, "second", Some(&[])));
+    assert_eq!(bench.rights("alice"), (false, 0));
+}
+
+#[test]
+fn a_provider_with_groups_keeps_only_the_confirmed_rights() {
+    for (groups, rights) in [(&[][..], 0), (&["operators"][..], POWER)] {
+        let bench = confirmation_bench();
+        let flow = SignInFlow::new("/admin/".into(), ORIGIN.into());
+        let flow = next_confirmation(verified_step(&bench, flow, "second", Some(groups)), "first");
+        opened_session(&bench, verified_step(&bench, flow, "first", Some(&[])));
+        assert_eq!(bench.rights("alice"), (false, rights));
+    }
+}
+
+#[test]
+fn confirmed_group_providers_combine_their_rights() {
+    let bench = confirmation_bench();
+    let flow = SignInFlow::new("/admin/".into(), ORIGIN.into());
+    let flow = next_confirmation(
+        verified_step(&bench, flow, "first", Some(&["readers"])),
+        "second",
+    );
+    opened_session(
+        &bench,
+        verified_step(&bench, flow, "second", Some(&["operators"])),
+    );
+    assert_eq!(bench.rights("alice"), (false, DEVICES_READ | POWER));
+    assert_eq!(bench.rights("root"), (true, 0));
+}
+
+#[tokio::test]
+async fn the_last_local_administrator_keeps_password_access() {
+    let bench = confirmation_bench();
+    let identity = Identity {
+        issuer: bench.issuer.clone(),
+        subject: "root-sub".into(),
+        email: None,
+        email_verified: false,
+    };
+    let result = link_signed_in(
+        &mut bench.database.open(),
+        identity,
+        Some(vec!["readers".into()]),
+        &bench.console.sign_in,
+        1,
+        0,
+    )
+    .unwrap();
+    assert_eq!(result, ProfileLink::LastBreakGlass);
+    assert_eq!(
+        bench.session_user(&bench.password("root").await).as_deref(),
+        Some("root")
+    );
+}
+
 #[tokio::test]
 async fn group_rights_follow_the_groups_of_each_sign_in() {
     let bench = Bench::with_groups().await;

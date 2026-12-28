@@ -116,8 +116,9 @@ l’émetteur exact affiché par le fournisseur : il doit être identique au cha
 
 Une personne est reconnue par l’émetteur et l’identifiant que le fournisseur
 lui attribue (`iss`, `sub`), jamais par son adresse e-mail. Ses droits sont
-ceux de **Comptes et droits**, sauf si son fournisseur transmet les groupes
-(voir [Droits par groupes](#droits-par-groupes)).
+ceux de **Comptes et droits**, sauf si une de ses identités liées relève d’un
+fournisseur configuré pour transmettre les groupes (voir
+[Droits par groupes](#droits-par-groupes)).
 
 - **Première connexion d’une personne inconnue** : la console la refuse et lui
   affiche un code de liaison, valable 24 heures. Elle le transmet à un
@@ -142,28 +143,37 @@ ceux de **Comptes et droits**, sauf si son fournisseur transmet les groupes
 Quand `AUTH_OIDC_<NOM>_GROUPS_CLAIM` est posé, les comptes liés à ce
 fournisseur prennent leurs droits dans leurs groupes. Dans **Comptes et droits
 → Groupes des fournisseurs**, donnez à un groupe le rôle administrateur ou des
-droits. Un compte reçoit la réunion des droits de ses groupes.
+droits. Un compte reçoit la réunion des droits de ses groupes confirmés. Un
+seul de ces groupes suffit à lui donner le rôle administrateur si ce rôle est
+associé au groupe.
 
 - **Nom du groupe** : il se compare à l’identique, casse et espaces compris.
-  La fiche d’un compte affiche les « Groupes reçus » à sa dernière connexion :
-  copiez le nom depuis là. Préférez les chemins complets ou les identifiants
-  aux noms courts, que deux groupes peuvent partager.
-- **À chaque connexion** par le fournisseur, les droits sont recalculés
-  d’après les groupes reçus. Un groupe retiré, renommé ou supprimé chez le
-  fournisseur emporte ses droits à la connexion suivante. Si le fournisseur
-  n’envoie plus le claim, la liste est vide et le compte perd tous les droits
-  venus des groupes : la console échoue fermée.
+  Copiez le nom indiqué dans les « Groupes reçus » de la fiche du compte.
+  Préférez les chemins complets ou les identifiants aux noms courts, que
+  deux groupes peuvent partager.
+- **À chaque connexion**, la console demande de confirmer chaque identité
+  liée dont le fournisseur est configuré pour transmettre les groupes. Cela
+  s’applique aussi si vous commencez chez un fournisseur qui ne transmet pas
+  les groupes. La console ouvre la session une fois toutes ces confirmations
+  reçues. Si un fournisseur refuse la confirmation ou est indisponible, la
+  connexion s’arrête. Le parcours doit être terminé en dix minutes.
+- Les droits sont recalculés avec les groupes reçus pendant cette connexion.
+  Si un fournisseur ne transmet pas le claim, sa liste est vide. Un droit
+  associé à un groupe retiré, renommé ou supprimé chez un fournisseur reste
+  accordé seulement si un autre groupe confirmé donne ce même droit.
 - **Changer ou retirer les droits d’un groupe** recalcule tout de suite les
-  comptes concernés, d’après les groupes de leur dernière connexion. Les
-  jetons d’API d’un compte perdent les droits qu’il perd, définitivement.
-- **Connexion** : un compte géré par groupes ne se connecte que par son
-  fournisseur. Le mot de passe et l’authentification HTTP Basic lui sont
-  refusés, puisqu’ils ne relisent pas ses groupes.
+  comptes concernés, d’après les derniers groupes reçus. Les jetons d’API
+  d’un compte perdent les droits qu’il perd, définitivement.
+- Un compte géré par groupes se connecte par OpenID Connect. Le mot de passe
+  et l’authentification HTTP Basic lui sont refusés.
+- Lors d’une liaison dans **Mon profil** avec un fournisseur qui transmet les
+  groupes, seuls les groupes reçus pendant cette liaison donnent des droits
+  jusqu’à la prochaine connexion complète.
 - **Départ d’une personne** : PXE Tools n’apprend ses groupes qu’à la
-  connexion. Ses sessions ouvertes et ses jetons d’API gardent les droits de
-  sa dernière connexion. Pour couper l’accès tout de suite, désactivez son
-  compte dans **Comptes et droits** : ses sessions sont fermées et ses jetons
-  révoqués.
+  confirmation de ses identités. En attendant un nouveau calcul des droits,
+  les sessions ouvertes et les jetons d’API gardent leurs droits. Pour couper
+  l’accès tout de suite, désactivez son compte dans **Comptes et droits**.
+  Ses sessions sont fermées et ses jetons révoqués.
 - Les droits d’un compte géré par groupes ne se modifient pas dans sa fiche.
   Délier l’identité rend la main à **Comptes et droits** et retire ses
   droits : redonnez-les dans sa fiche.
@@ -177,12 +187,15 @@ droits. Un compte reçoit la réunion des droits de ses groupes.
   a perdu ses anciens groupes : il reçoit ceux de sa prochaine connexion.
 - Deux fournisseurs du même émetteur, par exemple deux clients d’un même
   realm, doivent avoir le même `GROUPS_CLAIM` : sinon les réglages sont
-  refusés.
-- Un compte de secours n’a aucune identité liée : les groupes ne le touchent
-  jamais.
-- Des groupes illisibles (un claim qui n’est pas une liste de noms, ou Entra
-  ID au-delà de 200 groupes) refusent la connexion plutôt que de la laisser
-  passer sans droits ou avec les anciens.
+  refusés. La console utilise le premier client configuré pour cet émetteur
+  quand elle demande une confirmation supplémentaire. Si l’émetteur donne un
+  identifiant différent à chaque client, utilisez un seul client pour les
+  identités à confirmer. Si plusieurs identités du même émetteur sont liées
+  au compte, la console demande de se réidentifier pour les confirmer l’une
+  après l’autre.
+- Le [compte de secours](#compte-de-secours) se connecte par mot de passe.
+- La connexion est refusée si les groupes sont illisibles, par exemple si le
+  claim n’est pas une liste de noms ou si Entra ID signale plus de 200 groupes.
 
 Configuration par fournisseur (seul Keycloak a été essayé) :
 
