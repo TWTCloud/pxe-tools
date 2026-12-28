@@ -448,6 +448,7 @@ class Lifecycle:
         environment = self.environments()
         names = {'/etc/pxe-tools', '/var/lib/pxe-tools-native/tls',
                  '/var/lib/pxe-tools-native/network.env', '/var/lib/pxe-tools-native/runtime.env',
+                 '/var/lib/pxe-tools-native/acme.env',
                  environment.get('PXE_MASTER_KEY_PATH', '/etc/pxe-tools/master.key'),
                  environment.get('MOK_DIR', '/etc/pxe-tools/mok')}
         for unit in UNITS:

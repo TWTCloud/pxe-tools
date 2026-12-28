@@ -23,7 +23,17 @@
 : "${UBUNTU_CD_KEYRING:=/usr/share/keyrings/pxe/pxe-ubuntu-cd.gpg}"
 
 # Téléchargement robuste : suit les redirects, retries, -fsS échoue sur HTTP≥400.
-_iv_fetch() { curl -fsSL --retry 3 --retry-delay 2 --max-time 120 -o "$2" "$1"; }
+_iv_fetch() { ( bounded_download 16384 600 curl -fsSL --retry 3 --retry-delay 2 --max-time 120 -o "$2" "$1" ); }
+
+# Une adresse web complète, sans espace.
+web_address() { [[ "$1" =~ ^https?://[^[:space:][:cntrl:]]+$ ]]; }
+
+# Le worker traite une tâche à la fois : un téléchargement s'arrête de lui-même au-delà de la
+# taille (Kio) ou de la durée (s) prévues. À lancer dans un sous-shell, qu'il remplace.
+bounded_download() {
+    ulimit -f "$1"
+    exec timeout "$2" "${@:3}"
+}
 
 # SHA256 hex d'un fichier (1er champ).
 _iv_sha256() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }

@@ -161,7 +161,7 @@ depuis cette même page.
 
 Les installations administrées par `PXE_ACME` conservent la priorité du
 mode fixé par le service. Sur APT, l’environnement est lu dans
-`/etc/pxe-tools/acme.env`. Pour Docker, les variables appartiennent à
+`/var/lib/pxe-tools-native/acme.env`. Pour Docker, les variables appartiennent à
 l’environnement du conteneur. Les valeurs `PXE_PUBLIC_HOST`,
 `PXE_ACME_DIRECTORY_URL` et `PXE_ACME_CA_FILE` continuent de servir de
 configuration existante. Les paramètres web, le compte ACME et la paire

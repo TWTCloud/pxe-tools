@@ -229,7 +229,9 @@ impl Plan {
         // en mode strict, le disque doit aussi porter le chemin prévu.
         // L’installateur Anaconda n’a pas `base64` : le script est écrit tel quel, sans ses
         // commentaires accentués, et relit en clair la valeur, déjà limitée à des caractères sûrs.
-        let script = preseed::DISK_GUARD.replace("__BOOTMODE__", "");
+        let script = preseed::DISK_GUARD
+            .replace("__BOOTMODE__", "")
+            .replace("__TOKEN__", "");
         let script: Vec<_> = script
             .lines()
             .filter(|line| !line.trim_start().starts_with('#'))
@@ -433,7 +435,7 @@ fn reason(text: &str) -> String {
 fn kickstart_signals(authority: &str, mac: &str, token: &str) -> String {
     format!(
         r#"send() {{ curl -fsS --connect-timeout 5 --max-time 15 -o /dev/null "$@" || true; }}
-phase() {{ send "http://{authority}/api/task-phase?task=install&mac={mac}&phase=$1&status=$2"; }}
+phase() {{ send -H 'Authorization: Bearer {token}' "http://{authority}/api/task-phase?task=install&mac={mac}&phase=$1&status=$2"; }}
 checkpoint() {{
     send -H 'Authorization: Bearer {token}' -H 'Content-Type: application/json' --data-raw "$2" \
         "http://{authority}/api/internal/checkpoint?mac={mac}&code=$step&level=$1"

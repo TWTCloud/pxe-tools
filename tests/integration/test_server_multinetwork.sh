@@ -28,7 +28,7 @@ create_lan() {
     docker network create --internal --subnet "$prefix.0/24" "$name-$id" >/dev/null
     docker network connect --ip "$prefix.2" "$name-$id" "$server"
     docker run --detach --name "$name-client-$id" --network "$name-$id" --ip "$prefix.20" \
-        --entrypoint /bin/sleep "$image" infinity >/dev/null
+        --mac-address "02:00:00:00:ae:0$id" --entrypoint /bin/sleep "$image" infinity >/dev/null
 }
 create_lan a 203.0.113
 create_lan b 198.19.77

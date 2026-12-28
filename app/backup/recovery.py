@@ -411,6 +411,7 @@ def _prepare_standby(database: Path, *, has_http: bool) -> None:
         "INSERT OR IGNORE INTO settings(key,value) VALUES('ansible_enabled','off')",
         "UPDATE settings SET value='off' WHERE key='ansible_repo_webhook_enabled'",
         "INSERT OR IGNORE INTO settings(key,value) VALUES('ansible_repo_webhook_enabled','off')",
+        "DELETE FROM settings WHERE key='winpe_model_target'",
         "UPDATE actions SET token=lower(hex(randomblob(32)))",
         "UPDATE boot_sessions SET token=lower(hex(randomblob(32)))",
         "UPDATE actions SET status='aborted', ended_at=CURRENT_TIMESTAMP WHERE status NOT IN ('success','failed','cancelled','aborted') OR status IS NULL",
@@ -434,6 +435,14 @@ def _prepare_standby(database: Path, *, has_http: bool) -> None:
         with db:
             for statement in updates:
                 db.execute(statement)
+            # Older archives may lack these tables.
+            for table, statement in (
+                ('api_tokens', "UPDATE api_tokens SET revoked_at=CAST(strftime('%s','now') AS INTEGER) WHERE revoked_at IS NULL"),
+                ('identity_requests', 'DELETE FROM identity_requests'),
+                ('remote_hosts', 'UPDATE remote_hosts SET code_cipher=NULL, code_expires_at=NULL'),
+            ):
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                    db.execute(statement)
             if not has_http:
                 # Metadata alone must not advertise images whose HTTP files
                 # were not selected for this restore.

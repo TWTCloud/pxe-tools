@@ -129,6 +129,8 @@ jobs:
         run: |
           cargo +1.96.0 build --locked --manifest-path server/Cargo.toml
           sudo python3 -B tests/integration/test_retained_iso_served.py --binary server/target/debug/pxe-tools-server
+      - name: Follow a network installation in BIOS and UEFI
+        run: python3 -B tests/integration/test_bios_install_tracking.py --binary server/target/debug/pxe-tools-server
       # A share that stops answering is played by a FUSE mirror of a directory, then suspended.
       - name: Keep answering and writing while an ISO volume is mute
         run: |

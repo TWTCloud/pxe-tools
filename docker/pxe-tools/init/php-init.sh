@@ -2,7 +2,7 @@
 # Compatibility launcher for the historical appliance and upgrade fixtures.
 
 adopt_database() {
-    php -r 'require $argv[1]; \Admin\Db::writeInitialConfig(["driver" => "sqlite", "path" => $argv[2]]);' "$PXE_APP_DIR/src/Db.php" "$DETECTED_DB"
+    run_as_web php -r 'require $argv[1]; \Admin\Db::writeInitialConfig(["driver" => "sqlite", "path" => $argv[2]]);' "$PXE_APP_DIR/src/Db.php" "$DETECTED_DB"
 }
 
 migrate_database() {

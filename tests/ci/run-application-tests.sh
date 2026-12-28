@@ -57,14 +57,17 @@ python3 tests/unit/test_worker_database_selection.py
 PXE_WORKER_DB_TEST=1 python3 tests/integration/test_worker_database_process.py
 python3 tests/integration/test_preset_git_name_collision.py
 python3 tests/integration/test_preset_git_confirmation.py
+python3 tests/integration/test_ansible_workspace_account.py
 echo '::endgroup::'
 
 echo '::group::Debian preseed, signed bootloaders and disk guards'
 python3 tests/unit/test_preseed_install_invariants.py
 php tests/unit/test_ansible_target_user.php
 python3 tests/unit/test_ansible_target_user.py
+python3 tests/unit/test_ansible_vault_source.py
 python3 tests/integration/test_install_callback_authorization.py
 python3 tests/integration/test_install_artifact_phase.py
+python3 tests/integration/test_first_boot_files.py
 python3 tests/integration/test_pxe_agent_callback_authorization.py
 python3 tests/integration/test_discovery_identity_conflict.py
 python3 tests/unit/test_discovery_wait_window.py
@@ -96,6 +99,7 @@ python3 tests/unit/test_atomic_publish.py
 python3 tests/unit/test_pxe_menu_rows.py
 python3 tests/unit/test_native_pxe_http_bind.py
 python3 tests/unit/test_network_activation.py
+python3 tests/unit/test_root_configuration_files.py
 python3 tests/unit/test_alpine_required.py
 python3 tests/unit/test_iso_share.py
 python3 tests/unit/test_native_upgrade_lifecycle.py
@@ -121,6 +125,7 @@ python3 tests/unit/test_native_runtime_paths.py
 python3 tests/integration/test_native_dnsmasq_private_config.py
 python3 tests/unit/test_native_image_path_guard.py
 python3 tests/unit/test_announced_image_size.py
+python3 tests/unit/test_image_download_limits.py
 python3 tests/unit/test_windows_netboot.py
 python3 tests/integration/test_native_package_permissions.py
 bash tests/integration/test_clean_release_checkout.sh

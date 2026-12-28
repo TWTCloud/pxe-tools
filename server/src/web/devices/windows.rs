@@ -522,6 +522,7 @@ pub(in crate::web) fn selected(
         != Some(&(binding.client, binding.boot_mac.clone()))
         || !still_scheduled(db, &binding, &device)?
         || !crate::boot_networks::contains_client(db, binding.client)?
+        || (!head && pxe::neighbor::foreign(db, Some(peer), binding.device)?)
     {
         return Ok(None);
     }

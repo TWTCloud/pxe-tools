@@ -11,6 +11,7 @@ from http.client import HTTPConnection, HTTPSConnection
 from html.parser import HTMLParser
 import json
 import os
+import pwd
 from pathlib import Path
 import secrets
 import shutil
@@ -2492,6 +2493,9 @@ def verify_worker_service(binary):
                 while (unlocked.exists() or claimed.is_symlink()) and time.monotonic() < deadline:
                     time.sleep(.1)
                 assert preserved.exists() and not unlocked.exists() and not claimed.is_symlink()
+                if os.geteuid() == 0:
+                    # The console writes there: a directory left to root would lock it out.
+                    assert vault.stat().st_uid == pwd.getpwnam('www-data').pw_uid
                 assert not helper_calls.exists()
                 assert not calls.exists()
                 temporary = root/'db.conf.new'
@@ -2564,6 +2568,38 @@ def verify_worker_postboot(binary):
             states = db.execute("SELECT status,message FROM init_jobs ORDER BY id").fetchall()
             assert [status for status,_ in states] == ['success','failed']
             assert all(token not in message for _,message in states)
+
+        other = root/'other'
+        other.mkdir(mode=0o755)
+        kept = other/'postboot.sh'
+        kept.write_text('kept')
+        kept.chmod(0o600)
+        before = [(path.stat().st_uid,path.stat().st_gid,path.stat().st_mode) for path in (other,kept)]
+
+        def publish(expected, separator=''):
+            with closing(sqlite3.connect(database)) as db, db:
+                job = db.execute("INSERT INTO init_jobs(job_type,status) VALUES (?,'pending')",
+                                 [f'action:render_postboot:{action}']).lastrowid
+            subprocess.run([str(binary),'--run-postboot-job',str(database),str(job),str(templates),
+                            f'{output}{separator}'],check=True,capture_output=True)
+            with closing(sqlite3.connect(database)) as db:
+                assert db.execute('SELECT status FROM init_jobs WHERE id=?',[job]).fetchone() == (expected,)
+            assert [path.name for path in other.iterdir()] == ['postboot.sh'] and kept.read_text() == 'kept'
+            assert [(path.stat().st_uid,path.stat().st_gid,path.stat().st_mode)
+                    for path in (other,kept)] == before
+
+        (files/'postboot.sh').unlink()
+        (files/'postboot.sh').symlink_to(kept)
+        publish('success')
+        assert not (files/'postboot.sh').is_symlink()
+        shutil.rmtree(files)
+        files.symlink_to(other)
+        publish('failed')
+        files.unlink()
+        output.rmdir()
+        output.symlink_to(other)
+        publish('failed')
+        publish('failed','/')
     print('Rust worker publishes complete private postboot files and refuses a closed action',flush=True)
 
 
