@@ -2182,20 +2182,35 @@ def application_machine_session(job: dict):
         yield opened
 
 
+APPLICATION_STEPS = {"machine", "base", "application", "certificat", "controle"}
+APPLICATION_STEP_STATES = {"en_cours", "ok", "echec", "delegue", "sauvegardee", "retiree"}
 APPLICATION_STEP = re.compile(
-    r'^\s*"msg": "PXE_APPLICATION_STEP (machine|base|application|certificat|controle) '
-    r'(en_cours|ok|echec|delegue|sauvegardee)"\s*,?\s*$')
+    r'^\s*"msg": "PXE_APPLICATION_STEP ([a-z]+) ([a-z_]+)"\s*,?\s*$')
+APPLICATION_JOURNAL = re.compile(
+    r'^\s*"msg": "(/tmp/pxe-tools-applications-[a-zA-Z0-9_]+/progress\.jsonl)"\s*,?\s*$')
+
+
+def application_progress(journal: str):
+    for line in reversed(journal.splitlines()):
+        try:
+            event = json.loads(line)
+            step, state = event["etape"], event["etat"]
+            if step in APPLICATION_STEPS and state in APPLICATION_STEP_STATES:
+                return step, state
+        except (ValueError, KeyError, TypeError):
+            continue
+    return None
 
 
 def run_application(id: int, bundle: list) -> None:
     from crypto import decrypt, encrypt
 
-    def progress(line):
-        if match := APPLICATION_STEP.fullmatch(line):
-            with db_connect() as db:
-                db.execute("UPDATE application_installs SET step=?,step_status=?,updated_at=CURRENT_TIMESTAMP "
-                           "WHERE id=? AND operation_id IS ? AND status='running'",
-                           (*match.groups(), id, job["operation_id"]))
+    def record(step, state):
+        with db_connect() as db:
+            db.execute("UPDATE application_installs SET step=?,step_status=?,updated_at=CURRENT_TIMESTAMP "
+                       "WHERE id=? AND operation_id IS ? AND status='running' "
+                       "AND (step IS NOT ? OR step_status IS NOT ?)",
+                       (step, state, id, job["operation_id"], step, state))
 
     with db_connect() as db:
         job = db.execute("SELECT * FROM application_installs WHERE id=? AND status='running'", (id,)).fetchone()
@@ -2218,6 +2233,8 @@ def run_application(id: int, bundle: list) -> None:
             version = request["version"] = job["update_version"]
         elif operation == "backup":
             request["backup"] = f'/var/lib/pxe-tools-applications/backups/api-{id}-{job["operation_id"]}.tar'
+        elif operation == "restore":
+            request["backup"] = job["last_backup"]
         session = (remote_session(job["remote_host_id"], job["remote_fingerprint"])
                    if job["remote_host_id"] is not None else application_machine_session(job))
         with session as opened:
@@ -2248,8 +2265,47 @@ def run_application(id: int, bundle: list) -> None:
                    "PYTHONNOUSERSITE": "1", "ANSIBLE_CONFIG": str(config),
                    "ANSIBLE_HOST_KEY_CHECKING": "True", "ANSIBLE_INVENTORY": opened.inventory,
                    "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"}
-            with opened.transport(gid):
-                code = run_limited_playbook(command, progress, cwd=source, env=env, **options)
+            stop = threading.Event()
+            observer = None
+            final_event = None
+
+            def observe(path):
+                ssh, *arguments = opened.ssh_command()
+                command = [ssh, "-S", opened.control, *arguments, "sudo", "-n", "head", "-c", "65536", "--", path]
+                while not stop.is_set():
+                    try:
+                        journal = subprocess.run(
+                            command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5,
+                            env=remote_hosts.SSH_ENV, **opened.process_options,
+                        )
+                        if journal.returncode == 0 and (event := application_progress(journal.stdout)):
+                            record(*event)
+                    except (OSError, sqlite3.Error, subprocess.TimeoutExpired):
+                        pass
+                    stop.wait(2)
+
+            def output(line):
+                nonlocal observer, final_event
+                if observer is None and (match := APPLICATION_JOURNAL.fullmatch(line)):
+                    observer = threading.Thread(target=observe, args=(match[1],), daemon=True)
+                    observer.start()
+                if match := APPLICATION_STEP.fullmatch(line):
+                    step, state = match.groups()
+                    if step in APPLICATION_STEPS and state in APPLICATION_STEP_STATES:
+                        if observer is None:
+                            record(step, state)
+                        else:
+                            final_event = step, state
+
+            try:
+                with opened.transport(gid):
+                    code = run_limited_playbook(command, output, cwd=source, env=env, **options)
+            finally:
+                stop.set()
+                if observer is not None:
+                    observer.join()
+                if final_event is not None:
+                    record(*final_event)
             if code is None:
                 raise RemoteRefused(PLAYBOOK_TIMED_OUT)
             if code:
@@ -2261,7 +2317,15 @@ def run_application(id: int, bundle: list) -> None:
                         or info.st_uid != uid or info.st_size > 16384):
                     raise RemoteRefused("Résultat privé de l’application invalide.")
                 result = json.loads(result_file.read(16385))
-        if result["version"] != version or result["address"] != address:
+        if operation == "remove":
+            address = None
+            version = result["version"] or version
+        elif operation == "restore":
+            address = "https://" + json.loads(job["settings_json"])["hostname"].lower()
+            version = result["version"]
+            if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version):
+                raise RemoteRefused("La version restaurée est invalide.")
+        if (operation != "remove" and result["version"] != version) or result["address"] != address:
             raise RemoteRefused("L’adresse ou la version retournée diffère de la demande.")
         if operation == "backup" and result.get("backup") != request["backup"]:
             raise RemoteRefused("Le chemin de la sauvegarde retournée diffère de la demande.")
@@ -2272,19 +2336,21 @@ def run_application(id: int, bundle: list) -> None:
                     isinstance(access.get(key), str) and access[key] for key in ("login", "password")):
                 raise RemoteRefused("Le résultat contient un accès invalide.")
             cipher = encrypt(json.dumps({key: access[key] for key in ("login", "password")}))
-        final_step = "application" if operation == "reset-access" else "controle"
+        final_step = "application" if operation in ("reset-access", "remove") else "controle"
+        final_state = "retiree" if operation == "remove" else "ok"
         with db_connect() as db:
             if db.execute(
                 "UPDATE application_installs SET status='success',address=:address,version=:version,"
                 "last_backup=COALESCE(:backup,last_backup),"
+                "last_backup_at=CASE WHEN :backup IS NOT NULL THEN CURRENT_TIMESTAMP ELSE last_backup_at END,"
                 "access_cipher=COALESCE(:cipher,access_cipher),"
                 "access_expires_at=CASE WHEN :cipher IS NOT NULL THEN unixepoch()+86400 ELSE access_expires_at END,"
                 "access_request_id=CASE WHEN :cipher IS NOT NULL THEN :access_request ELSE access_request_id END,"
                 "ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=:id AND status='running' "
-                "AND operation_id IS :operation_id AND step=:step AND step_status='ok'",
-                {"address": address, "version": version, "backup": request.get("backup"), "cipher": cipher,
+                "AND operation_id IS :operation_id AND step=:step AND step_status=:state",
+                {"address": address, "version": version, "backup": result.get("backup") if operation == "backup" else None, "cipher": cipher,
                  "access_request": job["operation_id"] if operation == "reset-access" else None,
-                 "id": id, "operation_id": job["operation_id"], "step": final_step},
+                 "id": id, "operation_id": job["operation_id"], "step": final_step, "state": final_state},
             ).rowcount != 1:
                 raise RemoteRefused("Le contrôle de l’application n’a pas été confirmé par le playbook.")
         return

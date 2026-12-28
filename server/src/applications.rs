@@ -214,7 +214,6 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) 
         "Cette application est déjà programmée pour cette cible.").into())
 }
 
-#[allow(dead_code)]
 pub(crate) fn retry(db: &Connection, id: i64) -> rusqlite::Result<bool> {
     Ok(db.execute(
         "UPDATE application_installs SET status='pending',reason=NULL,step=NULL,step_status=NULL,
@@ -229,6 +228,9 @@ const SUMMARY: &str =
          'remote_host_id',remote_host_id,'application',application,'version',version,'address',address,
          'settings',json(settings_json),'facade',json(facade_json),'step',step,'step_status',step_status,
          'status',status,'reason',reason,'operation',operation,'last_backup',last_backup,
+         'last_backup_at',strftime('%Y-%m-%dT%H:%M:%SZ',last_backup_at),
+         'console_reset_available',json(CASE WHEN access_request_id<0 AND access_expires_at>unixepoch()
+             THEN 'true' ELSE 'false' END),
          'created_at',strftime('%Y-%m-%dT%H:%M:%SZ',created_at),
          'started_at',strftime('%Y-%m-%dT%H:%M:%SZ',started_at),
          'updated_at',strftime('%Y-%m-%dT%H:%M:%SZ',updated_at),
@@ -246,7 +248,6 @@ pub(crate) fn get(db: &Connection, id: i64) -> Outcome<Option<Value>> {
     Ok(details.as_deref().map(serde_json::from_str).transpose()?)
 }
 
-#[allow(dead_code)]
 pub(crate) fn list(db: &Connection, target: Target) -> Outcome<Vec<Value>> {
     let (filter, id) = match target {
         Target::Machine { id, .. } => ("machine_id", id),
@@ -255,6 +256,57 @@ pub(crate) fn list(db: &Connection, target: Target) -> Outcome<Vec<Value>> {
     let mut statement = db.prepare(&format!("{SUMMARY} WHERE {filter}=?1 ORDER BY id"))?;
     let rows = statement.query_map([id], |row| row.get::<_, String>(0))?;
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+}
+
+pub(crate) fn installed_device(tx: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
+    tx.query_row(
+        "SELECT a.id FROM actions a WHERE a.id=(
+           SELECT max(id) FROM actions WHERE machine_id=?1
+           AND type IN ('install_only','reinstall') AND status<>'cancelled')
+         AND a.status='success' AND EXISTS (
+           SELECT 1 FROM installations i WHERE i.id=(
+             SELECT max(id) FROM installations WHERE machine_id=?1 AND action_id=a.id)
+           AND i.install_status='success' AND i.ansible_status IN ('success','no_role'))",
+        [id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub(crate) fn update_version(
+    root: &Path,
+    application: &str,
+    version: Option<&str>,
+) -> Outcome<Option<String>> {
+    Ok(catalogue(root)?
+        .iter()
+        .find(|app| app["id"] == application)
+        .and_then(|app| {
+            let version = version.or_else(|| app["version"].as_str())?;
+            app["images"]["web"]
+                .get(version)
+                .map(|_| version.to_owned())
+        }))
+}
+
+pub(crate) fn queue_operation(
+    db: &Connection,
+    id: i64,
+    operation: &str,
+    request: i64,
+    version: Option<&str>,
+) -> rusqlite::Result<bool> {
+    Ok(db.execute(
+        "UPDATE application_installs SET operation=?2,operation_id=?3,update_version=?4,
+         status='pending',reason=NULL,step=NULL,step_status=NULL,started_at=NULL,ended_at=NULL,
+         updated_at=CURRENT_TIMESTAMP,
+         access_cipher=CASE WHEN ?2 NOT IN ('reset-access','restore','remove') THEN access_cipher END,
+         access_expires_at=CASE WHEN ?2 NOT IN ('reset-access','restore','remove') THEN access_expires_at END,
+         access_request_id=CASE WHEN ?2 NOT IN ('reset-access','restore','remove') THEN access_request_id END
+         WHERE id=?1 AND status NOT IN ('pending','running') AND
+           CASE WHEN ?2='restore' THEN last_backup IS NOT NULL ELSE address IS NOT NULL END",
+        params![id, operation, request, version],
+    )? == 1)
 }
 
 pub(crate) struct InitialAccess {

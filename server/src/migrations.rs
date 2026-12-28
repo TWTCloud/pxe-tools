@@ -96,6 +96,7 @@ const LEGACY_COLUMNS: &[(&str, &[(&str, &str)])] = &[
             ("operation_id", "INTEGER"),
             ("update_version", "TEXT"),
             ("last_backup", "TEXT"),
+            ("last_backup_at", "DATETIME"),
         ],
     ),
     ("init_jobs", &[("updated_at", "DATETIME")]),

@@ -296,6 +296,7 @@ class App:
 
     def remove(self, purge):
         if self.state is None:
+            self.progress('application', 'retiree')
             return
         self.edge.route(self.id, None)
         self.stop()

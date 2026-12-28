@@ -1,17 +1,20 @@
 /** Les réglages, sur une seule page avec un sommaire. Seules les sections permises sont montrées. */
+import { source } from "@donnees";
 import { Select, TableOfContents } from "@cloudflare/kumo";
-import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
-import { useMoi, voit } from "../droits.ts";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { peut, useMoi } from "../droits.ts";
 import { Acces } from "../reglages/acces.tsx";
 import { Ansible } from "../reglages/ansible.tsx";
-import { Attente } from "../reglages/communs.tsx";
+import { Attente, Section } from "../reglages/communs.tsx";
 import { Comptes } from "../reglages/comptes.tsx";
 import { Danger, Decouverte, MenuDemarrage } from "../reglages/divers.tsx";
 import { MisesAJour } from "../reglages/mises-a-jour.tsx";
 import { DemarrageReseau } from "../reglages/reseau.tsx";
+import { useLecture } from "../api/lecture.ts";
+import { ApplicationsCible } from "./applications.tsx";
 import { remplacer, useRoute } from "../route.ts";
 import { Introuvable } from "./introuvable.tsx";
-import { SECTIONS } from "./sections.ts";
+import { sectionsPermises } from "./sections.ts";
 
 const CONTENUS: Record<string, () => ReactNode> = {
   "demarrage-reseau": () => <DemarrageReseau />,
@@ -21,6 +24,7 @@ const CONTENUS: Record<string, () => ReactNode> = {
   decouverte: () => <Decouverte />,
   "menu-demarrage": () => <MenuDemarrage />,
   ansible: () => <Ansible />,
+  "serveurs-existants": () => <ServeursExistants />,
   danger: () => <Danger />,
 };
 
@@ -48,7 +52,7 @@ export function Reglages() {
   const connu = moi !== undefined;
   const contenu = useRef<HTMLDivElement>(null);
   const demandee = useRoute().segments[1];
-  const visibles = SECTIONS.filter((s) => voit(moi, ...s.rubriques));
+  const visibles = sectionsPermises(moi);
   const active = visibles.some((s) => s.id === demandee) ? (demandee as string) : (visibles[0]?.id ?? "");
 
   // L’arrivée par un lien direct et celle des données n’ont pas d’événement : c’est la hauteur du document qui les dit.
@@ -97,5 +101,27 @@ export function Reglages() {
         </nav>
       </div>
     </>
+  );
+}
+
+function ServeursExistants() {
+  const moi = useMoi();
+  const { donnees, erreur } = useLecture(source.serveursExistants, 5000);
+  const [id, setId] = useState("");
+  const serveur = donnees?.items.find((s) => String(s.id) === id) ?? donnees?.items[0];
+  return (
+    <Section id="serveurs-existants">
+      {!donnees ? <Attente erreur={erreur} /> : !serveur
+        ? <p className="m-0 text-sm text-kumo-subtle">Aucun serveur existant enregistré.</p>
+        : <div className="flex min-w-0 flex-col gap-4">
+            {erreur && <Attente erreur={erreur} />}
+            <Select label="Serveur" className="w-full" value={String(serveur.id)} onValueChange={(v) => setId(String(v))}
+              items={Object.fromEntries(donnees.items.map((s) => [s.id, s.name]))} />
+            <p className="m-0 text-sm break-all text-kumo-subtle">{serveur.address} · {serveur.state === "ready" ? "Identité vérifiée" : "Identité à vérifier"}</p>
+            {peut(moi, "applications.read")
+              ? <ApplicationsCible key={serveur.id} cible="remote-hosts" id={String(serveur.id)} />
+              : <p className="m-0 text-sm text-kumo-subtle">Vous n’avez pas le droit de consulter les applications.</p>}
+          </div>}
+    </Section>
   );
 }

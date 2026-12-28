@@ -8,7 +8,7 @@ use super::{
     overrides, plan_installation, Device, ErrorBox, Refusal, Saved, DEBIAN_IMAGES,
 };
 use crate::{connect, dhcp_server, setting, web::presets::GUIDED};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -18,6 +18,7 @@ pub(in crate::web) fn debian(
     form: &[u8],
     username: &str,
     can_ansible: bool,
+    attach: impl FnOnce(&Transaction<'_>, i64, &str) -> Result<Option<Refusal>, ErrorBox>,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
     let mut db = connect(
         path,
@@ -29,6 +30,10 @@ pub(in crate::web) fn debian(
     };
     match plan_installation(&tx, id, &device, form, username, can_ansible)? {
         Ok(action) => {
+            let series: String = tx.query_row("SELECT json_extract(install_config_json,'$.codename') FROM machines WHERE id=?1", [id], |row| row.get(0))?;
+            if let Some(refusal) = attach(&tx, action, &series)? {
+                return Ok(Err(refusal));
+            }
             tx.commit()?;
             Ok(Ok(action))
         }
@@ -114,6 +119,7 @@ pub(in crate::web) fn partition(
     form: &[u8],
     username: &str,
     can_ansible: bool,
+    attach: impl FnOnce(&Transaction<'_>, i64, &str) -> Result<Option<Refusal>, ErrorBox>,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
     let mut db = connect(
         path,
@@ -138,7 +144,10 @@ pub(in crate::web) fn partition(
         return Ok(Err(refusal));
     }
     let outcome = advanced::record(&tx, id, &device, username, &examined)?;
-    if outcome.is_ok() {
+    if let Ok(action) = outcome {
+        if let Some(refusal) = attach(&tx, action, &examined.series)? {
+            return Ok(Err(refusal));
+        }
         tx.commit()?;
     }
     Ok(outcome)

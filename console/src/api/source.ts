@@ -14,6 +14,7 @@ import type {
   ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
   ChangementCompte, Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SaisieCompte, SaisieGroupe, SaisieJeton, SecretJeton,
   Stockage, Dossiers, DossierDemande, OffresMedias,
+  AccesApplication, ApplicationCatalogue, ApplicationsCible, CibleApplication, CommandeApplication, SaisieApplication, ServeurExistant,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -47,6 +48,12 @@ export interface Source {
   annulerTest(id: string): Promise<void>;
   effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
   /** Les images, modèles et disques proposés à cet appareil. */
+  catalogueApplications(): Promise<{ items: ApplicationCatalogue[] }>;
+  applications(cible: CibleApplication, id: string): Promise<ApplicationsCible>;
+  installerApplication(cible: CibleApplication, id: string, saisie: SaisieApplication): Promise<unknown>;
+  commanderApplication(id: number, commande: CommandeApplication, confirm?: string): Promise<unknown>;
+  accesApplication(id: number): Promise<AccesApplication>;
+  serveursExistants(): Promise<{ items: ServeurExistant[] }>;
   optionsInstallation(id: string): Promise<OptionsInstallation>;
   /** Programme seulement : rien ne redémarre sans `start_now`. */
   installer(id: string, demande: DemandeInstallation): Promise<void>;

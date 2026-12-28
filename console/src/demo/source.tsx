@@ -19,6 +19,7 @@ import {
   acmeDemo, certificatDemo, certificatImporteDemo, essaiDemo, majDemo, misesAJourDemo, portDemo, reglagesDemo, reglerDemo,
   reglerReseauDemo, reseauDemo, servicesDemo,
 } from "./reglages.ts";
+import { applicationsDemo, catalogueApplicationsDemo, programmerApplicationsDemo } from "./applications.ts";
 import { ansibleDemo, approuverDemo, coffreDemo, gitDemo, moduleDemo, secretDemo } from "./ansible.ts";
 import {
   changerCompteDemo, comptesDemo, connexionDemo, creerCompteDemo, creerJetonDemo, jetonsDemo, journalDemo, renouvelerJetonDemo, revoquerJetonDemo,
@@ -161,18 +162,25 @@ export const source: Source = {
   testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
   annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
   effacerDisques: async (id) => ({ action_id: operationDemo(id, "wipe") }),
-  optionsInstallation: async (id) => optionsDemo(connu(id)),
+  ...applicationsDemo,
+  optionsInstallation: async (id) => ({ ...optionsDemo(connu(id)), applications: catalogueApplicationsDemo }),
   affectationWindows: async (id) => ({ assignment: windowsReserve?.id === id ? windowsReserve.affectation : null }),
   retirerWindows: async () => {
     windowsReserve = null;
   },
   installer: async (id, { systeme, corps }) => {
-    if (systeme !== "windows") return programmerDemo(id);
+    if (systeme !== "windows") {
+      if (systeme === "debian") programmerApplicationsDemo("devices", id, corps.applications ?? []);
+      return programmerDemo(id);
+    }
     const label = optionsDemo(connu(id)).windows?.models.find((m) => m.id === corps.preset)?.label ?? "Windows";
     windowsReserve = { id, affectation: { label, unattended: corps.setup_mode === "unattended", playbook: null, served: false, applied: false, first_boot: false, expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
   },
   verifierPartition: async (id, demande) => partitionDemo(connu(id), demande),
-  partitionner: async (id) => programmerDemo(id),
+  partitionner: async (id, demande) => {
+    programmerApplicationsDemo("devices", id, demande.applications ?? []);
+    return programmerDemo(id);
+  },
   modelePropose: async (id) => {
     if (connu(id).system?.family !== "debian") throw new ErreurApi(409, "Aucune installation Debian de cet appareil à enregistrer.", "refused");
     return { series: "trixie", layout: "Disque entier", account: "admin", network: "Automatique (DHCP)", playbook: null, playbook_dropped: false, settings: false, admin_user_pubkeys: "" };

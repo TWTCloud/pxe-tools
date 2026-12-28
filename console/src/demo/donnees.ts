@@ -9,7 +9,7 @@ export const MOI: Moi = {
   username: "admin",
   admin: true,
   permissions: [
-    "devices.read", "devices.write", "devices.delete", "devices.power", "deployments.write", "disks.diagnose", "disks.wipe", "ansible.run", "remote_hosts.read", "remote_hosts.write", "activity.read",
+    "devices.read", "devices.write", "devices.delete", "devices.power", "deployments.write", "disks.diagnose", "disks.wipe", "ansible.run", "remote_hosts.read", "remote_hosts.write", "activity.read", "applications.read", "applications.write", "applications.access",
     "activity.close", "jobs.read", "presets.read", "presets.write", "images.read", "images.write", "settings.read", "settings.write", "logs.read",
   ],
   sections: ["overview", "devices", "activity", "jobs", "images", "presets", "settings", "network", "ipxe", "ansible", "console", "certificates", "updates", "accounts", "profile"],

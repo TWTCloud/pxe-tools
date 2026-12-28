@@ -55,6 +55,7 @@
     - name: Préparer le dossier privé de l’opération
       ansible.builtin.tempfile:
         state: directory
+        path: /tmp
         prefix: pxe-tools-applications-
       register: application_work
       changed_when: false

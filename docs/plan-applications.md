@@ -140,7 +140,7 @@ L'API reprend les contrôles de la console, comme décidé dans [plan-api.md](pl
 | 1. Installations | Les trois applications et leur façade web, avec sauvegarde, restauration et mise à jour. Sans paquet ni écran. | aucune | Codé, à essayer |
 | 2. Moteur | Plusieurs applications par machine, inventaire créé par TWT Deploy, description des réglages, suivi par étapes, paquet facultatif | 1 | Codé, à essayer |
 | 3. API | Les routes ci-dessus, sur une machine installée ou un serveur existant | 2, et le lot 4 de [plan-api.md](plan-api.md) | Codé, à essayer |
-| 4. Console | Étape « Applications » de l'assistant, liste sur la fiche de la machine | 2 | À faire |
+| 4. Console | Étape « Applications », suivi, remise d’accès et maintenance sur les fiches | 2, 3 | Codé, à essayer |
 | 5. Autres systèmes | Ansible après Ubuntu, puis après les systèmes RPM | 2 | À faire |
 | 6. Machine créée sur demande | Copie d'un modèle de machine virtuelle, puis installation de l'application | 3, et le raccordement à un hyperviseur | À faire |
 

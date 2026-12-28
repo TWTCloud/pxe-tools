@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use super::super::tests::{account, assert_error, get, Bench, JSON, ORIGIN, ROOT};
+use crate::{
+    instance_secrets,
+    web::{
+        access::Permission,
+        testing::{RoutingReply, INSTALLABLE},
+    },
+};
+use serde_json::{json, Value};
+
+const REMOTE: &str = "/admin/api/remote-hosts/9/applications";
+
+fn bench() -> Bench {
+    crate::web::testing::master_key();
+    let bench = Bench::new();
+    bench
+        .database
+        .open()
+        .execute_batch(
+            "INSERT INTO settings(key,value) VALUES ('ansible_enabled','on')
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value;
+         INSERT INTO remote_hosts(id,name,address,account,playbook,state,fingerprint,created_by)
+         VALUES(9,'debian','192.0.2.9','technique','base','ready','fixture','test');",
+        )
+        .unwrap();
+    bench
+}
+
+fn nextcloud() -> Value {
+    json!({"application":"nextcloud","facade":{"mode":"behind"},"settings":{
+        "hostname":"fichiers.exemple.test","admin_login":"exemple","admin_name":"Compte exemple",
+        "admin_email":"exemple@exemple.test","smtp_password":"valeur-fictive"
+    }})
+}
+
+async fn post(bench: &Bench, user: &str, path: &str, body: Value) -> RoutingReply {
+    bench
+        .send(
+            "POST",
+            path,
+            &format!("{}{JSON}{ORIGIN}", bench.cookie(user)),
+            &body.to_string(),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn catalogue_et_fiches_ne_rendent_que_les_donnees_de_la_console() {
+    let bench = bench();
+    let catalogue = get(&bench, ROOT, "/admin/api/applications").await;
+    assert_eq!(catalogue["items"].as_array().unwrap().len(), 3);
+    assert!(catalogue["items"][0].get("images").is_none());
+    assert!(catalogue["items"][0]["fields"].is_array());
+    let remote = get(&bench, ROOT, "/admin/api/remote-hosts").await;
+    assert_eq!(
+        remote["items"],
+        json!([{"id":9,"name":"debian","state":"ready","address":"192.0.2.9"}])
+    );
+    let empty = get(&bench, ROOT, REMOTE).await;
+    assert_eq!(empty, json!({"items":[],"ready":true}));
+    let added = post(&bench, ROOT, REMOTE, nextcloud()).await;
+    assert_eq!(added.status, 202, "{}", added.body);
+    assert_eq!(post(&bench, ROOT, REMOTE, nextcloud()).await.status, 409);
+
+    let db = bench.database.open();
+    db.execute_batch(
+        "UPDATE application_installs SET status='running',step='base',step_status='en_cours';",
+    )
+    .unwrap();
+    crate::applications::interrupt(&db).unwrap();
+    let list = get(&bench, ROOT, REMOTE).await;
+    let app = &list["items"][0];
+    assert_eq!(app["status"], "interrupted");
+    assert_eq!(app["step"], "base");
+    assert_eq!(app["step_status"], "en_cours");
+    assert!(app.get("settings").is_none());
+    assert!(app.get("facade").is_none());
+    assert!(!list.to_string().contains("valeur-fictive"));
+
+    account(
+        &bench,
+        "lecteur",
+        &[Permission::ApplicationsRead, Permission::RemoteRead],
+    );
+    account(
+        &bench,
+        "sans-cible",
+        &[Permission::ApplicationsRead, Permission::ApplicationsWrite],
+    );
+    let limited = get(&bench, "lecteur", REMOTE).await;
+    assert!(limited["items"][0]
+        .get("initial_access_available")
+        .is_none());
+    assert_eq!(
+        post(&bench, "lecteur", REMOTE, nextcloud()).await.status,
+        403
+    );
+    assert_eq!(
+        post(&bench, "sans-cible", REMOTE, nextcloud()).await.status,
+        403
+    );
+    assert_eq!(
+        bench
+            .send("GET", REMOTE, &bench.cookie("sans-cible"), "")
+            .await
+            .status,
+        403
+    );
+    let relance = post(
+        &bench,
+        ROOT,
+        "/admin/api/application-installs/1/retry",
+        json!({}),
+    )
+    .await;
+    assert_eq!(relance.status, 202, "{}", relance.body);
+    assert_eq!(
+        get(&bench, ROOT, REMOTE).await["items"][0]["step"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn console_planifie_et_confirme_les_operations_et_remet_les_acces_une_fois() {
+    let bench = bench();
+    assert_eq!(post(&bench, ROOT, REMOTE, nextcloud()).await.status, 202);
+    let db = bench.database.open();
+    let post_action = |command: &str, body| {
+        let path = format!("/admin/api/application-installs/1/{command}");
+        let bench = &bench;
+        async move { post(bench, ROOT, &path, body).await }
+    };
+    let done = || {
+        db.execute_batch("UPDATE application_installs SET status='success';")
+            .unwrap()
+    };
+    db.execute_batch("UPDATE application_installs SET address='https://fichiers.exemple.test';")
+        .unwrap();
+    done();
+    let secret = |request_id: Option<i64>| {
+        let cipher =
+            instance_secrets::seal(br#"{"login":"exemple","password":"acces-fictif"}"#).unwrap();
+        db.execute(
+            "UPDATE application_installs SET access_cipher=?1,access_expires_at=unixepoch()+60,access_request_id=?2",
+            rusqlite::params![cipher, request_id],
+        ).unwrap();
+    };
+    secret(None);
+    let reply = post_action("access", json!({})).await;
+    assert_eq!(reply.status, 200);
+    assert!(reply.headers.contains("cache-control: no-store"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).unwrap()["password"],
+        "acces-fictif"
+    );
+    assert_error(
+        &post_action("access", json!({})).await,
+        409,
+        "application_not_ready",
+    );
+
+    for operation in ["update", "backup", "reset-access"] {
+        assert_eq!(post_action(operation, json!({})).await.status, 202);
+        assert_eq!(
+            get(&bench, ROOT, REMOTE).await["items"][0]["operation"],
+            operation
+        );
+        assert_eq!(post_action(operation, json!({})).await.status, 409);
+        done();
+    }
+    let request_id: i64 = db
+        .query_row("SELECT operation_id FROM application_installs", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(request_id < 0);
+    secret(Some(request_id));
+    assert_eq!(
+        get(&bench, ROOT, REMOTE).await["items"][0]["console_reset_available"],
+        true
+    );
+    assert_eq!(post_action("access", json!({})).await.status, 200);
+    assert_eq!(post_action("access", json!({})).await.status, 409);
+    secret(Some(12));
+    assert_eq!(post_action("access", json!({})).await.status, 409);
+
+    assert_eq!(
+        post_action("restore", json!({"confirm":"nextcloud"}))
+            .await
+            .status,
+        409
+    );
+    db.execute_batch("UPDATE application_installs SET last_backup='/var/lib/pxe-tools-applications/backups/exemple.tar',last_backup_at='2026-12-27 08:00:00';").unwrap();
+    assert_eq!(
+        get(&bench, ROOT, REMOTE).await["items"][0]["last_backup_at"],
+        "2026-12-27T08:00:00Z"
+    );
+    for operation in ["remove", "restore"] {
+        assert_error(
+            &post_action(operation, json!({})).await,
+            422,
+            "invalid_confirmation",
+        );
+        assert_error(
+            &post_action(operation, json!({"confirm":"dolibarr"})).await,
+            422,
+            "invalid_confirmation",
+        );
+        assert_eq!(
+            post_action(operation, json!({"confirm":"nextcloud"}))
+                .await
+                .status,
+            202
+        );
+        assert_eq!(
+            get(&bench, ROOT, REMOTE).await["items"][0]["operation"],
+            operation
+        );
+        done();
+        db.execute_batch("UPDATE application_installs SET address=NULL;")
+            .unwrap();
+    }
+    let events: i64 = db
+        .query_row(
+            "SELECT count(*) FROM access_events WHERE operation='application.access'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(events, 2);
+}
+
+#[tokio::test]
+async fn les_applications_et_debian_sont_programmes_dans_la_meme_transaction() {
+    let bench = bench();
+    let db = bench.database.open();
+    crate::web::testing::debian_media();
+    db.execute_batch(INSTALLABLE).unwrap();
+    let mut body: Value = serde_json::from_str(include_str!(
+        "../../../../../console/contract/install-debian-request.json"
+    ))
+    .unwrap();
+    let route = "/admin/api/devices/7/install/debian";
+    body["applications"] =
+        json!([nextcloud(), {"application":"inconnue","settings":{},"facade":{"mode":"public"}}]);
+    assert_error(
+        &post(&bench, ROOT, route, body.clone()).await,
+        422,
+        "invalid_request",
+    );
+    let count = |table| {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("actions"), 0);
+    assert_eq!(count("application_installs"), 0);
+    body["applications"] = json!([nextcloud()]);
+    account(&bench, "installateur", &[Permission::Deploy]);
+    assert_eq!(
+        post(&bench, "installateur", route, body.clone())
+            .await
+            .status,
+        403
+    );
+    assert_eq!(count("actions"), 0);
+
+    let reply = post(&bench, ROOT, route, body).await;
+    assert_eq!(reply.status, 201, "{}", reply.body);
+    let item = &get(&bench, ROOT, "/admin/api/devices/7/applications").await["items"][0];
+    assert_eq!(item["application"], "nextcloud");
+    assert_eq!(item["status"], "pending");
+    assert_eq!(
+        item["machine_action_id"],
+        db.query_row("SELECT id FROM actions", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    );
+    let path = "/admin/api/devices/7/applications";
+    let mut second = nextcloud();
+    second["application"] = json!("dolibarr");
+    second["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("smtp_password");
+    second["settings"]["company"] = json!("Société exemple");
+    second["settings"]["country"] = json!("FR");
+    assert_eq!(post(&bench, ROOT, path, second.clone()).await.status, 409);
+    db.execute_batch(
+        "UPDATE actions SET status='success';
+         INSERT INTO installations(machine_id,action_id,install_status,ansible_status)
+         SELECT 7,id,'success','no_role' FROM actions;",
+    )
+    .unwrap();
+    let reply = post(&bench, ROOT, path, second).await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+    assert_eq!(
+        get(&bench, ROOT, path).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

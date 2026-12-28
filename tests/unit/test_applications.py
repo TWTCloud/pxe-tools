@@ -109,6 +109,13 @@ class Deployment(unittest.TestCase):
         with self.assertRaises(OSError):
             manage.read_request(link)
 
+    def test_repeated_removal_of_an_absent_application_confirms_the_final_step(self):
+        progress = Mock()
+        app = manage.App('docuseal', progress)
+        result = app.execute({'action': 'remove'})
+        self.assertEqual(result, {'changed': False, 'address': None, 'version': None})
+        progress.assert_called_once_with('application', 'retiree')
+
     def test_compose_specs_use_private_network_and_only_pinned_images(self):
         for app_id, manifest in definitions():
             with self.subTest(application=app_id):

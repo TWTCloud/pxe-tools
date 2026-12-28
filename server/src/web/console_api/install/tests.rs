@@ -436,9 +436,21 @@ async fn le_partitionnement_manuel_se_verifie_puis_se_confirme() {
     }
     assert!(action_types(&bench).is_empty());
 
+    let db = bench.database.open();
+    db.execute_batch("INSERT INTO settings(key,value) VALUES ('ansible_enabled','on')
+                      ON CONFLICT(key) DO UPDATE SET value=excluded.value;").unwrap();
+    let confirmed = with(confirmed, "applications", json!([{
+        "application":"docuseal", "facade":{"mode":"behind"},
+        "settings":{"hostname":"signature.exemple.test","admin_name":"Compte exemple",
+                    "admin_email":"exemple@exemple.test","company":"Société exemple"}
+    }]));
     let done = accepted(&bench, "POST", "/devices/7/install/partition", confirmed, 201).await;
     assert_same_keys(&done, include_str!("../../../../../console/contract/device-operation.json"));
     assert_eq!(action_types(&bench), ["reinstall"]);
+    let applications = get(&bench, ROOT, "/admin/api/devices/7/applications").await;
+    assert_eq!(applications["items"][0]["application"], "docuseal");
+    assert_eq!(applications["items"][0]["status"], "pending");
+
 }
 
 #[tokio::test]

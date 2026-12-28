@@ -6,7 +6,7 @@ import { ErreurApi } from "../api/client.ts";
 import type { DemandeInstallation, DisqueAppareil, Famille, GroupeReglages, ImageDebian, ImageLinux, InstallationDebian, ModeAnsible, ModeleDebian, ModeleWindows, OptionsInstallation } from "../api/types.ts";
 import { famille } from "../systemes.ts";
 
-export type Etape = "systeme" | "disque" | "reglages" | "verification";
+export type Etape = "systeme" | "disque" | "reglages" | "applications" | "verification";
 
 export type Systeme =
   | { cle: string; type: "debian"; famille: "debian"; nom: string; image: ImageDebian }

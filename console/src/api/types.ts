@@ -664,6 +664,8 @@ export interface CarteInstallation {
 }
 
 export interface OptionsInstallation {
+  applications?: ApplicationCatalogue[];
+  applications_error?: string;
   debian: {
     images: ImageDebian[];
     models: ModeleDebian[];
@@ -692,6 +694,7 @@ export interface OptionsInstallation {
 export type ModeAnsible = "" | "off" | "override";
 
 export interface InstallationDebian {
+  applications?: SaisieApplication[];
   hostname: string;
   disk: string;
   image: string;
@@ -754,6 +757,7 @@ export interface DemandePartition {
 }
 
 export interface ConfirmationPartition extends DemandePartition {
+  applications?: SaisieApplication[];
   /** L’empreinte de la vérification confirmée. */
   review: string;
   confirm: boolean;
@@ -1671,3 +1675,60 @@ export interface SaisieGroupe {
   admin: boolean;
   rights: string[];
 }
+
+export type ValeurApplication = string | number | boolean | string[] | null;
+
+export interface ChampApplication {
+  name: string;
+  type: "string" | "hostname" | "email" | "integer" | "boolean" | "select" | "list";
+  label: { fr: string; en: string };
+  required: boolean;
+  secret: boolean;
+  default: ValeurApplication;
+  choices?: string[];
+  choice_labels?: Record<string, { fr: string; en: string }>;
+  pattern?: string;
+  min?: number;
+  max?: number;
+}
+
+export interface ApplicationCatalogue {
+  id: string;
+  name: string;
+  version: string;
+  recommended: { memory_mib: number; disk_gib: number };
+  fields: ChampApplication[];
+}
+
+export interface SaisieApplication {
+  application: string;
+  settings: Record<string, ValeurApplication>;
+  facade: { mode: "public" | "lan" | "behind"; bind?: string };
+}
+
+export type CommandeApplication = "update" | "backup" | "reset-access" | "restore" | "remove" | "retry";
+
+export interface ApplicationInstallee {
+  id: number;
+  name: string;
+  application: string;
+  address: string | null;
+  version: string;
+  status: "pending" | "running" | "success" | "failed" | "interrupted";
+  operation: "install" | Exclude<CommandeApplication, "retry">;
+  step: string | null;
+  step_status: string | null;
+  reason: string | null;
+  last_backup: string | null;
+  last_backup_at: string | null;
+  initial_access_available?: boolean;
+  console_reset_available?: boolean;
+}
+
+export type CibleApplication = "devices" | "remote-hosts";
+export interface ApplicationsCible {
+  items: ApplicationInstallee[];
+  ready: boolean;
+}
+export interface AccesApplication { login: string; password: string }
+export interface ServeurExistant { id: number; name: string; address: string; state: string }

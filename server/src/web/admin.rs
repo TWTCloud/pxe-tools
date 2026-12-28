@@ -109,6 +109,7 @@ pub(super) enum Action {
     ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
     ApiSettings(super::console_api::settings::Route, super::console_api::settings::Context),
     ApiAnsible(super::console_api::ansible::Route),
+    ApiApplications(super::console_api::applications::Route),
     ApiAccounts(super::console_api::accounts::Route),
     ApiAlpine(super::console_api::alpine::Route, std::path::PathBuf),
     ApiHome(
@@ -176,6 +177,7 @@ impl Action {
             Self::ApiPresets(route, _) => route.permission(),
             Self::ApiSettings(route, _) => route.permission(),
             Self::ApiAnsible(route) => route.permission(),
+            Self::ApiApplications(route) => route.permission(),
             Self::ApiAccounts(route) => return route.permission(),
             Self::ApiAlpine(route, _) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
@@ -850,6 +852,9 @@ impl Console {
                 }
                 if let Action::ApiSettings(route, context) = &action {
                     return route.serve(&db, &db_path, &account, &username, context).ok();
+                }
+                if let Action::ApiApplications(route) = &action {
+                    return route.serve(&db, &db_path, &account).ok();
                 }
                 if let Action::ApiAnsible(route) = &action {
                     return route.serve(&db, &db_path).ok();

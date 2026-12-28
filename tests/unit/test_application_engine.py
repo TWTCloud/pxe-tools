@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -77,9 +78,19 @@ class Engine(unittest.TestCase):
                        "'{\"hostname\":\"app.example.test\"}',?,'{\"mode\":\"behind\"}','running')",
                        (crypto.encrypt(json.dumps({'smtp_password': 'fixture-secret'})),))
         opened = remote_hosts.Session(
-            {'name': 'debian', 'address': '192.0.2.9', 'account': 'technique', 'port': 22, 'host_group': None},
+            {'id': 9, 'name': 'debian', 'address': '192.0.2.9', 'account': 'technique', 'port': 22, 'host_group': None},
             str(self.root), {})
         Path(opened.inventory).parent.mkdir()
+
+        observed = threading.Event()
+        record = worker.db_connect
+
+        @contextlib.contextmanager
+        def db_connect():
+            with record() as db:
+                yield db
+            if threading.current_thread() is not threading.main_thread():
+                observed.set()
 
         def run(command, report, *, env, **_):
             variables = json.loads(command[-1])
@@ -92,7 +103,8 @@ class Engine(unittest.TestCase):
             inventory = json.loads(Path(opened.inventory).read_text())
             self.assertEqual(list(inventory['all']['hosts']), ['debian'])
             report('unrelated output with fixture-secret')
-            report('    "msg": "PXE_APPLICATION_STEP base en_cours"\n')
+            report('    "msg": "/tmp/pxe-tools-applications-fixture/progress.jsonl"\n')
+            self.assertTrue(observed.wait(3))
             with worker.db_connect() as db:
                 self.assertEqual(tuple(db.execute("SELECT step,step_status FROM application_installs").fetchone()),
                                  ('base', 'en_cours'))
@@ -103,13 +115,20 @@ class Engine(unittest.TestCase):
             result.chmod(0o600)
             return 0
 
-        with patch.object(worker, 'is_ansible_enabled', return_value=True), \
+        journal = subprocess.CompletedProcess([], 0, stdout='{"etape":"base","etat":"en_cours"}\n{"etape":"inconnue"}')
+        with patch.object(worker, 'db_connect', db_connect), \
+                patch.object(subprocess, 'run', return_value=journal) as ssh, \
+                patch.object(worker, 'is_ansible_enabled', return_value=True), \
                 patch.object(worker, 'remote_identity', return_value=(os.getuid(), os.getgid(), {})), \
                 patch.object(worker, 'resolve_ansible_runtime', return_value=('ansible-playbook', os.getuid(), os.getgid(), {})), \
                 patch.object(worker, 'remote_session', return_value=contextlib.nullcontext(opened)), \
                 patch.object(remote_hosts.Session, 'transport', return_value=contextlib.nullcontext()), \
                 patch.object(os, 'chown'), patch.object(worker, 'run_limited_playbook', side_effect=run):
             worker.run_application(1, [('applications.yml', '---\n')])
+        executable, *arguments = opened.ssh_command()
+        self.assertEqual(ssh.call_args.args[0], [executable, '-S', opened.control, *arguments,
+                                                 'sudo', '-n', 'head', '-c', '65536', '--',
+                                                 '/tmp/pxe-tools-applications-fixture/progress.jsonl'])
         with worker.db_connect() as db:
             row = db.execute("SELECT *,access_expires_at-unixepoch() AS remaining FROM application_installs").fetchone()
         self.assertEqual((row['status'], row['step'], row['address']), ('success', 'controle', 'https://app.example.test'))
@@ -145,19 +164,21 @@ class Engine(unittest.TestCase):
         steps = [match.groups() for line in run.stdout.splitlines() if (match := worker.APPLICATION_STEP.fullmatch(line))]
         self.assertEqual(steps, [('controle', 'ok')])
 
-    def test_worker_updates_backs_up_and_resets_the_installed_application(self):
+    def test_worker_runs_maintenance_and_preserves_backup_metadata(self):
         address = 'https://app.example.test'
         initial = crypto.encrypt(json.dumps({'login': 'gestion', 'password': 'initial-fictif'}))
         with worker.db_connect() as db:
             db.execute("INSERT INTO application_installs(remote_host_id,remote_fingerprint,application,version,"
                        "address,settings_json,facade_json,status,access_cipher,access_expires_at) "
-                       "VALUES(9,'fixture','nextcloud','1.2.3',?,'{}','{}','success',?,unixepoch()+60)",
+                       "VALUES(9,'fixture','nextcloud','1.2.3',?,'{\"hostname\":\"app.example.test\"}','{}','success',?,unixepoch()+60)",
                        (address, initial))
 
         cases = [
             ('update', 12, {'version': '2.0.0'}, 'controle'),
             ('backup', 13, {'backup': '/var/lib/pxe-tools-applications/backups/api-1-13.tar'}, 'controle'),
             ('reset-access', 14, {}, 'application'),
+            ('remove', -15, {}, 'application'),
+            ('restore', -16, {'backup': '/var/lib/pxe-tools-applications/backups/api-1-13.tar'}, 'controle'),
         ]
         for action, identifier, fields, step in cases:
             with self.subTest(action=action):
@@ -181,11 +202,13 @@ class Engine(unittest.TestCase):
                         with worker.db_connect() as db:
                             self.assertEqual(db.execute("SELECT step_status FROM application_installs").fetchone()[0],
                                              'sauvegardee')
-                    report(f'    "msg": "PXE_APPLICATION_STEP {step} ok"\n')
+                    state = 'retiree' if action == 'remove' else 'ok'
+                    report(f'    "msg": "PXE_APPLICATION_STEP {step} {state}"\n')
                     result = Path(paths['applications_result'])
-                    result.write_text(json.dumps({'address': address, 'version': '2.0.0',
+                    result.write_text(json.dumps({'address': None if action == 'remove' else address,
+                                                  'version': '1.2.3' if action == 'restore' else '2.0.0',
                                                   'access': {'login': 'gestion', 'password': 'renouvele-fictif'},
-                                                  **fields}))
+                                                  **(fields if action == 'backup' else {})}))
                     result.chmod(0o600)
                     return 0
 
@@ -198,13 +221,20 @@ class Engine(unittest.TestCase):
                 session.assert_called_once_with(9, 'fixture')
                 with worker.db_connect() as db:
                     row = db.execute("SELECT * FROM application_installs").fetchone()
-                self.assertEqual((row['status'], row['version'], row['step']), ('success', '2.0.0', step))
+                self.assertEqual((row['status'], row['version'], row['step']),
+                                 ('success', '1.2.3' if action == 'restore' else '2.0.0', step))
+                self.assertEqual(row['address'], None if action == 'remove' else address)
                 if action == 'backup':
                     self.assertEqual(row['last_backup'], fields['backup'])
+                    backup_at = row['last_backup_at']
+                    self.assertIsNotNone(backup_at)
+                if action == 'restore':
+                    self.assertEqual(row['last_backup'], fields['backup'])
+                    self.assertEqual(row['last_backup_at'], backup_at)
                 if action == 'reset-access':
                     self.assertEqual(row['access_request_id'], identifier)
                     self.assertEqual(json.loads(crypto.decrypt(row['access_cipher']))['password'], 'renouvele-fictif')
-                else:
+                elif action in ('update', 'backup'):
                     self.assertEqual(row['access_cipher'], initial)
 
     def test_only_a_running_application_blocks_a_native_upgrade(self):

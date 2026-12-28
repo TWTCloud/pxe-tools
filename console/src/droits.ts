@@ -20,5 +20,5 @@ export const rubriques = (moi: Moi | undefined) => ({
   activite: voit(moi, "activity", "jobs"),
   images: voit(moi, "images"),
   modeles: voit(moi, "presets"),
-  reglages: voit(moi, ...REGLAGES),
+  reglages: voit(moi, ...REGLAGES) || peut(moi, "remote_hosts.read"),
 });

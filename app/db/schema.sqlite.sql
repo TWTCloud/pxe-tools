@@ -152,6 +152,7 @@ CREATE TABLE IF NOT EXISTS application_installs (
     operation_id        INTEGER,
     update_version      TEXT,
     last_backup         TEXT,
+    last_backup_at      DATETIME,
     created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at          DATETIME,
     updated_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

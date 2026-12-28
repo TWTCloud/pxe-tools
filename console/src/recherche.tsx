@@ -9,7 +9,7 @@ import { APPAREILS_AU_PLUS } from "./api/source.ts";
 import type { AppareilResume, Famille, Moi, SystemeResume } from "./api/types.ts";
 import { ETATS, LogoFamille, Touche, iconeAppareil, nomAppareil } from "./composants.tsx";
 import { peut, useMoi, voit } from "./droits.ts";
-import { SECTIONS } from "./pages/sections.ts";
+import { sectionsPermises } from "./pages/sections.ts";
 import { aller } from "./route.ts";
 import { FAMILLES, famille } from "./systemes.ts";
 
@@ -95,7 +95,7 @@ export function groupesDe(moi: Moi | undefined, appareils: AppareilResume[], sys
     {
       id: "reglages",
       titre: "Réglages",
-      items: SECTIONS.filter((s) => voit(moi, ...s.rubriques)).map((s) => ({ id: `r-${s.id}`, titre: s.titre, mots: s.mots, vers: `/reglages/${s.id}`, icone: GearSixIcon })),
+      items: sectionsPermises(moi).map((s) => ({ id: `r-${s.id}`, titre: s.titre, mots: s.mots, vers: `/reglages/${s.id}`, icone: GearSixIcon })),
     },
   ];
 }

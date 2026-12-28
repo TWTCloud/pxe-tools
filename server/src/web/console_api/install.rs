@@ -7,6 +7,7 @@
 mod tests;
 
 use super::{
+    applications::{self, Selection as Application},
     device_actions::{created, done, read, refused, Nothing},
     devices::device_id,
     error, method_not_allowed, not_found,
@@ -30,10 +31,10 @@ use std::{collections::BTreeMap, net::Ipv4Addr, path::Path};
 pub(in crate::web) enum Route {
     Options(i64),
     Assignment(i64),
-    Debian(i64, Option<Vec<u8>>),
+    Debian(i64, Option<(Vec<u8>, Vec<Application>)>),
     /// La vérification puis la confirmation d’un partitionnement manuel.
     Review(i64, Option<Vec<u8>>),
-    Partition(i64, Option<Vec<u8>>),
+    Partition(i64, Option<(Vec<u8>, Vec<Application>)>),
     Model(i64),
     SaveModel(i64, Option<NewModel>),
     Linux(i64, Option<Vec<u8>>),
@@ -115,6 +116,15 @@ fn form(body: &Value) -> Option<Vec<u8>> {
     Some(form.finish().into_bytes())
 }
 
+fn with_applications(body: &Value) -> Option<(Vec<u8>, Vec<Application>)> {
+    let mut fields = body.clone();
+    let applications = match fields.as_object_mut()?.remove("applications") {
+        Some(value) => serde_json::from_value(value).ok()?,
+        None => Vec::new(),
+    };
+    Some((form(&fields)?, applications))
+}
+
 impl Route {
     /// `None` : l’adresse n’est pas une adresse d’installation.
     pub(super) fn find(
@@ -130,12 +140,11 @@ impl Route {
             ["devices", id, "install-options"] => (Method::GET, Self::Options(device(id)?)),
             ["devices", id, "install", system] => {
                 let id = device(id)?;
-                let fields = form(body);
                 let route = match system {
-                    "debian" => Self::Debian(id, fields),
-                    "partition" => Self::Partition(id, fields),
-                    "linux" => Self::Linux(id, fields),
-                    "windows" => Self::Windows(id, fields),
+                    "debian" => Self::Debian(id, with_applications(body)),
+                    "partition" => Self::Partition(id, with_applications(body)),
+                    "linux" => Self::Linux(id, form(body)),
+                    "windows" => Self::Windows(id, form(body)),
                     _ => return Err(not_found()),
                 };
                 (Method::POST, route)
@@ -185,6 +194,20 @@ impl Route {
         let username = &account.username;
         // Les lectures et les suppressions n’ont rien à dire d’un appareil absent sans cette question.
         let exists = |id| Device::get(db, id).map(|device| device.is_some());
+        let attach = |tx: &rusqlite::Transaction<'_>, id, action, series: &str, selections: &[Application]| {
+            if selections.is_empty() {
+                return Ok(None);
+            }
+            if series != "trixie" {
+                return Ok(Some(Refusal::invalid("applications", "Choisissez Debian 13 pour installer des applications.")));
+            }
+            for selection in selections {
+                if let Some(refusal) = applications::enqueue(tx, crate::applications::Target::Machine { id, action }, selection, account)? {
+                    return Ok(Some(refusal));
+                }
+            }
+            Ok(None)
+        };
         match self {
             Self::Options(id) => match Device::get(db, *id)? {
                 Some(device) => {
@@ -196,6 +219,15 @@ impl Route {
                         windows::options(db, &library.editions, client, *id, &device)?
                             .unwrap_or_default();
                     options["ansible"] = ansible(db, can_ansible)?;
+                    if account.allows(Permission::ApplicationsRead) && account.allows(Permission::ApplicationsWrite) {
+                        match applications::catalogue(db) {
+                            Ok(mut catalogue) if catalogue["items"].as_array().is_some_and(|items| !items.is_empty()) => {
+                                options["applications"] = catalogue["items"].take();
+                            }
+                            Err(_) => options["applications_error"] = json!("Le catalogue des applications est indisponible."),
+                            _ => (),
+                        }
+                    }
                     json_reply(StatusCode::OK, options)
                 }
                 None => Ok(not_found()),
@@ -204,8 +236,16 @@ impl Route {
                 StatusCode::OK,
                 windows::assignment(db, &library.editions, *id)?,
             ),
-            Self::Debian(id, Some(form)) => {
-                let outcome = scheduling::debian(path, *id, form, username, can_ansible)?;
+            Self::Debian(id, Some((form, selections))) | Self::Partition(id, Some((form, selections))) => {
+                if !selections.is_empty() && !account.allows(Permission::ApplicationsWrite) {
+                    return Ok(crate::web::access::denied());
+                }
+                let attach = |tx: &rusqlite::Transaction<'_>, action, series: &str| attach(tx, *id, action, series, selections);
+                let outcome = if matches!(self, Self::Debian(..)) {
+                    scheduling::debian(path, *id, form, username, can_ansible, attach)?
+                } else {
+                    scheduling::partition(path, *id, form, username, can_ansible, attach)?
+                };
                 programmed(db, *id, outcome)
             }
             Self::Review(id, Some(form)) => {
@@ -213,10 +253,6 @@ impl Route {
                     Ok(review) => json_reply(StatusCode::OK, review),
                     Err(refusal) => Ok(refused(&scheduling::explain(db, *id, refusal)?)),
                 }
-            }
-            Self::Partition(id, Some(form)) => {
-                let outcome = scheduling::partition(path, *id, form, username, can_ansible)?;
-                programmed(db, *id, outcome)
             }
             Self::Model(id) => match scheduling::model_proposal(db, *id)? {
                 Ok(proposal) => json_reply(StatusCode::OK, proposal),

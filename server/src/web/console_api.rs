@@ -4,6 +4,7 @@ pub(super) mod accounts;
 pub(super) mod activity;
 pub(super) mod alpine;
 pub(super) mod ansible;
+pub(super) mod applications;
 pub(super) mod device_actions;
 pub(super) mod devices;
 pub(super) mod home;
@@ -137,6 +138,11 @@ async fn find(
     }
     if let Some(action) = device_actions::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiDeviceActions(action));
+    }
+    if let Some(action) = applications::Route::find(route, method, data.as_ref()).map_err(|status| {
+        if status == StatusCode::NOT_FOUND { not_found() } else { method_not_allowed() }
+    })? {
+        return Ok(Action::ApiApplications(action));
     }
     if let Some(action) = install::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiInstall(

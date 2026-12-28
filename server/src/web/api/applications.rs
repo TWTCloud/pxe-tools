@@ -108,25 +108,10 @@ fn body(call: &Call) -> Result<Value, Refusal> {
     }
 }
 
-fn installed_device(tx: &Connection, id: i64) -> rusqlite::Result<Option<i64>> {
-    tx.query_row(
-        "SELECT a.id FROM actions a WHERE a.id=(
-           SELECT max(id) FROM actions WHERE machine_id=?1
-           AND type IN ('install_only','reinstall') AND status<>'cancelled')
-         AND a.status='success' AND EXISTS (
-           SELECT 1 FROM installations i WHERE i.id=(
-             SELECT max(id) FROM installations WHERE machine_id=?1 AND action_id=a.id)
-           AND i.install_status='success' AND i.ansible_status IN ('success','no_role'))",
-        [id],
-        |row| row.get(0),
-    )
-    .optional()
-}
-
 fn target(tx: &Connection, request: &Install) -> Result<Result<Target, Reply>, ErrorBox> {
     Ok(match (request.device_id, request.remote_host_id) {
         (Some(id), None) if id > 0 => {
-            if let Some(action) = installed_device(tx, id)? {
+            if let Some(action) = applications::installed_device(tx, id)? {
                 Ok(Target::Machine { id, action })
             } else if tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM machines WHERE id=?1)",
@@ -276,16 +261,11 @@ pub(super) fn schedule(
                     [id],
                     |row| row.get(0),
                 )?;
-                let catalogue = applications::catalogue(Path::new(CATALOGUE))?;
-                let selected = catalogue
-                    .iter()
-                    .find(|app| app["id"] == application)
-                    .and_then(|app| {
-                        let version = version.as_deref().or_else(|| app["version"].as_str())?;
-                        app["images"]["web"]
-                            .get(version)
-                            .map(|_| version.to_owned())
-                    });
+                let selected = applications::update_version(
+                    Path::new(CATALOGUE),
+                    &application,
+                    version.as_deref(),
+                )?;
                 let Some(selected) = selected else {
                     return Ok(Err(refused(&Refusal::invalid(
                         "version",
@@ -294,17 +274,11 @@ pub(super) fn schedule(
                 };
                 version = Some(selected);
             }
-            if tx.execute(
-                "UPDATE application_installs SET operation=?2,operation_id=?3,update_version=?4,
-                 status='pending',reason=NULL,step=NULL,step_status=NULL,started_at=NULL,ended_at=NULL,
-                 updated_at=CURRENT_TIMESTAMP,
-                 access_cipher=CASE WHEN ?2<>'reset-access' THEN access_cipher END,
-                 access_expires_at=CASE WHEN ?2<>'reset-access' THEN access_expires_at END,
-                 access_request_id=CASE WHEN ?2<>'reset-access' THEN access_request_id END
-                 WHERE id=?1 AND address IS NOT NULL AND status NOT IN ('pending','running')",
-                params![id, name, request, version],
-            )? != 1 {
-                return Ok(Err(conflict("application_not_ready", "Attendez la fin de l’installation ou de l’opération en cours.")));
+            if !applications::queue_operation(tx, id, name, request, version.as_deref())? {
+                return Ok(Err(conflict(
+                    "application_not_ready",
+                    "Attendez la fin de l’installation ou de l’opération en cours.",
+                )));
             }
         }
         bearer.record(

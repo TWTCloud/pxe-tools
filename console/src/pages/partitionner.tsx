@@ -89,9 +89,9 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
   );
 }
 
-export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r, verification: v, propres, bandeau, envoi, retour, lancer }: {
+export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r, verification: v, propres, bandeau, envoi, applications, retour, lancer }: {
   fiche: FicheAppareil; systeme: Extract<Systeme, { type: "debian" }>; modele: ModeleChoix | undefined; reglages: Reglages; verification: VerificationPartition;
-  propres: { libelle: string; valeur: string }[]; bandeau: ReactNode; envoi: boolean; retour: () => void; lancer: (redemarrer: boolean) => void;
+  propres: { libelle: string; valeur: string }[]; bandeau: ReactNode; envoi: boolean; applications?: string; retour: () => void; lancer: (redemarrer: boolean) => void;
 }) {
   const [accord, setAccord] = useState(false);
   const [mot, setMot] = useState("");
@@ -106,6 +106,7 @@ export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r
     { libelle: "Réseau", valeur: v.network.length > 1 ? <span className="flex flex-col">{v.network.map((ligne) => <span key={ligne}>{ligne}</span>)}</span> : (v.network[0] ?? "Automatique (DHCP)") },
     ...(v.playbook ? [{ libelle: "Ansible", valeur: v.playbook }] : []),
     ...(r.ansible === "off" ? [{ libelle: "Ansible", valeur: "Désactivé pour cette installation" }] : []),
+    ...(applications ? [{ libelle: "Applications", valeur: applications }] : []),
     ...(modele?.remplace ? [{ libelle: "Version", valeur: `${systeme.nom} à la place de ${modele.remplace}` }] : []),
   ];
   const pret = accord && (v.erase.length === 0 || mot === "EFFACER");
