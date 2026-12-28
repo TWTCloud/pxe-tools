@@ -59,8 +59,8 @@ pub(super) fn sources(
     Ok(identities)
 }
 
-/// Replaces the account's stored groups with those just confirmed and recalculates its
-/// rights in the caller's transaction.
+/// Replaces the stored groups of the identities just confirmed and recalculates the rights of
+/// the account in the caller's transaction. A sign-in confirms every identity of the account.
 pub(super) fn sync(
     db: &Connection,
     user_id: i64,
@@ -68,16 +68,16 @@ pub(super) fn sync(
     confirmed: &[(Identity, Vec<String>)],
     sign_in: &SignIn,
 ) -> rusqlite::Result<()> {
-    db.execute(
-        "DELETE FROM identity_groups
-         WHERE identity_id IN (SELECT id FROM user_identities WHERE user_id=?1)",
-        [user_id],
-    )?;
     let mut insert = db.prepare(
         "INSERT OR IGNORE INTO identity_groups(identity_id,name)
          SELECT id,?4 FROM user_identities WHERE user_id=?1 AND issuer=?2 AND subject=?3",
     )?;
     for (identity, groups) in confirmed {
+        db.execute(
+            "DELETE FROM identity_groups WHERE identity_id IN
+               (SELECT id FROM user_identities WHERE user_id=?1 AND issuer=?2 AND subject=?3)",
+            params![user_id, identity.issuer, identity.subject],
+        )?;
         for group in groups {
             insert.execute(params![user_id, identity.issuer, identity.subject, group])?;
         }
@@ -273,11 +273,13 @@ mod tests {
     }
 
     #[test]
-    fn replacing_confirmed_groups_uses_only_the_identities_just_confirmed() {
+    fn linking_an_identity_keeps_the_rights_and_tokens_already_confirmed() {
         let (mut db, sign_in) = fixture();
         db.execute_batch(
             "UPDATE users SET is_admin=1 WHERE id=1;
-             INSERT INTO identity_groups(identity_id,name) VALUES (1,'admins'),(2,'operators');",
+             INSERT INTO identity_groups(identity_id,name) VALUES (1,'admins'),(2,'former');
+             INSERT INTO api_tokens(user_id,name,secret_hash,scopes,expires_at)
+                 VALUES (1,'fixture',zeroblob(32),9,unixepoch()+60);",
         )
         .unwrap();
         let beta = groups("https://beta.example.test", "beta-user", &["operators"]);
@@ -285,8 +287,13 @@ mod tests {
         sync(&tx, 1, "operator", &[beta], &sign_in).unwrap();
         apply_all(&tx, &sign_in).unwrap();
         tx.commit().unwrap();
-        assert!(received(&db, 1).unwrap().is_empty());
-        assert_eq!(rights(&db), (false, 1));
+        assert_eq!(received(&db, 1).unwrap(), ["admins"]);
+        assert_eq!(received(&db, 2).unwrap(), ["operators"]);
+        assert_eq!(rights(&db), (true, 1));
+        let scopes: i64 = db
+            .query_row("SELECT scopes FROM api_tokens", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(scopes, 9);
         assert!(access::last_break_glass(&db, 2).unwrap());
     }
 }

@@ -1076,11 +1076,20 @@ pub(super) fn finish_oidc_sign_in(
             "Le compte a changé pendant la connexion. Recommencez.",
         ))
     };
+    let confirmation = |issuer: &str| {
+        sign_in
+            .group_providers()
+            .find(|(provider, _)| provider.issued(issuer))
+            .map(|(provider, _)| provider.name.clone())
+    };
     if !flow.accepts(&identity, confirmed.is_some()) {
+        if let Some(provider) = flow.retry(&identity).and_then(confirmation) {
+            return Some(OidcStep::Confirm(provider, flow));
+        }
         return reply(oidc::failure(
             "invalid",
             StatusCode::BAD_REQUEST,
-            "La confirmation des groupes est invalide ou a expiré. Recommencez la connexion.",
+            "La confirmation des groupes est invalide ou a expiré. Si une autre personne est connectée chez ce fournisseur d’identité, déconnectez-la, puis recommencez.",
         ));
     }
 
@@ -1110,10 +1119,8 @@ pub(super) fn finish_oidc_sign_in(
         return changed();
     }
     if let Some(issuer) = flow.next_issuer(groups::sources(&tx, id, sign_in).ok()?) {
-        let (provider, _) = sign_in
-            .group_providers()
-            .find(|(provider, _)| provider.issued(issuer))?;
-        return Some(OidcStep::Confirm(provider.name.clone(), flow));
+        let provider = confirmation(issuer)?;
+        return Some(OidcStep::Confirm(provider, flow));
     }
     groups::sync(&tx, id, &username, &flow.confirmed, sign_in).ok()?;
     if !touch_login(&tx, &username, &hash, epoch).ok()? {

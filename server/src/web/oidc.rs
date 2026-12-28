@@ -66,6 +66,7 @@ pub(super) struct SignInFlow {
     started: Instant,
     account: Option<(i64, i64)>,
     expected: Option<(String, String)>,
+    retried: bool,
 }
 
 impl SignInFlow {
@@ -77,6 +78,7 @@ impl SignInFlow {
             started: Instant::now(),
             account: None,
             expected: None,
+            retried: false,
         }
     }
 
@@ -85,6 +87,18 @@ impl SignInFlow {
             && self.expected.as_ref().is_none_or(|(issuer, subject)| {
                 groups && *issuer == identity.issuer && *subject == identity.subject
             })
+    }
+
+    /// The awaited provider answered for another person, whose session was open there. Asks it
+    /// once to identify the person again.
+    pub(super) fn retry(&mut self, identity: &Identity) -> Option<&str> {
+        let (issuer, _) = self.expected.as_ref()?;
+        if self.retried || *issuer != identity.issuer || self.started.elapsed() >= PENDING_LIFETIME
+        {
+            return None;
+        }
+        self.retried = true;
+        Some(issuer)
     }
 
     pub(super) fn confirm(
@@ -97,6 +111,7 @@ impl SignInFlow {
             return false;
         }
         self.account = Some(account);
+        self.retried = false;
         if let Some(groups) = groups {
             self.confirmed.push((identity, groups));
         }
@@ -116,10 +131,11 @@ impl SignInFlow {
     fn reauthenticate(&self) -> Option<String> {
         let (issuer, subject) = self.expected.as_ref()?;
         // A provider with another of this person's identities may still have that session open.
-        self.confirmed
+        let shared = self
+            .confirmed
             .iter()
-            .any(|(identity, _)| identity.issuer == *issuer)
-            .then(|| subject.clone())
+            .any(|(identity, _)| identity.issuer == *issuer);
+        (self.retried || shared).then(|| subject.clone())
     }
 }
 

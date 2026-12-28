@@ -167,8 +167,11 @@ associé au groupe.
 - Un compte géré par groupes se connecte par OpenID Connect. Le mot de passe
   et l’authentification HTTP Basic lui sont refusés.
 - Lors d’une liaison dans **Mon profil** avec un fournisseur qui transmet les
-  groupes, seuls les groupes reçus pendant cette liaison donnent des droits
-  jusqu’à la prochaine connexion complète.
+  groupes, les groupes reçus pendant cette liaison s’ajoutent à ceux déjà
+  confirmés.
+- **Fournisseur supprimé ou en panne durable** : les comptes qui doivent le
+  confirmer ne se connectent plus. Depuis le compte de secours, déliez cette
+  identité dans **Comptes et droits**.
 - **Départ d’une personne** : PXE Tools n’apprend ses groupes qu’à la
   confirmation de ses identités. En attendant un nouveau calcul des droits,
   les sessions ouvertes et les jetons d’API gardent leurs droits. Pour couper

@@ -953,9 +953,19 @@ fn verified_step(
     provider: &str,
     groups: Option<&[&str]>,
 ) -> crate::web::admin::OidcStep {
+    answered_for(bench, flow, provider, "alice-sub", groups)
+}
+
+fn answered_for(
+    bench: &Bench,
+    flow: SignInFlow,
+    provider: &str,
+    subject: &str,
+    groups: Option<&[&str]>,
+) -> crate::web::admin::OidcStep {
     let identity = Identity {
         issuer: format!("https://{provider}.example.test"),
-        subject: "alice-sub".into(),
+        subject: subject.into(),
         email: None,
         email_verified: false,
     };
@@ -1023,6 +1033,23 @@ fn confirmed_group_providers_combine_their_rights() {
     );
     assert_eq!(bench.rights("alice"), (false, DEVICES_READ | POWER));
     assert_eq!(bench.rights("root"), (true, 0));
+}
+
+#[test]
+fn another_person_signed_in_at_the_provider_is_asked_to_identify_again_once() {
+    let bench = confirmation_bench();
+    let flow = SignInFlow::new("/admin/".into(), ORIGIN.into());
+    let flow = next_confirmation(verified_step(&bench, flow, "first", Some(&[])), "second");
+    assert_eq!(flow.reauthenticate(), None);
+    let stranger = |flow| answered_for(&bench, flow, "second", "someone-else", Some(&["operators"]));
+
+    let flow = next_confirmation(stranger(flow), "second");
+    assert_eq!(flow.reauthenticate().as_deref(), Some("alice-sub"));
+    let crate::web::admin::OidcStep::Reply(refused) = stranger(flow) else {
+        panic!("the second wrong answer ends the sign-in");
+    };
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(bench.session_user(&refused), None);
 }
 
 #[tokio::test]
