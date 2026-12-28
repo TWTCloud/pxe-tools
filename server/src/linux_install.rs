@@ -104,6 +104,7 @@ impl Plan {
         token: &str,
         server: Ipv4Addr,
         port: u16,
+        version: &str,
     ) -> Option<String> {
         if !self.valid() || !crate::install::valid_token(token) {
             return None;
@@ -156,10 +157,15 @@ impl Plan {
             }
             Source::Rhel9(_) | Source::Rpm { .. } => {
                 let disk = self.disk.strip_prefix("/dev/")?;
-                let header = if matches!(&self.source, Source::Rhel9(_)) {
-                    "#version=RHEL9\n"
-                } else {
-                    ""
+                let header = match &self.source {
+                    Source::Rhel9(_) if version.starts_with("10.") => {
+                        if self.identity == SOLE_DISK {
+                            return None;
+                        }
+                        "#version=RHEL10\n"
+                    }
+                    Source::Rhel9(_) => "#version=RHEL9\n",
+                    _ => "",
                 };
                 // Fedora Server ne publie plus d’environnement minimal ; celui-ci n’installe que « core ».
                 let environment = match &self.source {
@@ -540,7 +546,7 @@ mod reusable_linux_model {
                 proxmox_email: String::new(),
                 regional: Regional::default(),
             };
-            let answer = plan.configuration(mac, &token, server, 80).unwrap();
+            let answer = plan.configuration(mac, &token, server, 80, "9").unwrap();
             let (guard, finish, save) = match &source {
                 Source::Ubuntu(_) => {
                     let cloud: serde_json::Value =
@@ -611,10 +617,10 @@ mod reusable_linux_model {
                 }
             }
             plan.password_hash = password.into();
-            assert!(plan.configuration(mac, &token, server, 80).is_none());
+            assert!(plan.configuration(mac, &token, server, 80, "9").is_none());
             plan.password_hash = hash.to_string();
             plan.serial.clear();
-            assert!(plan.configuration(mac, &token, server, 80).is_none());
+            assert!(plan.configuration(mac, &token, server, 80, "9").is_none());
         }
     }
 
@@ -659,7 +665,7 @@ mod kickstart {
     }
 
     fn render(plan: &Plan) -> Option<String> {
-        plan.configuration(MAC, &"a".repeat(64), Ipv4Addr::new(192, 0, 2, 1), 80)
+        plan.configuration(MAC, &"a".repeat(64), Ipv4Addr::new(192, 0, 2, 1), 80, "")
     }
 
     fn answer(distro: &str, version: &str) -> String {
@@ -867,6 +873,36 @@ mod disks_without_serial {
     }
 
     #[test]
+    fn rhel_10_kickstart_targets_only_the_identified_disk_and_signals_first_boot() {
+        let token = "a".repeat(64);
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        let single = plan(rhel(), SOLE_DISK, &SIZE.to_string());
+        assert!(single
+            .configuration(&single.boot_mac, &token, server, 80, "10.3")
+            .is_none());
+        assert!(single
+            .configuration(&single.boot_mac, &token, server, 80, "9.9")
+            .is_some());
+
+        let plan = plan(rhel(), "", "DEMO-01");
+        let answer = plan
+            .configuration(&plan.boot_mac, &token, server, 80, "10.3")
+            .unwrap();
+        assert!(answer.starts_with("#version=RHEL10\n"));
+        assert!(answer
+            .contains("ignoredisk --only-use=sda\nclearpart --all --initlabel --drives=sda\n"));
+        assert!(answer.contains("%pre --erroronfail"));
+        assert!(answer.contains("first_boot=1"));
+        assert!(accepts(&plan, &[], "/dev/sda disk DEMO-01"));
+        assert!(!accepts(&plan, &[], "/dev/sdb disk DEMO-01"));
+        assert!(!accepts(
+            &plan,
+            &[],
+            "/dev/sda disk DEMO-01\n/dev/sdb disk DEMO-01"
+        ));
+    }
+
+    #[test]
     fn a_disk_without_identifier_is_installed_only_when_it_is_still_the_only_one() {
         let plan = plan(rhel(), SOLE_DISK, &SIZE.to_string());
         let bare: Disk = ("sda", SIZE, "", "");
@@ -914,9 +950,8 @@ mod disks_without_serial {
     fn each_installer_receives_the_check_and_proxmox_refuses_a_disk_without_identifier() {
         let single = SIZE.to_string();
         let server = Ipv4Addr::new(192, 0, 2, 1);
-        let configuration = |plan: &Plan| {
-            plan.configuration(&plan.boot_mac, &"a".repeat(64), server, 80)
-        };
+        let configuration =
+            |plan: &Plan| plan.configuration(&plan.boot_mac, &"a".repeat(64), server, 80, "9");
         for source in [rhel(), Source::Ubuntu("24.04".into())] {
             for (identity, value) in [(SOLE_DISK, single.as_str()), ("wwid", WWID)] {
                 let answer = configuration(&plan(source.clone(), identity, value)).unwrap();

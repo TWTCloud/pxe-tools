@@ -173,6 +173,55 @@ async fn liste_reunit_les_sources() {
 }
 
 #[tokio::test]
+async fn rhel_10_and_9_share_the_imported_media_addresses() {
+    use crate::web::linux_boot::{self, RhelRepositories};
+
+    let bench = bench();
+    for (version, arch, digit) in [
+        ("9.9", "amd64", "1"),
+        ("10.3", "amd64", "2"),
+        ("10.3", "arm64", "3"),
+    ] {
+        let key = format!("rhel9/{}", digit.repeat(64));
+        let tree = bench.fixture.0.join("media").join(&key);
+        for name in linux_boot::RHEL_DVD_FILES {
+            let file = tree.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        std::fs::write(
+            tree.join(".pxe-media.json"),
+            format!(r#"{{"version":"{version}","arch":"{arch}"}}"#),
+        )
+        .unwrap();
+        let list = get(&bench, ROOT, "/admin/api/systems").await;
+        let medium = list["media"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|medium| medium["key"] == key)
+            .expect("DVD RHEL dans la bibliothèque");
+        assert_eq!(
+            medium["title"],
+            format!("Red Hat Enterprise Linux {version}")
+        );
+        assert_eq!(medium["arch"], arch);
+        assert_eq!(medium["state"], "ready");
+    }
+    let incomplete = bench.fixture.0.join("media/rhel9").join("3".repeat(64));
+    std::fs::remove_file(incomplete.join("images/install.img")).unwrap();
+    let offered = linux_boot::available(
+        &bench.database.open(),
+        &bench.fixture.0,
+        &RhelRepositories::default(),
+        "arm64",
+        "127.0.0.1",
+    )
+    .unwrap();
+    assert!(offered.is_empty());
+}
+
+#[tokio::test]
 async fn un_transfert_muet_ne_se_relance_pas_en_lecture_seule() {
     let bench = bench();
     bench
@@ -253,6 +302,10 @@ async fn oracle_figure_au_catalogue_et_se_telecharge_par_la_selection_commune() 
         .unwrap();
     }
     let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    assert_eq!(
+        catalog["rhel_import"],
+        serde_json::json!({"versions": ["9", "10"], "arches": ["amd64", "arm64"]}),
+    );
     let oracle = catalog["families"]
         .as_array()
         .unwrap()

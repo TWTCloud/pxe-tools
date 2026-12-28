@@ -5,7 +5,6 @@ import centos from "./assets/logos/centos.svg";
 import debian from "./assets/logos/debian.svg";
 import fedora from "./assets/logos/fedora.svg";
 import proxmox from "./assets/logos/proxmox.svg";
-import redhat from "./assets/logos/red-hat.svg";
 import rocky from "./assets/logos/rocky.svg";
 import ubuntu from "./assets/logos/ubuntu.svg";
 import windows from "./assets/logos/windows-11.png";
@@ -32,7 +31,7 @@ export const FAMILLES: FamilleSysteme[] = [
   { id: "almalinux", nom: "AlmaLinux", logo: almalinux, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "AlmaLinux OS Foundation", uefi: true },
   { id: "rocky", nom: "Rocky Linux", logo: rocky, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "RESF", uefi: true },
   { id: "centos", nom: "CentOS Stream", logo: centos, usage: "La version de préparation de Red Hat Enterprise Linux.", editeur: "Projet CentOS", uefi: true },
-  { id: "rhel", nom: "Red Hat Enterprise Linux", logo: redhat, usage: "Pour les entreprises. Demande un compte Red Hat.", editeur: "Red Hat", uefi: true },
+  { id: "rhel", nom: "Red Hat Enterprise Linux", usage: "Pour les entreprises. Demande un compte Red Hat.", editeur: "Red Hat", uefi: true },
   { id: "oracle", nom: "Oracle Linux", usage: "Compatible avec Red Hat, avec les noyaux proposés par Oracle.", editeur: "Oracle", uefi: true },
 ];
 

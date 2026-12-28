@@ -380,8 +380,8 @@ def rhel_info(tree):
     version = info["general"]["version"]
     architecture = {"x86_64": "amd64", "aarch64": "arm64"}.get(info["general"]["arch"])
     if (info["general"]["family"] != "Red Hat Enterprise Linux" or architecture is None
-            or re.fullmatch(r"9(?:\.[0-9]{1,3}){1,2}", version) is None):
-        raise MediaError("L’ISO doit être un DVD officiel RHEL 9 amd64 ou ARM64.")
+            or re.fullmatch(r"(?:9|10)(?:\.[0-9]{1,3}){1,2}", version) is None):
+        raise MediaError("L’ISO doit être un DVD officiel RHEL 9 ou 10 pour amd64 ou arm64.")
     for name in RHEL_BOOT:
         if info["checksums"][name] != "sha256:" + windows.fingerprint(tree / name):
             raise MediaError("Une image de démarrage RHEL diffère de son empreinte.")

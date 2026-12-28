@@ -35,7 +35,10 @@ impl RhelDvd {
     }
 }
 
-// DVD checksums and advertised sizes from the Red Hat Developer release catalogue.
+pub(crate) const RHEL_DVD_MAJORS: [&str; 2] = ["9", "10"];
+
+// DVD checksums and advertised sizes from Red Hat. Only DVDs with a known
+// checksum are offered for download by token.
 pub(crate) static RHEL_DVDS: [RhelDvd; 4] = [
     RhelDvd {
         version: "9.9",
@@ -70,6 +73,7 @@ pub(crate) fn rhel_dvd(key: &str) -> Option<&'static RhelDvd> {
         .find(|dvd| dvd.version == version && dvd.arch == arch)
 }
 
+// Shared by imported RHEL DVDs of both majors to preserve existing media URLs.
 pub const RHEL_PREFIX: &str = "/pxe/rhel9/";
 const WINDOWS_ISO_HOSTS: &[&str] = &[
     "software.download.prss.microsoft.com",

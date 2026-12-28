@@ -1164,6 +1164,7 @@ export interface FamilleCatalogue {
 
 export interface Catalogue {
   families: FamilleCatalogue[];
+  rhel_import: { versions: string[]; arches: string[] };
   refresh: { running: boolean; failed: boolean };
   auto: { enabled: boolean; interval_hours: number };
   proxmox_unavailable: boolean;

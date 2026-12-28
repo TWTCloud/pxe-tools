@@ -18,7 +18,7 @@ seulement. Aucun essai sur une machine physique n’est encore consigné.
 | --- | --- | --- |
 | Debian | 12, 13 et testing | Debian 13 sur amd64 (BIOS, et UEFI avec Secure Boot) et arm64 (UEFI) |
 | Ubuntu Server | 22.04, 24.04, 26.04 | 24.04 sur amd64, avec une bêta antérieure |
-| Red Hat Enterprise Linux | 9 | 9.9 sur amd64, avec une bêta antérieure |
+| Red Hat Enterprise Linux | 9 et 10, amd64 et arm64 | 9.9 sur amd64, avec une bêta antérieure. 10 non essayé |
 | Windows | 10 et 11, x86-64 | Windows 11 Pro, avec une bêta antérieure |
 | Windows Server | 2022 et 2025, x86-64 | 2025 sur amd64 (édition d’évaluation) |
 | AlmaLinux, Rocky Linux | 8, 9, 10 | AlmaLinux 10 sur amd64 |
@@ -36,9 +36,12 @@ installation complète n’est consignée.
 - Pour Secure Boot avec Debian ou Oracle Linux, enrôlez d’abord la clé de votre
   serveur sur le client. Le serveur doit fournir une chaîne PXE signée pour
   l’architecture du client. Consultez le guide des installateurs Linux.
-- Pour RHEL, fournissez le DVD ou un jeton Red Hat. Pour Windows 10 et 11,
-  fournissez l’ISO ou un lien Microsoft. Pour Windows Server, TWT Deploy peut
-  télécharger l’ISO d’évaluation.
+- Pour RHEL 9, fournissez le DVD ou un jeton Red Hat. Pour RHEL 10, importez le
+  DVD officiel avec son empreinte SHA-256 relevée sur le portail Red Hat.
+  Choisissez le disque cible par numéro de série ou WWID. RHEL 10 demande
+  x86-64-v3 sur amd64. Secure Boot reste à essayer sur les deux architectures.
+- Pour Windows 10 et 11, fournissez l’ISO ou un lien Microsoft. Pour Windows
+  Server, TWT Deploy peut télécharger l’ISO d’évaluation.
 - Une installation efface le disque choisi. Avec la version v0.1.0-beta71 et les
   précédentes, débranchez les disques à conserver avant une installation
   automatique de Proxmox VE. Son installateur peut prendre le mauvais disque si

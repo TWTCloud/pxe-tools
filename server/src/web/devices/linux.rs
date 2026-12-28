@@ -93,10 +93,12 @@ fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
             entry.title
         ));
     }
-    let Source::Rpm { distro, version } = &entry.source else {
-        return None;
+    let (distro, version) = match &entry.source {
+        Source::Rpm { distro, version } => (distro.as_str(), version.as_str()),
+        Source::Rhel9(_) => ("rhel", entry.version.as_str()),
+        _ => return None,
     };
-    if distro == "oracle" && device.arch.as_deref() != Some("amd64") {
+    if matches!(distro, "oracle" | "rhel") && device.arch.as_deref() != Some("amd64") {
         return None;
     }
     let required = catalog::rpm_cpu_level(distro, version);
@@ -539,6 +541,12 @@ pub(in crate::web) fn schedule(
     if proxmox && disk_identity == SOLE_DISK {
         return Ok(Err(Refusal::conflict("disk", PROXMOX_SOLE_DISK)));
     }
+    if distro == "rhel" && version.starts_with("10.") && disk_identity == SOLE_DISK {
+        return Ok(Err(Refusal::conflict(
+            "disk",
+            "Pour RHEL 10, choisissez un disque avec un numéro de série ou un WWID.",
+        )));
+    }
     let hostname = input.hostname.trim().to_ascii_lowercase();
     if proxmox && !valid_fqdn(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", "Indiquez un nom DNS complet, avec des lettres sans accent, des chiffres et des tirets. Exemple : serveur-01.example.test")));
@@ -952,6 +960,67 @@ mod tests {
                 assert!(page.contains("demande un processeur x86-64-v3"));
             } else {
                 assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+            }
+        }
+    }
+
+    #[test]
+    fn rhel_10_requires_x86_64_v3_and_a_disk_identifier() {
+        for (version, arch, cpu_level, single, refusal) in [
+            (
+                "10.3",
+                "amd64",
+                2,
+                false,
+                Some("demande un processeur x86-64-v3"),
+            ),
+            ("10.3", "amd64", 3, false, None),
+            ("10.3", "amd64", 3, true, Some("numéro de série ou un WWID")),
+            ("10.3", "amd64", 0, false, None),
+            ("10.3", "arm64", 2, false, None),
+            ("9.9", "amd64", 2, true, None),
+        ] {
+            let media = Media::new();
+            let tree = media.0.join("media/rhel9").join("a".repeat(64));
+            std::fs::write(
+                tree.join(".pxe-media.json"),
+                json!({"arch": arch, "version": version}).to_string(),
+            )
+            .unwrap();
+            for name in linux_boot::RHEL_DVD_FILES {
+                let path = tree.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, CERTIFICATE).unwrap();
+            }
+            let hardware = if cpu_level == 0 {
+                json!({})
+            } else {
+                json!({"cpu_level": cpu_level})
+            };
+            let disk = if single {
+                r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',
+                     json('[{"name":"sda","size_bytes":137438953472}]'));"#
+            } else {
+                ""
+            };
+            let (status, page) = install_from(
+                media,
+                &RhelRepositories::default(),
+                &format!(
+                    "UPDATE machines SET boot_arch='{arch}',
+                       inventory_json=json_patch(inventory_json,'{{\"inventory\":{hardware}}}');{disk}"
+                ),
+                &[("disk", if single { "/dev/sda:137438953472" } else { "/dev/sda:DEMO-01" })],
+            );
+            if let Some(message) = refusal {
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert!(page.contains(message), "RHEL {version} {arch}: {message}");
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::SEE_OTHER,
+                    "RHEL {version} {arch}: {page}"
+                );
             }
         }
     }

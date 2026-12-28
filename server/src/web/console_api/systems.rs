@@ -910,6 +910,10 @@ fn catalog(db: &Connection, profile: Option<&str>) -> Result<Reply, ErrorBox> {
         StatusCode::OK,
         json!({
             "families": families,
+            "rhel_import": {
+                "versions": media::RHEL_DVD_MAJORS,
+                "arches": ["amd64", "arm64"],
+            },
             "refresh": {
                 "running": matches!(refresh.as_deref(), Some("pending" | "running")),
                 "failed": refresh.as_deref() == Some("failed"),

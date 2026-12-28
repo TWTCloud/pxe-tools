@@ -48,19 +48,30 @@ régénération de la clé :
 
 Sans Secure Boot, ces images restent utilisables telles quelles.
 
-## DVD RHEL 9 hors catalogue
+## DVD RHEL 9 et 10
 
-Dans **Images → Ajouter des images → Red Hat Enterprise Linux**, ouvrez **Importer un
-DVD RHEL 9 hors catalogue** et indiquez le fichier. TWT Deploy lit les empreintes SHA-256
-des DVD RHEL 9 sur la [page de téléchargement de Red Hat](https://developers.redhat.com/products/rhel/download),
-sans compte, et les compare à celle du fichier. Le DVD est préparé et signé seulement si
-son empreinte y figure. Le serveur doit pouvoir joindre `developers.redhat.com` en HTTPS.
+Dans **Systèmes → Catalogue → Red Hat Enterprise Linux → Ajouter**, choisissez
+le fichier dans le dossier d’import du serveur ou fournissez un lien HTTPS autorisé.
+Pour RHEL 9, vous pouvez aussi utiliser votre jeton pour un DVD du catalogue.
 
-Si la page est injoignable ou illisible, ou si Red Hat n’y publie pas cette version
-(9.1 ou 9.5, par exemple), l’import échoue. Recommencez-le en saisissant l’empreinte
-affichée sur le portail Red Hat et en confirmant son origine. TWT Deploy vérifie alors
-seulement que le fichier correspond à cette empreinte, puis signe son noyau : un appareil
-qui a enrôlé la clé du serveur l’acceptera.
+Pour RHEL 10, téléchargez le DVD officiel amd64 ou arm64 depuis le
+[portail Red Hat](https://access.redhat.com/downloads/). Saisissez l’empreinte SHA-256
+du DVD affichée après connexion et confirmez son origine. TWT Deploy vérifie le DVD
+avant d’extraire les fichiers d’amorçage et les dépôts de paquets. Le même import
+convient à un DVD RHEL 9 dont l’empreinte est inconnue du logiciel. Si vous laissez
+l’empreinte vide, le serveur compare le fichier aux empreintes RHEL 9 de la
+[page publique de Red Hat](https://developers.redhat.com/products/rhel/download).
+
+L’API de la console expose les versions et architectures à importer dans
+`GET /admin/api/catalog` (`rhel_import`). Pour indiquer la source du DVD et son
+empreinte, utilisez `POST /admin/api/media` avec `kind: "rhel9"` et
+`confirmed: true`, y compris pour RHEL 10.
+
+Pour RHEL 10, choisissez un disque par numéro de série ou WWID. Le Kickstart
+vérifie l’identifiant avant le partitionnement et signale le premier démarrage.
+Sur amd64, l’inventaire permet d’écarter un processeur antérieur à x86-64-v3.
+L’installation complète, le premier démarrage et le démarrage avec Secure Boot
+restent à essayer sur amd64 et arm64.
 
 ## AlmaLinux, Rocky Linux, CentOS Stream et Fedora
 

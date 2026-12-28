@@ -12,6 +12,8 @@ test("le_jeton_red_hat_est_masque_et_le_dvd_annonce_sa_taille", () => {
   const page = renderToStaticMarkup(<ChoixRedHat offres={offres} saisie={saisie} changer={() => {}} />);
   expect(page).toContain("RHEL 9.9 · Intel / AMD 64 bits · 15,1 Go");
   expect(page).toContain('type="password"');
+  expect(page).toContain("Pour RHEL 10, importez le DVD");
+  expect(page).toContain("empreinte SHA-256");
 });
 
 test("l_evaluation_dit_ses_conditions", () => {

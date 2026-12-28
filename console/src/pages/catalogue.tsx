@@ -70,7 +70,12 @@ export function Catalogue() {
                 <li key={e} className="flex flex-wrap items-center gap-4 border-t border-kumo-hairline px-4 py-4">
                   <Cadre><LogoFamille id={e} taille={24} /></Cadre>
                   <div className="min-w-0 flex-1">
-                    <h2 className="m-0 text-lg leading-6 font-medium">{famille(e).nom}</h2>
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <h2 className="m-0 text-lg leading-6 font-medium">{famille(e).nom}</h2>
+                      {e === "rhel" && donnees.rhel_import.arches.includes(processeur) && (
+                        <span className="chiffres text-sm text-kumo-subtle">{donnees.rhel_import.versions.join(", ")}</span>
+                      )}
+                    </div>
                     <p className="m-0 text-base text-pretty text-kumo-subtle">{famille(e).usage}</p>
                   </div>
                   <Button variant="secondary" icon={PlusIcon} aria-label={`Ajouter ${famille(e).nom}`} onClick={() => setEditeur(e)}>Ajouter…</Button>

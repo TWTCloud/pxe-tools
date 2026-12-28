@@ -491,7 +491,7 @@ struct RhelMedia {
 }
 
 const RHEL_KERNEL: &str = "images/pxeboot/vmlinuz";
-const RHEL_DVD_FILES: &[&str] = &[
+pub(super) const RHEL_DVD_FILES: &[&str] = &[
     ".treeinfo",
     "images/install.img",
     RHEL_KERNEL,
@@ -521,7 +521,10 @@ fn read_rhel_manifest(folder: &Path) -> io::Result<Option<RhelMedia>> {
     Ok(serde_json::from_slice::<RhelMedia>(&raw)
         .ok()
         .filter(|media| {
-            media.version.starts_with("9.")
+            media
+                .version
+                .split_once('.')
+                .is_some_and(|(major, _)| crate::media::RHEL_DVD_MAJORS.contains(&major))
                 && media.version.split('.').all(|part| {
                     !part.is_empty() && part.len() <= 3 && part.bytes().all(|b| b.is_ascii_digit())
                 })
@@ -572,7 +575,9 @@ fn imported_rhel(root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>,
         let Some(media) = read_rhel_manifest(&item.path())? else {
             continue;
         };
-        if media.arch != arch {
+        if media.arch != arch
+            || (media.version.starts_with("10.") && !ready(root, &item.path(), RHEL_DVD_FILES))
+        {
             continue;
         }
         let base = format!("{}{digest}", crate::media::RHEL_PREFIX);
@@ -710,7 +715,8 @@ pub(super) fn automatic(
         }
         (Source::Ubuntu(_), "user-data")
         | (Source::Rhel9(_) | Source::Rpm { .. }, "kickstart.cfg") => {
-            let Some(configuration) = plan.configuration(&mac, &token, server, site.http_port)
+            let Some(configuration) =
+                plan.configuration(&mac, &token, server, site.http_port, &entry.version)
             else {
                 return Ok(missing());
             };
@@ -939,6 +945,7 @@ mod tests {
                     &"a".repeat(64),
                     "192.0.2.1".parse().unwrap(),
                     8080,
+                    &entry.version,
                 )
                 .unwrap();
             assert!(kickstart.contains(&format!("url --url={url}/repo/")));

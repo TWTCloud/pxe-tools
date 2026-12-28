@@ -28,6 +28,7 @@ Aucun essai sur une machine physique n'est encore consigné.
 | Windows Server 2025 | Évaluation de 180 jours, ou ISO à fournir | Oui, version de test |
 | Windows Server 2022 | Évaluation de 180 jours, ou ISO à fournir | Non consigné |
 | Red Hat Enterprise Linux 9 | Jeton Red Hat ou DVD à fournir | 9.9, avec une ancienne bêta |
+| Red Hat Enterprise Linux 10 | DVD officiel et SHA-256 à fournir, amd64 et arm64 | Non essayé |
 | Windows 11 | Lien Microsoft valable 24 heures, ou ISO | Pro, avec une ancienne bêta |
 | Windows 10 | Lien Microsoft valable 24 heures, ou ISO | Non consigné |
 

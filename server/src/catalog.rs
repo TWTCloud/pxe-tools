@@ -81,14 +81,14 @@ pub(crate) fn rpm_marker(folder: &Path) -> Option<String> {
 
 /// Le niveau x86-64 exigé par la distribution ; Fedora et EL8 acceptent tout processeur 64 bits.
 pub(crate) fn rpm_cpu_level(distro: &str, version: &str) -> u64 {
-    let version = if distro == "oracle" {
+    let version = if matches!(distro, "oracle" | "rhel") {
         version.split_once('.').map_or(version, |(major, _)| major)
     } else {
         version
     };
     match (distro, version.parse::<u32>()) {
         ("almalinux" | "centos" | "rocky" | "oracle", Ok(9)) => 2,
-        ("almalinux" | "centos" | "rocky", Ok(10..)) | ("oracle", Ok(10)) => 3,
+        ("almalinux" | "centos" | "rocky", Ok(10..)) | ("oracle" | "rhel", Ok(10)) => 3,
         _ => 1,
     }
 }
