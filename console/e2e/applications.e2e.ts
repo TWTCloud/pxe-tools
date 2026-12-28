@@ -44,7 +44,7 @@ test("l’assistant propose une étape facultative et transmet les champs de l�
   await page.getByRole("checkbox", { name: "Agenda" }).press("Space");
   await sansDebordement(page);
   await page.getByRole("button", { name: "Vérifier avant d’installer" }).press("Enter");
-  await expect(page.getByText("Nextcloud", { exact: true })).toBeVisible();
+  await expect(page.getByRole("definition").filter({ hasText: /^Nextcloud$/ })).toBeVisible();
   await page.getByRole("checkbox", { name: /^J’ai compris que/ }).press("Space");
   await page.getByRole("button", { name: "Effacer le disque et installer" }).press("Enter");
   await expect(page).toHaveURL(new RegExp(`#/appareils/${id}$`));
