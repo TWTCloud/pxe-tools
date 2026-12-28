@@ -1708,7 +1708,7 @@ class AptSourceTests(unittest.TestCase):
 
 
 class PackagedKeyringTest(unittest.TestCase):
-    def test_removal_recognizes_only_the_matching_suite_and_reports_the_keys(self):
+    def test_removal_recognizes_only_the_matching_suite_and_reports_unowned_keys(self):
         for suite, other in (('stable', 'test'), ('test', 'stable')):
             name = f'/usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg'
             source = (f'Types: deb\nURIs: https://packages.pxetools.com/apt\nSuites: {suite}\n'
@@ -1721,6 +1721,10 @@ class PackagedKeyringTest(unittest.TestCase):
                 ring.parent.mkdir(parents=True)
                 ring.touch()
                 self.assertEqual(uninstall.remaining_apt_resources(work), (name,))
+                owner = Path(work) / 'var/lib/dpkg/info/twt-deploy-archive-keyring.list'
+                owner.parent.mkdir(parents=True)
+                owner.touch()
+                self.assertEqual(uninstall.remaining_apt_resources(work), ())
 
 
 if __name__ == '__main__':

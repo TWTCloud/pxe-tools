@@ -3387,8 +3387,10 @@ def remaining_apt_resources(root, *, source_removed=False, key_removed=False):
                                     '/etc/apt/apt.conf.d/01twt-deploy-ansible') if name != removed]
     if not key_removed:
         candidates.append('/etc/apt/keyrings/pxe-tools-archive-keyring.gpg')
-    candidates.extend(f'/usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg'
-                      for suite in ('stable', 'test'))
+    # An installed keyring package is a kept dependency: APT owns these files.
+    if not (root / 'var/lib/dpkg/info/twt-deploy-archive-keyring.list').exists():
+        candidates.extend(f'/usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg'
+                          for suite in ('stable', 'test'))
     return tuple(path for path in candidates
                  if (root / path.lstrip('/')).exists() or (root / path.lstrip('/')).is_symlink())
 

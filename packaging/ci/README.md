@@ -60,9 +60,9 @@ est la seule plateforme dont le parcours a été validé dans ce guide.
 
 Les répertoires [Stable](keys/stable) et [Test](keys/test) contiennent chacun
 `archive.gpg` (certificat public binaire), `primary.txt` (empreinte principale)
-et `signing.txt` (empreinte de la sous-clé active). Conservez hors ligne la clé
-principale de certification. Exportez pour chaque canal un certificat limité à
-ses propres sous-clés. Comparez les empreintes complètes avant de publier.
+et `signing.txt` (empreinte de la sous-clé active). Chaque canal a sa propre clé
+principale, conservée hors ligne, et ses propres sous-clés. Comparez les
+empreintes complètes avant de publier.
 Le paquet `twt-deploy-archive-keyring` contient ces deux fichiers publics et les
 installe sous `/usr/share/keyrings/`. Le Worker sert les mêmes octets à
 l’amorçage sous `/twt-deploy-stable-archive-keyring.gpg` et

@@ -56,9 +56,9 @@ class SigningRotationFixture(unittest.TestCase):
         return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
 
     @classmethod
-    def fingerprints(cls):
+    def fingerprints(cls, *user):
         rows = cls.run_checked(*cls.gpg, '--with-colons', '--with-fingerprint',
-                               '--with-subkey-fingerprint', '--list-secret-keys').decode().splitlines()
+                               '--with-subkey-fingerprint', '--list-secret-keys', *user).decode().splitlines()
         return [line.split(':')[9] for line in rows if line.startswith('fpr:')]
 
     @classmethod
@@ -86,10 +86,15 @@ class SigningRotationFixture(unittest.TestCase):
         self.assert_signer(self.verify(self.new_key, self.new_signature), self.new_signer)
         self.assert_signer(self.verify(self.new_key, self.old_signature), self.old_signer)
 
-    def test_channels_reject_the_other_subkey_under_the_same_primary(self):
+    def test_each_channel_rejects_the_key_of_the_other(self):
+        self.run_checked(*self.gpg, '--quick-generate-key', 'Test channel <test@example.invalid>',
+                         'ed25519', 'cert', '1d')
+        test_primary = self.fingerprints('test@example.invalid')[0]
+        self.run_checked(*self.gpg, '--quick-add-key', test_primary, 'ed25519', 'sign', '1d')
+        test_signer = self.fingerprints('test@example.invalid')[1]
         rings = {'stable': (self.old_key, self.primary, self.old_signer),
-                 'test': (self.root / 'test-public.gpg', self.primary, self.new_signer)}
-        rings['test'][0].write_bytes(self.run_checked(*self.gpg, '--export', f'{self.new_signer}!'))
+                 'test': (self.root / 'test-public.gpg', test_primary, test_signer)}
+        rings['test'][0].write_bytes(self.run_checked(*self.gpg, '--export', test_primary))
         if shutil.which('dpkg-deb'):
             keys = self.root / 'keys'
             for suite, (ring, primary, signing) in rings.items():

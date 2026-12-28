@@ -50,8 +50,6 @@ def main() -> None:
         for suite, (keyring, primary, signing) in keys.items():
             subkeys[suite] = proof['validate_keyring'](keyring, primary, signing, cert_only=distinct)
             (keydir / f'twt-deploy-{suite}-archive-keyring.gpg').write_bytes(keyring.read_bytes())
-        if distinct and keys['stable'][1] != keys['test'][1]:
-            raise ValueError('the Stable and Test subkeys must share the same certification key')
         if distinct and subkeys['stable'] & subkeys['test']:
             raise ValueError('the Stable and Test keyrings must not share subkeys')
         (package / 'DEBIAN/control').write_text(
