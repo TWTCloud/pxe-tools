@@ -41,7 +41,7 @@
 
     - name: Installer Docker et Compose depuis Debian
       ansible.builtin.apt:
-        name: [ca-certificates, docker.io, docker-compose]
+        name: [ca-certificates, docker.io, docker-cli, docker-compose]
         state: present
         update_cache: true
         cache_valid_time: 3600

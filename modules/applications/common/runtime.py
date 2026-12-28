@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 PROJECT = 'pxe-tools-applications'
 NETWORK = PROJECT + '-web'
@@ -49,11 +50,50 @@ def save(path, data):
 
 
 def run(args, *, data=None, check=True, timeout=180):
-    # The caller receives useful stdout for probes. Neither stream is ever printed.
+    # The caller receives useful stdout for probes and stderr for private diagnostics.
     return subprocess.run(
         [str(arg) for arg in args], input=data or '', text=True, timeout=timeout,
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=check,
+        capture_output=True, check=check,
     )
+
+
+def project_logs(project):
+    try:
+        containers = run(['docker', 'ps', '-aq', '--filter', f'label=com.docker.compose.project={project}'],
+                         timeout=5).stdout.splitlines()
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return 'Impossible de lister les conteneurs du projet.'
+    logs = []
+    for container in containers:
+        try:
+            result = run(['docker', 'logs', '--tail', '30', container], check=False, timeout=5)
+            logs.append(f'Conteneur {container}\n{result.stdout}{result.stderr}')
+        except (OSError, UnicodeError, subprocess.SubprocessError):
+            logs.append(f'Journaux indisponibles pour le conteneur {container}.')
+    return '\n'.join(logs) or 'Aucun conteneur trouvé pour le projet.'
+
+
+def setting_secrets(fields, values):
+    return {values[field['name']] for field in fields
+            if field.get('secret') and isinstance(values.get(field['name']), str) and values[field['name']]}
+
+
+def state_secrets(fields, state):
+    state = state or {}
+    return setting_secrets(fields, state.get('settings', {})) | {
+        state[key] for key in ('db_password', 'app_key') if isinstance(state.get(key), str) and state[key]
+    }
+
+
+def redact(text, secrets):
+    variants = {variant for value in secrets if value for variant in (
+        value, quote(value, safe='', errors='surrogatepass'), json.dumps(value)[1:-1],
+        json.dumps(value, ensure_ascii=False)[1:-1], value.replace('$', '$$'),
+    )}
+    if not variants:
+        return text
+    pattern = '|'.join(map(re.escape, sorted(variants, key=len, reverse=True)))
+    return re.sub(pattern, '***', text)
 
 
 def compose(directory, project, *args, **kwargs):

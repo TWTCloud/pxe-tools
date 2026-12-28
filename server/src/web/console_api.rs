@@ -626,7 +626,7 @@ mod tests {
         );
         let root = bench.me("racine").await;
         assert_eq!(root["admin"], true);
-        assert_eq!(root["permissions"].as_array().unwrap().len(), 20);
+        assert_eq!(root["permissions"].as_array().unwrap().len(), 23);
         assert_eq!(root["sign_in"]["break_glass"], true);
         assert!(root["sections"].as_array().unwrap().contains(&json!("accounts")));
     }

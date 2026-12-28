@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import json
 import os
-import secrets
 
 from runtime import healthcheck, service, wait_for, write
 
@@ -59,7 +58,7 @@ def start(app, first_password, upgrade):
         if upgrade:
             (documents / 'install.lock').unlink(missing_ok=True)
         try:
-            write(initial, first_password or secrets.token_urlsafe(36))
+            write(initial, first_password or app.new_password())
             app.command('run', '--rm', '-T', '--no-deps', '-e', 'DOLI_INSTALL_AUTO=1',
                         '-e', 'DOLI_ADMIN_PASSWORD_FILE=/var/pxe-tools-support/initial-password', 'web', 'true')
         finally:

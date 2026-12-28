@@ -3,6 +3,7 @@
 import concurrent.futures
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -18,6 +19,9 @@ ROOT = Path('/var/lib/pxe-tools-applications')
 WORK = Path('/var/tmp/pxe-tools-applications-ci')
 EXPORT = WORK / 'export'
 SOURCE = Path(__file__).resolve().parents[2] / 'modules/applications'
+sys.path.insert(0, str(SOURCE / 'common'))
+from runtime import project_logs, redact, setting_secrets, state_secrets
+
 CA = ROOT / 'caddy/data/caddy/pki/authorities/local/root.crt'
 FACADE = {'mode': 'lan', 'bind': '127.0.0.1'}
 LOGIN = {'nextcloud': '/login', 'dolibarr': '/', 'docuseal': '/sign_in'}
@@ -64,6 +68,7 @@ class Lifecycle:
         self.transcripts = []
         self.arguments = set()
         self.secrets = set()
+        self.last_run = None
         self.counter = 0
         shutil.copytree(SOURCE, self.module)
         with Path('/etc/hosts').open('a') as hosts:
@@ -75,6 +80,8 @@ class Lifecycle:
         request = WORK / f'request-{self.counter}.json'
         result = WORK / f'result-{self.counter}.json'
         json_write(request, dict(application=self.app, action=action, **values))
+        self.secrets.update(setting_secrets(self.manifest['fields'], values.get('settings', {})))
+        self.remember_state_secrets()
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(
                 shell, 'ansible-playbook', '-i', 'localhost,', '-c', 'local',
@@ -85,23 +92,42 @@ class Lifecycle:
                 self.arguments.update(shell('ps', '-ww', '-eo', 'args').stdout.splitlines())
                 time.sleep(0.15)
             run = future.result()
+        self.last_run = run
         self.transcripts.append(run.stdout + run.stderr)
+        self.remember_state_secrets()
         if (run.returncode != 0) != fails:
-            stages = sorted({step for step in ('machine', 'base', 'application', 'certificat', 'controle')
-                             if f'"etape": "{step}"' in run.stdout})
-            raise AssertionError(f'Ansible a renvoyé {run.returncode}. Étapes lues : {stages}.')
+            raise AssertionError(f'Ansible a renvoyé {run.returncode} durant {action}.')
         if fails:
             require(not result.exists(), 'Un échec a produit un résultat de succès.')
             require('La version précédente a été restaurée.' in run.stdout, 'Le retour arrière est absent.')
+            journal = ROOT / f'{self.app}.failure.log'
+            require(str(journal) in run.stdout, 'Le journal technique est absent de la sortie Ansible.')
+            info = journal.stat()
+            require(stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == 0, 'Le journal technique n’est pas privé.')
             return None
         require(stat.S_IMODE(result.stat().st_mode) == 0o600, 'Le résultat est accessible à un autre compte.')
         outcome = json.loads(result.read_text())
         if 'access' in outcome:
             self.secrets.add(outcome['access']['password'])
-        if (self.instance / 'state.json').exists():
-            state = json.loads((self.instance / 'state.json').read_text())
-            self.secrets.update((state['db_password'], state['app_key']))
         return outcome
+
+    def remember_state_secrets(self):
+        state = self.instance / 'state.json'
+        if state.exists():
+            self.secrets.update(state_secrets(self.manifest['fields'], json.loads(state.read_text())))
+
+    def failure_output(self, error):
+        details = [str(error)]
+        if self.last_run is not None:
+            output = self.last_run.stdout + '\n' + self.last_run.stderr
+            stages = re.findall(r'\bPXE_APPLICATION_STEP ([a-z]+ [a-z_]+)\b', self.last_run.stdout)
+            details.extend([f"Étapes Ansible : {', '.join(stages) or 'aucune'}.",
+                            'Fin de la sortie Ansible :', '\n'.join(output.splitlines()[-60:])])
+            journal = ROOT / f'{self.app}.failure.log'
+            if str(journal) in output and journal.is_file():
+                details.extend(['Journal technique de la cible :', journal.read_text()])
+        details.extend(['Journaux des conteneurs du projet :', project_logs(self.project)])
+        return redact('\n'.join(details), self.secrets)
 
     def browser(self):
         session = requests.Session()
@@ -126,7 +152,18 @@ class Lifecycle:
             inputs.update({user_field: access['login'], password_field: access['password']})
             session.post(urljoin(page.url, action), data=inputs,
                          headers={'Origin': self.url, 'Referer': page.url}, timeout=15)
-            private = '/user/card.php?id=1' if self.app == 'dolibarr' else '/'
+            if self.app == 'docuseal':
+                response = session.get(self.url + '/settings/users', allow_redirects=False, timeout=15)
+                if valid:
+                    forms = Forms()
+                    forms.feed(response.text)
+                    require(response.status_code == 200 and not any(password_field in data for _, data in forms.forms),
+                            'Le compte DocuSeal ne peut pas accéder à la gestion des utilisateurs.')
+                else:
+                    require(response.status_code == 302 and urlsplit(response.headers.get('Location', '')).path == '/sign_in',
+                            'DocuSeal ne redirige pas vers la connexion après un mot de passe invalide.')
+                return
+            private = '/user/card.php?id=1'
             response = session.get(self.url + private, timeout=15)
             forms = Forms()
             forms.feed(response.text)
@@ -186,11 +223,15 @@ class Lifecycle:
             self.progress('controle', 'en_cours')
             self.cli('db', *{command!r}, data="UPDATE pxe_tools_ci SET value = 'migration invalide';")
             (self.path / {FILES[self.app]!r} / 'pxe-tools-ci.txt').write_text('fichier invalide')
-            raise Refusal('Échec provoqué par le test.')
+            self.cli('db', 'sh', '-c', 'exit 23')
 """
         script.write_text(original.replace(anchor, fault + anchor))
         try:
             self.operation('update', fails=True)
+            journal = (ROOT / f'{self.app}.failure.log').read_text()
+            require('Code de retour : 23' in journal, 'Le journal technique a perdu le code de la commande.')
+            for secret in self.secrets:
+                require(secret not in journal, 'Un secret apparaît dans le journal technique.')
         finally:
             script.write_text(original)
 
@@ -269,10 +310,10 @@ class Lifecycle:
 
     def restore(self):
         require(not self.instance.exists(), 'Le serveur de restauration doit être neuf.')
-        result = self.operation('restore', backup=str(EXPORT / 'backup.tar'), facade=FACADE)
-        require(result['version'] == self.manifest['version'] and result['address'] == self.url, 'Restauration incomplète.')
         access = json.loads((EXPORT / 'access.json').read_text())
         self.secrets.add(access['password'])
+        result = self.operation('restore', backup=str(EXPORT / 'backup.tar'), facade=FACADE)
+        require(result['version'] == self.manifest['version'] and result['address'] == self.url, 'Restauration incomplète.')
         self.verify_fixture()
         self.signin(access)
         self.endpoints()
@@ -287,4 +328,7 @@ if __name__ == '__main__':
     WORK.mkdir(exist_ok=True)
     phase, application = sys.argv[1:]
     scenario = Lifecycle(application)
-    getattr(scenario, phase)()
+    try:
+        getattr(scenario, phase)()
+    except Exception as error:
+        raise SystemExit(scenario.failure_output(error)) from None

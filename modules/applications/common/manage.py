@@ -9,13 +9,12 @@ import shutil
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 from pathlib import Path
 
 from edge import Edge
 from runtime import (NETWORK, PROJECT, Refusal, archive, compose, extract, facade,
-                     private_json, request, run, save, settings)
+                     private_json, project_logs, redact, request, run, save, settings, state_secrets, write)
 
 ROOT = Path('/var/lib/pxe-tools-applications')
 CATALOGUE = Path(__file__).resolve().parents[1] / 'catalogue'
@@ -86,6 +85,29 @@ class App:
         self.adapter = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.adapter)
         self.state = private_json(self.record) if self.record.exists() else None
+        self.secrets = state_secrets(self.manifest['fields'], self.state)
+        self.failure_log = None
+
+    def new_password(self):
+        value = password()
+        self.secrets.add(value)
+        return value
+
+    def diagnose(self, error):
+        if self.failure_log is not None:
+            return
+        self.secrets.update(state_secrets(self.manifest['fields'], self.state))
+        detail = f'{type(error).__name__} : {error}'
+        if isinstance(error, subprocess.CalledProcessError):
+            output = '\n'.join((error.stdout or '', error.stderr or ''))
+            tail = '\n'.join(output.split('\n')[-30:])
+            detail = f'Commande : {json.dumps(error.cmd, ensure_ascii=False)}\nCode de retour : {error.returncode}\n{tail}'
+        path = ROOT / f'{self.id}.failure.log'
+        try:
+            write(path, redact(f'{detail}\n\n{project_logs(self.project)}\n', self.secrets))
+            self.failure_log = path
+        except (OSError, UnicodeError):
+            pass
 
     @property
     def values(self):
@@ -132,9 +154,13 @@ class App:
         services = self.adapter.services(self)
         for definition in services.values():
             for volume in definition['volumes']:
-                source = volume.split(':', 1)[0]
+                source, destination, *_ = volume.split(':')
                 if source.startswith('./data/'):
-                    (self.path / source).mkdir(parents=True, exist_ok=True)
+                    directory = self.path / source
+                    postgres_parent = destination == '/var/lib/postgresql' and not directory.exists()
+                    directory.mkdir(parents=True, exist_ok=not postgres_parent)
+                    if postgres_parent:
+                        directory.chmod(0o755)
         services['web']['networks'] = {'default': {}, 'edge': {'aliases': [self.id]}}
         services['web']['depends_on'] = {
             unit: {'condition': 'service_healthy' if 'healthcheck' in definition else 'service_started'}
@@ -181,6 +207,9 @@ class App:
             archive(self.path, destination)
             self.progress('base', 'sauvegardee')
             self.progress('application', 'sauvegardee')
+        except Exception as error:
+            self.diagnose(error)
+            raise
         finally:
             if restart and self.state['active']:
                 self.activate()
@@ -244,11 +273,12 @@ class App:
             'settings': values, 'facade': config, 'db_password': password(),
             'app_key': secrets.token_hex(64), 'active': False,
         }
-        first_password = password()
+        first_password = self.new_password()
         try:
             self.configure()
             self.activate(first_password)
-        except Exception:
+        except Exception as error:
+            self.diagnose(error)
             self.abandon()
             raise
         self.pending.unlink()
@@ -266,7 +296,8 @@ class App:
             self.state.update(version=version, images=self.images(version), active=False)
             self.configure()
             self.activate(upgrade=True)
-        except Exception:
+        except Exception as error:
+            self.diagnose(error)
             self.abandon()
             raise Refusal('La mise à jour a échoué. La version précédente a été restaurée.') from None
         self.pending.unlink()
@@ -289,7 +320,8 @@ class App:
                 restored.rename(self.path)
                 self.state = candidate
                 self.activate()
-            except Exception:
+            except Exception as error:
+                self.diagnose(error)
                 self.abandon()
                 raise
             self.pending.unlink()
@@ -329,7 +361,7 @@ class App:
         if action == 'restore':
             self.restore(payload)
         if action == 'reset-access':
-            fresh = password()
+            fresh = self.new_password()
             self.adapter.reset(self, fresh)
             self.progress('application')
             result['access'] = {'login': self.login, 'password': fresh}
@@ -345,6 +377,7 @@ def main():
     os.umask(0o077)
     payload_file, result_file, progress_file = map(Path, sys.argv[1:])
     stage = 'machine'
+    app = None
 
     def progress(step, status='ok'):
         nonlocal stage
@@ -361,14 +394,17 @@ def main():
             with (ROOT / 'lock').open('a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 progress('machine')
-                save(result_file, App(payload['application'], progress).execute(payload))
-        except Refusal as error:
+                app = App(payload['application'], progress)
+                try:
+                    save(result_file, app.execute(payload))
+                except Exception as error:
+                    app.diagnose(error)
+                    raise
+        except Exception as error:
             progress(stage, 'echec')
-            print(error)
-            return 1
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError):
-            progress(stage, 'echec')
-            print('L’opération a échoué. Consultez la dernière étape signalée.')
+            print(error if isinstance(error, Refusal) else 'L’opération a échoué.')
+            if app is not None and app.failure_log is not None:
+                print(f'Journal technique sur la cible : {app.failure_log}')
             return 1
     return 0
 

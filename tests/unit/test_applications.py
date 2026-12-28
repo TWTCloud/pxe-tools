@@ -3,15 +3,20 @@ import copy
 import io
 import json
 import os
+import re
+import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
+from urllib.parse import quote
 
+import yaml
 from jsonschema import Draft202012Validator, ValidationError
 
 MODULE = Path(__file__).resolve().parents[2] / 'modules/applications'
@@ -27,6 +32,16 @@ def definitions():
 
 
 class Catalogue(unittest.TestCase):
+    def test_docker_cli_is_explicit_in_the_playbook_and_ci_image(self):
+        playbook = yaml.safe_load((MODULE / 'applications.yml').read_text())
+        apt = next(task['ansible.builtin.apt'] for task in playbook[0]['tasks'] if 'ansible.builtin.apt' in task)
+        dockerfile = (MODULE.parents[1] / 'tests/ci/applications.Dockerfile').read_text().replace('\\\n', ' ')
+        install = re.search(r'apt-get install ([^&]+)', dockerfile)[1].split()
+        self.assertIn('--no-install-recommends', install)
+        for package in ('docker.io', 'docker-cli', 'docker-compose'):
+            self.assertIn(package, apt['name'])
+            self.assertIn(package, install)
+
     def test_schema_and_negative_examples(self):
         schema = json.loads((MODULE / 'application.schema.json').read_text())
         Draft202012Validator.check_schema(schema)
@@ -171,6 +186,83 @@ class Deployment(unittest.TestCase):
         if shutil.which('docker-compose'):
             runtime.compose(front.path, runtime.PROJECT, 'config', '--quiet')
 
+    def test_postgres_18_parent_mode_survives_restore_and_reconfiguration(self):
+        app = manage.App('docuseal', lambda *_: None)
+        version = app.manifest['version']
+        app.state = dict(id=app.id, version=version, images=app.images(version), db_password='fixture', app_key='fixture',
+                         settings={'hostname': 'app.example.test', 'smtp_host': None},
+                         facade={'mode': 'lan', 'bind': '127.0.0.1'})
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        app.configure()
+        volume = app.path / 'data/db'
+        self.assertEqual(stat.S_IMODE(volume.stat().st_mode), 0o755)
+        for directory in (self.root, app.path, app.path / 'data', app.path / 'data/cache'):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+
+        backup = self.root / 'db.tar'
+        runtime.archive(app.path, backup)
+        shutil.rmtree(app.path)
+        app.state = None
+        with patch.object(app, 'activate') as activate:
+            app.restore({'backup': backup})
+            activate.assert_called_once()
+        self.assertEqual(stat.S_IMODE(volume.stat().st_mode), 0o755)
+        volume.chmod(0o750)
+        app.configure()
+        self.assertEqual(stat.S_IMODE(volume.stat().st_mode), 0o750)
+
+    def test_install_failure_keeps_a_private_redacted_log_before_rollback(self):
+        db_password, admin_password, smtp_password = 'base-aA9!', 'admin-aA9!', 'smtp$fixture'
+        payload = {'action': 'install', 'application': 'docuseal',
+                   'settings': {'hostname': 'docuseal.example.test', 'admin_email': 'tester@example.test',
+                                'admin_name': 'Compte de test', 'company': 'Exemple', 'smtp_password': smtp_password,
+                                'smtp_host': 'mail.example.test', 'smtp_user': 'mailer',
+                                'smtp_from': 'mailer@example.test'},
+                   'facade': {'mode': 'lan', 'bind': '127.0.0.1'}}
+        request, result, progress = (self.root / name for name in ('request.json', 'result.json', 'progress.jsonl'))
+        runtime.save(request, payload)
+        journal = self.root / 'docuseal.failure.log'
+        instance = self.root / 'apps/docuseal'
+        original_stat = Path.stat
+
+        def pretend_root(path, **options):
+            info = original_stat(path, **options)
+            return Mock(st_mode=info.st_mode, st_uid=0) if path == self.root else info
+
+        def docker(args, **kwargs):
+            self.assertTrue(instance.is_dir())
+            if args[1] == 'ps':
+                self.assertEqual(args[2:], ['-aq', '--filter', 'label=com.docker.compose.project=pxe-tools-applications-docuseal'])
+                return subprocess.CompletedProcess(args, 0, 'db-id\n', '')
+            self.assertEqual(args[1:], ['logs', '--tail', '30', 'db-id'])
+            return subprocess.CompletedProcess(args, 0, f'base : {db_password}\n', f'conteneur : {admin_password}\n')
+
+        failure = subprocess.CalledProcessError(23, ['docker-compose', 'up', db_password],
+                                                stderr=f'cause du démarrage : {quote(db_password, safe="")} {smtp_password}')
+        stdout = io.StringIO()
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        with (patch.object(Path, 'stat', pretend_root),
+              patch.object(manage, 'password', side_effect=[db_password, admin_password]),
+              patch.object(runtime, 'run', side_effect=docker) as docker_run,
+              patch.object(manage.App, 'start', side_effect=failure),
+              patch.object(manage.App, 'stop'),
+              patch.object(sys, 'argv', ['manage.py', str(request), str(result), str(progress)]),
+              patch.object(sys, 'stdout', stdout)):
+            self.assertEqual(manage.main(), 1)
+        self.assertEqual(docker_run.call_count, 2)
+        self.assertFalse(instance.exists())
+        self.assertFalse(result.exists())
+        self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o600)
+        self.assertEqual(stdout.getvalue(), f'L’opération a échoué.\nJournal technique sur la cible : {journal}\n')
+        log = journal.read_text()
+        for snippet in ('["docker-compose", "up", "***"]', 'Code de retour : 23',
+                        'cause du démarrage : *** ***', 'base : ***', 'conteneur : ***'):
+            self.assertIn(snippet, log)
+        for secret in (db_password, admin_password, smtp_password, quote(db_password, safe='')):
+            self.assertNotIn(secret, log)
+
     def test_smtp_and_company_settings_reach_the_official_images(self):
         for app_id, address, sender in [('nextcloud', 'SMTP_HOST', 'MAIL_FROM_ADDRESS'),
                                         ('docuseal', 'SMTP_ADDRESS', 'SMTP_FROM')]:
@@ -309,6 +401,53 @@ class Deployment(unittest.TestCase):
             text=True, capture_output=True, check=True,
         )
         self.assertEqual(result.stdout.splitlines(), ['-u', 'app', 'fixture_password', 'SELECT fixture_value;'])
+
+
+class LifecycleChecks(unittest.TestCase):
+    def setUp(self):
+        source = MODULE.parents[1] / 'tests/integration/test_applications_lifecycle.py'
+        lifecycle = runpy.run_path(str(source))['Lifecycle']
+        self.scenario = lifecycle.__new__(lifecycle)
+        self.scenario.app = 'docuseal'
+        self.scenario.url = 'https://docuseal.example.test'
+
+    def test_docuseal_signin_requires_the_administrator_page_or_signin_redirect(self):
+        scenario = self.scenario
+        access = {'login': 'tester@example.test', 'password': 'fixture'}
+        signin = Mock(url=scenario.url + '/sign_in',
+                      text='<form action="/sign_in"><input name="user[password]"></form>')
+        admin = Mock(status_code=200, url=scenario.url + '/settings/users', text='<p>Utilisateurs</p>')
+        redirect = Mock(status_code=302, headers={'Location': '/sign_in'}, text='')
+        for valid, response in ((True, admin), (False, redirect), (False, admin)):
+            with self.subTest(valid=valid, status=response.status_code):
+                browser = MagicMock()
+                session = browser.__enter__.return_value
+                session.get.side_effect = [signin, response]
+                scenario.browser = Mock(return_value=browser)
+                if not valid and response is admin:
+                    with self.assertRaises(AssertionError):
+                        scenario.signin(access, valid=valid)
+                else:
+                    scenario.signin(access, valid=valid)
+                session.get.assert_called_with(scenario.url + '/settings/users', allow_redirects=False, timeout=15)
+
+    def test_failure_diagnostics_use_ansible_step_markers_and_mask_both_outputs(self):
+        scenario = self.scenario
+        scenario.project = 'fixture-project'
+        scenario.secrets = {'mot-de-passe-fixture'}
+        scenario.last_run = subprocess.CompletedProcess(
+            [], 2, 'ancienne ligne\n' * 70 + '    "msg": "PXE_APPLICATION_STEP base en_cours"\n',
+            'cause Ansible : mot-de-passe-fixture\n',
+        )
+        with patch.dict(scenario.failure_output.__globals__, {
+            'project_logs': Mock(return_value='cause Docker : mot-de-passe-fixture'),
+        }):
+            output = scenario.failure_output(AssertionError('Ansible a renvoyé 2.'))
+        self.assertIn('Étapes Ansible : base en_cours.', output)
+        self.assertIn('cause Ansible : ***', output)
+        self.assertIn('cause Docker : ***', output)
+        self.assertNotIn('ancienne ligne\n' * 60, output)
+        self.assertNotIn('mot-de-passe-fixture', output)
 
 
 if __name__ == '__main__':
