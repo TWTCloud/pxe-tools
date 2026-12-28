@@ -9,7 +9,7 @@ import type { Operation } from "./magasin.ts";
 
 export interface Demarrage {
   quand: string;
-  /** Le menu proposé par PXE Tools à ce moment-là. */
+  /** Le menu proposé par TWT Deploy à ce moment-là. */
   menu: string;
   /** Ce que l’appareil a lancé, s’il l’a signalé. */
   lancee: string | null;
@@ -213,7 +213,7 @@ export const MODELE_WINDOWS_SERVEUR: Modele = {
 
 /** Un modèle d’avant migration : le moteur le garde en lecture seule. */
 export const MODELE_HISTORIQUE: Modele = {
-  id: "historique", nom: "Serveur de 2024", famille: "debian", version: "Debian 12", compte: "atelier", resume: "Créé avec une ancienne version de PXE Tools.", modifie: "il y a 2 ans", utilisations: 2, historique: true,
+  id: "historique", nom: "Serveur de 2024", famille: "debian", version: "Debian 12", compte: "atelier", resume: "Créé avec une ancienne version de TWT Deploy.", modifie: "il y a 2 ans", utilisations: 2, historique: true,
 };
 
 /** Ce que la page « Systèmes » montre quand tout ne se passe pas bien. */

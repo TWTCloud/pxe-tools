@@ -82,27 +82,27 @@ export function FenetreAction({ demande, fermer }: { demande: DemandeAction | nu
     case "redemarrer":
       return (
         <Confirmation {...commun} titre={`Redémarrer ${appele} ?`} action="Redémarrer" surAction={commander("reboot", "Redémarrage demandé")}
-          texte="PXE Tools demande à l’appareil de redémarrer, ou le réveille s’il est éteint. Cela ne marche pas toujours : sans réaction, redémarrez-le à la main. Ses programmes en cours seront fermés, ses disques ne sont pas modifiés." />
+          texte="TWT Deploy demande à l’appareil de redémarrer, ou le réveille s’il est éteint. Cela ne marche pas toujours : sans réaction, redémarrez-le à la main. Ses programmes en cours seront fermés, ses disques ne sont pas modifiés." />
       );
     case "arreter":
       return (
         <Confirmation {...commun} danger titre={`Arrêter ${appele} ?`} action="Arrêter" surAction={commander("shutdown", "Arrêt demandé")}
-          texte="PXE Tools demande à l’appareil de s’éteindre. S’il ne répond pas à distance, éteignez-le à la main. Il restera éteint jusqu’à ce que quelqu’un le rallume." />
+          texte="TWT Deploy demande à l’appareil de s’éteindre. S’il ne répond pas à distance, éteignez-le à la main. Il restera éteint jusqu’à ce que quelqu’un le rallume." />
       );
     case "inventaire":
       return (
         <Confirmation {...commun} titre={`Refaire l’inventaire ${de(appele)} ?`} action="Refaire l’inventaire" surAction={commander("rediscover", "Inventaire demandé")}
-          texte="PXE Tools essaie de redémarrer l’appareil par le réseau, puis relit son matériel. S’il ne redémarre pas, faites-le à la main. La demande ne s’annule pas. Les disques ne sont pas modifiés." />
+          texte="TWT Deploy essaie de redémarrer l’appareil par le réseau, puis relit son matériel. S’il ne redémarre pas, faites-le à la main. La demande ne s’annule pas. Les disques ne sont pas modifiés." />
       );
     case "secours":
       return (
         <Confirmation {...commun} titre={`Démarrer ${appele} en mode récupération ?`} action="Démarrer en récupération" surAction={commander("rescue", "Mode récupération demandé")}
-          texte="Au prochain démarrage par le réseau, l’appareil lancera un petit système de secours, sans toucher à ses disques. PXE Tools essaie de le redémarrer ; sans réaction, faites-le à la main. Il y reviendra à chaque démarrage, jusqu’à ce que vous quittiez ce mode." />
+          texte="Au prochain démarrage par le réseau, l’appareil lancera un petit système de secours, sans toucher à ses disques. TWT Deploy essaie de le redémarrer ; sans réaction, faites-le à la main. Il y reviendra à chaque démarrage, jusqu’à ce que vous quittiez ce mode." />
       );
     case "quitter-secours":
       return (
         <Confirmation {...commun} titre="Quitter le mode récupération ?" action="Quitter ce mode" surAction={commander("rescue-exit", "Mode récupération quitté")}
-          texte="L’appareil retrouvera son système habituel au prochain démarrage. PXE Tools ne le redémarre pas : faites-le à la main, ou demandez un redémarrage." />
+          texte="L’appareil retrouvera son système habituel au prochain démarrage. TWT Deploy ne le redémarre pas : faites-le à la main, ou demandez un redémarrage." />
       );
   }
 }
@@ -129,7 +129,7 @@ function Suppression({ ouvert, fermer, appareils, apres }: PropsFenetre & { appa
   return (
     <Confirmation ouvert={ouvert} fermer={fermer} danger bloque={saisie !== "SUPPRIMER"} action="Supprimer" surAction={supprimer}
       titre={plusieurs ? `Supprimer ${appareils.length} appareils ?` : `Supprimer ${seul ? nomAppareil(seul) : "l’appareil"} ?`}
-      texte="PXE Tools oublie l’appareil et son historique. L’ordinateur lui-même n’est pas modifié ; il réapparaîtra s’il démarre à nouveau par le réseau.">
+      texte="TWT Deploy oublie l’appareil et son historique. L’ordinateur lui-même n’est pas modifié ; il réapparaîtra s’il démarre à nouveau par le réseau.">
       {plusieurs && <p className="mt-0 mb-4 text-base text-kumo-default">{appareils.map(nomAppareil).join(", ")}</p>}
       {operation && <p className="mt-0 mb-4 text-base font-medium text-pretty text-kumo-default">Une opération est en cours ou prévue. La suppression retire aussi son suivi, sans rien arrêter sur l’appareil.</p>}
       <ChampConfirmation mot="SUPPRIMER" valeur={saisie} surSaisie={setSaisie} />
@@ -179,7 +179,7 @@ function Test({ ouvert, fermer, appareil }: PropsFenetre & { appareil: FicheAppa
   return (
     <Confirmation
       ouvert={ouvert} fermer={fermer} bloque={choisis.length === 0} titre={`Tester les disques ${de(nomAppareil(appareil))}`} action="Lancer le test" surAction={lancer}
-      texte="PXE Tools essaie de redémarrer l’appareil, qui reste indisponible pendant le test. S’il ne redémarre pas, faites-le à la main. Ces tests lisent les disques sans rien effacer ; ceux qui écrivent sont dans « Effacer des disques »."
+      texte="TWT Deploy essaie de redémarrer l’appareil, qui reste indisponible pendant le test. S’il ne redémarre pas, faites-le à la main. Ces tests lisent les disques sans rien effacer ; ceux qui écrivent sont dans « Effacer des disques »."
     >
       <div className="flex flex-col gap-5">
         {disques.length === 0 ? <p className="m-0 text-base text-kumo-default">{SANS_DISQUE}</p> : (
@@ -280,7 +280,7 @@ function Effacer({ ouvert, fermer, appareil, reparer }: PropsFenetre & { apparei
   return (
     <Confirmation
       ouvert={ouvert} fermer={fermer} danger bloque={choisis.length === 0 || saisie !== mot} titre={`Effacer des disques ${de(nomAppareil(appareil))}`}
-      texte="PXE Tools redémarre l’appareil dès qu’il le peut, et les fichiers des disques choisis sont perdus pour de bon. S’il ne redémarre pas, faites-le à la main."
+      texte="TWT Deploy redémarre l’appareil dès qu’il le peut, et les fichiers des disques choisis sont perdus pour de bon. S’il ne redémarre pas, faites-le à la main."
       action={choisis.length === 0 ? "Effacer" : operation === "effacer" ? `Effacer ${nombre}` : `Tester et effacer ${nombre}`}
       surAction={lancer}
     >

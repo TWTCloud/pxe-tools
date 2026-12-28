@@ -161,7 +161,7 @@ pub(super) fn installer(
 }
 
 // Every value is ASCII without quotes: the account, the key type and its
-// base64, an address, a URL built by PXE Tools and a hexadecimal pin.
+// base64, an address, a URL built by TWT Deploy and a hexadecimal pin.
 pub(super) fn setup_script(account: &str, public_key: &str, server: Ipv4Addr, ready: &str, pin: &str) -> String {
     include_str!("../../../../tools/windows-pxe/pxe-tools-ssh.ps1")
         .replace("@ACCOUNT@", account)

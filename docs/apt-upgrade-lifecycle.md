@@ -82,7 +82,7 @@ La réception a vérifié :
 - la conservation des données, de la configuration, de la clé, des médias, du compte et de l’assistant terminé ;
 - le runtime Ansible `ready`, avec son compte, ses groupes, son espace de travail et son drop-in conservés ;
 - le snapshot `93a7b56bef384f519044e49350c9ea74` en phase `complete`, une intégrité SQLite `ok`, des répertoires root `0700` et des fichiers `0600`, sans journal inachevé ;
-- le worker dégelé et le PID du nginx système étranger à PXE Tools inchangé ;
+- le worker dégelé et le PID du nginx système étranger à TWT Deploy inchangé ;
 - la correspondance du payload installé avec les DEB canoniques : 406 entrées du socle et 11 du module, plus les quatre scripts de maintenance de chaque paquet.
 
 La preuve locale de cette réception est `canonical-zorin-smoke.json`, conservée dans le dossier d’audit de la préparation de diffusion. Cette réception n’établit ni une comparaison binaire ni une nouvelle transaction de ces octets sur Debian ou Ubuntu ; elle ne valide aucun boot client PXE ou matériel physique supplémentaire.

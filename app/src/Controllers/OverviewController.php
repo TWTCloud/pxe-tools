@@ -37,6 +37,6 @@ final class OverviewController
         unset($image);
         $activity = ActivityQuery::search([]);
         $overview = Overview::fromSources($network, PxeHttpReadiness::diagnose(), $images, $activity['items']);
-        View::render('overview/index', ['overview' => $overview], 'Vue d’ensemble · PXE Tools');
+        View::render('overview/index', ['overview' => $overview], 'Vue d’ensemble · TWT Deploy');
     }
 }

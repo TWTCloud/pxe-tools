@@ -112,7 +112,7 @@ Pour toute installation Debian suivie, le preseed dépose un lanceur temporaire.
 La protection CSRF compare l’origine du formulaire à l’en-tête `Host`. Si le
 proxy remplace `Host` et transmet le nom public dans `X-Forwarded-Host`, il faut
 déclarer explicitement les adresses ou CIDR des **pairs réseau réellement vus
-par PXE Tools** dans `AUTHENTIK_TRUSTED_PROXY_CIDRS`, même lorsque
+par TWT Deploy** dans `AUTHENTIK_TRUSTED_PROXY_CIDRS`, même lorsque
 `AUTH_MODE=local`. Malgré son nom historique, cette liste sert aussi au
 contrôle de l’origine en mode local. Sans liste valide, l’en-tête transmis est
 ignoré et un formulaire dont l’origine ne correspond pas à `Host` est refusé.

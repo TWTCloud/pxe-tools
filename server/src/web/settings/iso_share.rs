@@ -25,7 +25,7 @@ const MAX_CLIENTS: usize = 32;
 /// Why this server cannot share its ISOs.
 fn unavailable() -> Option<&'static str> {
     if env::var("PXE_SERVICE_MANAGER").as_deref() != Ok("systemd") {
-        Some("Le partage NFS demande PXE Tools installé par paquet, sans Docker.")
+        Some("Pour utiliser le partage NFS, installez TWT Deploy par paquet.")
     } else if ["/usr/sbin/exportfs", "/sbin/exportfs"].iter().any(|path| Path::new(path).is_file()) {
         None
     } else if env::var("PXE_PACKAGE_MANAGER").as_deref() == Ok("dnf") {

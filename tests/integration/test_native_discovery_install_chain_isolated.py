@@ -1043,8 +1043,8 @@ done
                 raise RuntimeError('Expected native test package version was not installed')
             architecture=docker('exec',app,'dpkg','--print-architecture').stdout.strip()
             if architecture != os.environ.get('PXE_NATIVE_PXE_ARCH', 'amd64'):
-                raise RuntimeError('Unexpected PXE Tools server architecture')
-            print('Native Debian PXE Tools server architecture:', architecture, flush=True)
+                raise RuntimeError('Unexpected TWT Deploy server architecture')
+            print('Native Debian TWT Deploy server architecture:', architecture, flush=True)
             nginx=docker('exec',app,'cat','/usr/lib/pxe-tools/native/pxe.conf').stdout
             nginx=nginx.replace('    location /netboot/ {',
                 '    location ^~ /debian/ { proxy_pass http://unix:/fixture-data/mirror.sock:; proxy_read_timeout 120s; }\n\n    location /netboot/ {')

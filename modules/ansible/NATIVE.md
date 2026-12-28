@@ -1,7 +1,7 @@
 # Module Ansible natif
 
-Le socle PXE Tools ne dépend pas d’Ansible. Le paquet additionnel
-`pxe-tools-ansible` utilise `ansible-core` fourni par la distribution : aucun
+Le socle TWT Deploy ne dépend pas d’Ansible. Le paquet additionnel
+`twt-deploy-ansible` utilise `ansible-core` fourni par la distribution : aucun
 conteneur supplémentaire n’est nécessaire. Le worker existant lance les
 playbooks sous le compte système non privilégié `pxe-tools-ansible`. Son
 répertoire personnel et son espace de travail sont sous
@@ -16,11 +16,11 @@ lisibles par ce compte. Pour y lancer Git à la main, utilisez ce compte :
 sudo -u pxe-tools-ansible git -C /var/lib/pxe-tools-ansible/workspace status
 ```
 
-Après avoir configuré le dépôt APT selon le [README](../../README.md#installation-avec-apt), installez le paquet facultatif :
+Après avoir configuré le dépôt APT selon le [README](../../README.fr.md#apt-sur-debian-13), installez le paquet facultatif :
 
 ```sh
 sudo apt update
-sudo apt install pxe-tools-ansible
+sudo apt install twt-deploy-ansible
 sudo systemctl restart pxe-tools-worker.service
 ```
 
@@ -32,7 +32,7 @@ Pour mettre à niveau ou retirer le module, arrêtez d’abord le worker :
 
 ```sh
 sudo systemctl stop pxe-tools-worker.service
-sudo apt remove pxe-tools-ansible
+sudo apt remove twt-deploy-ansible pxe-tools-ansible
 sudo systemctl start pxe-tools-worker.service
 ```
 
@@ -114,5 +114,5 @@ Les collections, les installations sur des cibles SSH réelles et les autres
 versions de distribution nécessitent leurs propres validations. Le module et
 le socle doivent être compatibles : ce paquet demande la branche 0.1 du socle.
 
-Un serveur que PXE Tools n’a pas installé se configure avec
-[`pxe-tools remote`](REMOTE.md).
+Un serveur que TWT Deploy n’a pas installé se configure avec
+[`twt-deploy remote`](REMOTE.md).

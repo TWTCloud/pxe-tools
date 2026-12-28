@@ -342,7 +342,7 @@ pub(super) fn fields(
         let choices: Vec<_> = cards.iter().map(|card| (card.key(), card.label())).collect();
         let choices: Vec<_> = choices.iter().map(|(key, label)| (key.as_str(), label.as_str())).collect();
         select(html, draft, PRIMARY, "Carte principale du serveur installé", &cards[0].key(), &choices)?;
-        html.push_str("<p>Elle porte la route par défaut et l’adresse du serveur. L’installation passe toujours par la carte de démarrage PXE : laissez-la en DHCP si la principale ne joint pas PXE Tools.</p>");
+        html.push_str("<p>Elle porte la route par défaut et l’adresse du serveur. L’installation passe toujours par la carte de démarrage PXE : laissez-la en DHCP si la principale ne joint pas TWT Deploy.</p>");
         for card in &cards {
             card_fields(html, draft, card, &dns)?;
         }

@@ -1,6 +1,6 @@
-# Windows Server dans PXE Tools
+# Windows Server dans TWT Deploy
 
-PXE Tools installe Windows Server 2025 et 2022 sur un client UEFI x86-64
+TWT Deploy installe Windows Server 2025 et 2022 sur un client UEFI x86-64
 inventorié, sans écran, puis peut lancer un playbook Ansible sur le serveur
 installé, par SSH.
 
@@ -8,9 +8,9 @@ installé, par SSH.
 
 Dans **Images → Ajouter des images → Windows**, cochez les versions de
 Windows Server, puis cliquez sur **Télécharger la sélection**. Choisissez
-une langue pour les ISO sélectionnées. PXE Tools télécharge l'ISO de l'Evaluation Center de
+une langue pour les ISO sélectionnées. TWT Deploy télécharge l'ISO de l'Evaluation Center de
 Microsoft (environ 8 Go pour 2025, 5 Go pour 2022). Microsoft ne publie pas
-d'empreinte pour ces ISO : PXE Tools calcule l'empreinte SHA-256 et l'affiche à
+d'empreinte pour ces ISO : TWT Deploy calcule l'empreinte SHA-256 et l'affiche à
 la fin de la tâche. Comparez-la, si vous le pouvez, avec celle d'une ISO
 téléchargée par un autre chemin.
 
@@ -77,7 +77,7 @@ Toute réinstallation par le réseau demande de désactiver de nouveau Secure Bo
 
 ### Démarrer avec le chargeur de Microsoft (à l'essai)
 
-PXE Tools peut aussi démarrer Windows sans shim, iPXE ni `wimboot`, à la manière
+TWT Deploy peut aussi démarrer Windows sans shim, iPXE ni `wimboot`, à la manière
 de WDS : le micrologiciel ne charge que `bootmgfw.efi`, signé par l'autorité de
 Windows. Ce démarrage vise les machines qui n'acceptent que cette autorité, comme
 une VM Hyper-V avec le modèle `MicrosoftWindows`. **Il n'a encore été essayé sur
@@ -103,14 +103,14 @@ Ensuite :
    découverte démarre Linux, que ce modèle refuse.
 2. Programmez l'installation de Windows comme d'habitude.
 3. Attendez la ligne `[windows-pxe] Démarrage Microsoft prêt` dans le journal du
-   worker. PXE Tools prépare une copie de `boot.wim`, ce qui demande de l'espace
+   worker. TWT Deploy prépare une copie de `boot.wim`, ce qui demande de l'espace
    libre dans le dossier TFTP : deux fois sa taille.
 4. Activez Secure Boot, puis démarrez la machine sur le réseau.
 
 `boot.wim` est envoyé par TFTP, plus lent que HTTP : comptez plusieurs minutes avant
 WinPE. Il ne contient ni mot de passe ni clé.
 
-Une fois l'image appliquée, PXE Tools ne propose plus de chargeur à cette machine,
+Une fois l'image appliquée, TWT Deploy ne propose plus de chargeur à cette machine,
 même si elle démarre d'abord sur le réseau : le micrologiciel doit passer au disque.
 Si l'ISO ne contient pas les fichiers attendus, rien n'est publié et le journal du
 worker en donne la raison.
@@ -126,17 +126,17 @@ l'installation.
 | Hyper-V, installation de Windows Server 2025 avec Secure Boot désactivé | essayé avec succès |
 | Hyper-V, démarrage réseau avec `MicrosoftUEFICertificateAuthority` | échec constaté avant WinPE |
 | Hyper-V, Secure Boot activé après l'installation avec `MicrosoftWindows` | essai réel à faire |
-| Hyper-V, chargeur de Microsoft, Secure Boot actif de bout en bout avec `MicrosoftWindows` | essayé avec succès le 27 décembre 2026 : Windows Server 2025, avec le DHCP de PXE Tools et en proxy DHCP. Après l'installation, le micrologiciel n'a envoyé aucun `DHCPREQUEST` : son ACK n'a pas pu être observé |
+| Hyper-V, chargeur de Microsoft, Secure Boot actif de bout en bout avec `MicrosoftWindows` | essayé avec succès le 27 décembre 2026 : Windows Server 2025, avec le DHCP de TWT Deploy et en proxy DHCP. Après l'installation, le micrologiciel n'a envoyé aucun `DHCPREQUEST` : son ACK n'a pas pu être observé |
 | Machine physique qui accepte les deux autorités, Secure Boot actif de bout en bout | essai réel à faire |
 
 La cause de l'échec est déduite des signatures des fichiers et de la
 [description des modèles par Microsoft](https://learn.microsoft.com/en-us/archive/blogs/dubaisec/secure-boot-on-virtual-machines).
-Il reste à la confirmer en démarrant l'ISO de Windows seule, sans PXE Tools, avec
+Il reste à la confirmer en démarrant l'ISO de Windows seule, sans TWT Deploy, avec
 `MicrosoftUEFICertificateAuthority` : elle doit être refusée.
 
 ## Provisionnement par Ansible
 
-### Ce que fait PXE Tools
+### Ce que fait TWT Deploy
 
 Si le modèle porte un playbook, que le module Ansible est activé et qu'il connaît
 la clé publique et le compte technique, WinPE dépose dans l'image un
@@ -150,8 +150,8 @@ de connexion. Le script :
    les Administrateurs seulement ;
 3. installe le serveur OpenSSH s'il manque, puis fait de PowerShell son shell ;
 4. désactive les autres règles de pare-feu entrantes du port 22 et n'ouvre ce
-   port qu'à l'adresse du serveur PXE Tools ;
-5. démarre `sshd`, puis envoie à PXE Tools sa clé d'hôte Ed25519 par HTTPS
+   port qu'à l'adresse du serveur TWT Deploy ;
+5. démarre `sshd`, puis envoie à TWT Deploy sa clé d'hôte Ed25519 par HTTPS
    épinglé.
 
 Le worker enregistre cette clé dans le `known_hosts` du compte Ansible, pour le
@@ -178,7 +178,7 @@ n'est créé et SSH reste fermé.
   `ansible_host` doit être l'adresse IP du serveur ou son nom court :
   `known_hosts` ne connaît pas un nom de domaine complet.
 - `ansible_shell_type: powershell` pour cet hôte (variable d'hôte ou de groupe).
-  PXE Tools ne la passe pas en `-e` : elle s'appliquerait aussi aux tâches
+  TWT Deploy ne la passe pas en `-e` : elle s'appliquerait aussi aux tâches
   exécutées sur `localhost`.
 - Pour Windows Server 2022, un accès à Windows Update (ou à un WSUS qui sert les
   fonctionnalités à la demande) : OpenSSH Server n'y est pas installé
@@ -203,7 +203,7 @@ ansible_shell_type=powershell
         name: Web-Server
 ```
 
-PXE Tools n'accepte comme succès qu'un playbook qui a réellement agi sur la
+TWT Deploy n'accepte comme succès qu'un playbook qui a réellement agi sur la
 machine : une tâche limitée à `win_ping` ou à la collecte des faits ne suffit
 pas.
 

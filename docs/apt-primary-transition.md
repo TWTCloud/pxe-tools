@@ -27,7 +27,7 @@ client. Utiliser un chemin absolu pour `gpgv --keyring`.
 ## Client existant
 
 1. Choisir d’abord un client Debian 13 amd64 autorisé. Vérifier que sa seule
-   source PXE Tools pointe vers `https://packages.pxetools.com/apt`,
+   source TWT Deploy pointe vers `https://packages.pxetools.com/apt`,
    suite `stable`, et utilise uniquement
    `Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring.gpg`. Vérifier que les
    répertoires et fichiers sont des chemins système ordinaires appartenant à
@@ -41,7 +41,7 @@ client. Utiliser un chemin absolu pour `gpgv --keyring`.
    le répertoire de destination et le mettre en place par renommage atomique.
    Laisser les témoins de création en place. Le remplacement du fichier change
    son inode : le désinstallateur peut donc préserver le trousseau modifié.
-3. Vérifier `apt-get update` sur la seule source PXE Tools. Après la bascule,
+3. Vérifier `apt-get update` sur la seule source TWT Deploy. Après la bascule,
    refaire le contrôle avec l’index signé par la nouvelle clé. Tester le
    téléchargement des paquets approuvés. Le raccourci d’installation refuse
    un trousseau déjà présent s’il diffère du fichier attendu. Pendant la

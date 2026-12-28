@@ -1,4 +1,4 @@
-# Canaux APT de PXE Tools
+# Canaux APT de TWT Deploy
 
 ## Résultat attendu
 
@@ -40,9 +40,9 @@ devient une PR de version, sa validation dans Test et une décision de William.
 
 Pendant la validation d’un numéro exact, celui-ci reste supérieur aux builds
 ordinaires calculés depuis la stable courante. Une installation avec
-`apt install pxe-tools=VERSION` permet de choisir n’importe quelle version
-encore indexée. Si le module est installé, sélectionner le même numéro
-pour `pxe-tools-ansible`.
+`apt install twt-deploy=VERSION` permet de choisir une version renommée
+encore indexée. Si le module est installé, sélectionnez le même numéro
+pour `twt-deploy-ansible`.
 
 ## Isolation, rétention et renouvellement
 

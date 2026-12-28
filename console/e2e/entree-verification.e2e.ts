@@ -51,7 +51,7 @@ test("applique le réseau d’une vraie prise, ou le montre si la machine n’en
   await ouvrirEntree(page, ROUTE, TITRE);
   await expect(page.getByText("Alpine Linux")).toBeVisible();
   if (!prise) {
-    await expect(page.getByText("Données par PXE Tools, de 192.0.2.100 à 192.0.2.200")).toBeVisible();
+    await expect(page.getByText("Données par TWT Deploy, de 192.0.2.100 à 192.0.2.200")).toBeVisible();
     return;
   }
   await expect(page.getByRole("definition").filter({ hasText: prise.address })).toBeVisible();

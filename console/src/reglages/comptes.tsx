@@ -175,7 +175,7 @@ function FenetreCompte({ vue, compte, fermer }: { vue: VueComptes; compte: Compt
             </div>
           )}
           {local && vue.providers && <Input label="Code de liaison (facultatif)" autoComplete="off" spellCheck={false} maxLength={20} value={v.code} onChange={(e) => changer({ code: e.target.value })}
-            {...(refus.code ? enErreur(refus.code) : { description: "Code affiché à la personne quand son fournisseur d’identité l’a authentifiée sans compte PXE Tools." })} />}
+            {...(refus.code ? enErreur(refus.code) : { description: "Code affiché à la personne quand son fournisseur d’identité l’a authentifiée sans compte TWT Deploy." })} />}
           {compte?.by_groups ? <DroitsParGroupes compte={compte} vue={vue} /> : (
             <>
               {!service && <Checkbox label="Administrateur : tous les droits" checked={v.admin} onCheckedChange={(coche) => changer({ admin: Boolean(coche) })} />}

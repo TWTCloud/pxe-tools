@@ -371,7 +371,7 @@ fn render_git(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
         html,
         r#"<section class="panel panel--form" aria-labelledby="git-settings-heading">
 <h2 id="git-settings-heading">Dépôt Git et modèles</h2>
-<p>Le même dépôt peut fournir les playbooks Ansible et les modèles d’installation de PXE Tools.</p>
+<p>Le même dépôt peut fournir les playbooks Ansible et les modèles d’installation de TWT Deploy.</p>
 <form class="form-stack" method="post" action="{ROUTE}"><input type="hidden" name="section" value="git">"#
     )?;
     text_field(
@@ -432,7 +432,7 @@ fn render_git(db: &Connection, html: &mut String) -> Result<(), ErrorBox> {
     write!(
         html,
         r#"<details class="ansible-details"{}><summary>Publication sur GitHub (facultative)</summary>
-<div class="form-stack ansible-details-body"><p>Renseignez ces champs pour publier vos modèles depuis PXE Tools avec un jeton. Ce mode utilise l’URL SSH du dépôt GitHub configurée ci-dessus.</p>"#,
+<div class="form-stack ansible-details-body"><p>Renseignez ces champs pour publier vos modèles depuis TWT Deploy avec un jeton. Ce mode utilise l’URL SSH du dépôt GitHub configurée ci-dessus.</p>"#,
         if token || !github_user.is_empty() {
             " open"
         } else {
@@ -483,7 +483,7 @@ fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Re
         "Compte SSH sur les machines cibles",
         if target == DEFAULT_TARGET_USER { "" } else { &target },
         DEFAULT_TARGET_USER,
-        "Ansible utilise ce compte par défaut pour se connecter aux machines à configurer. Laissez vide pour utiliser <code>ansible</code>. PXE Tools crée ce compte lors d’une installation Debian avec un playbook et une clé publique configurée.",
+        "Ansible utilise ce compte par défaut pour se connecter aux machines à configurer. Laissez vide pour utiliser <code>ansible</code>. TWT Deploy crée ce compte lors d’une installation Debian avec un playbook et une clé publique configurée.",
     )?;
     let workspace = workdir_override();
     let directory = workspace
@@ -533,12 +533,12 @@ fn render_module(db: &Connection, html: &mut String, issued: Option<&str>) -> Re
         html,
         r##"<details class="ansible-details"{webhook_open}><summary>Redéploiement automatique (facultatif)</summary>
 <div class="form-stack ansible-details-body">
-<p>Un webhook GitHub avertit PXE Tools des changements poussés sur la branche configurée et peut lancer Ansible sur les machines qui ont activé le redéploiement automatique.</p>
+<p>Un webhook GitHub avertit TWT Deploy des changements poussés sur la branche configurée et peut lancer Ansible sur les machines qui ont activé le redéploiement automatique.</p>
 <label class="check-label"><input type="checkbox" name="webhook_enabled" value="on"{webhook} aria-describedby="webhook-help"> Activer les redéploiements automatiques</label>
-<small id="webhook-help">Dans les réglages du dépôt GitHub, ajoutez un webhook pour les événements <code>push</code>. Pour son adresse, ajoutez <code>{}</code> à l’URL HTTPS de PXE Tools.</small>
+<small id="webhook-help">Dans les réglages du dépôt GitHub, ajoutez un webhook pour les événements <code>push</code>. Pour son adresse, ajoutez <code>{}</code> à l’URL HTTPS de TWT Deploy.</small>
 <div class="field"><label for="webhook-secret-input">Secret de signature</label>
 <input id="webhook-secret-input" type="password" name="webhook_secret" autocomplete="new-password" aria-describedby="webhook-secret-help" placeholder="{}">
-<small id="webhook-secret-help">Utilisez la même valeur dans GitHub et PXE Tools pour authentifier les notifications du dépôt.</small></div>"##,
+<small id="webhook-secret-help">Utilisez la même valeur dans GitHub et TWT Deploy pour authentifier les notifications du dépôt.</small></div>"##,
         super::ansible_webhook::ROUTE,
         if webhook_secret {
             "Secret enregistré"

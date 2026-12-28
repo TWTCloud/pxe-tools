@@ -237,7 +237,7 @@ export function SansMedia({ media }: { media: NonNullable<FicheModele["media"]> 
 function Bandeau({ fiche }: { fiche: FicheModele }) {
   const [choix, setChoix] = useState<"keep" | "overwrite" | null>(null);
   const { conflict } = fiche.git;
-  if (!fiche.editable) return <Banner className="mb-6" variant="alert" title="Ce modèle vient d’une ancienne version de PXE Tools" description="Il reste dans la liste et s’exporte, mais ne se modifie plus. Créez-en un nouveau." />;
+  if (!fiche.editable) return <Banner className="mb-6" variant="alert" title="Ce modèle vient d’une ancienne version de TWT Deploy" description="Il reste dans la liste et s’exporte, mais ne se modifie plus. Créez-en un nouveau." />;
   if (conflict)
     return (
       <>

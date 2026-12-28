@@ -248,7 +248,7 @@ fn media_key(parts: &[&str]) -> Option<MediaKey> {
 }
 
 const PREPARED_BY_HAND: &str =
-    "Ce média a été préparé à la main, hors de PXE Tools. Effacez ses fichiers directement sur le serveur.";
+    "Ce média a été préparé manuellement, sans passer par TWT Deploy. Effacez ses fichiers directement sur le serveur.";
 const PREPARING: &str =
     "Une préparation de ce média est en attente ou en cours. Attendez sa fin.";
 

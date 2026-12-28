@@ -63,7 +63,7 @@ window.addEventListener('load', () => {
     const expectedTitles = [
       'Garder mon DHCP et ajouter le démarrage PXE',
       'Garder mon DHCP déjà configuré pour PXE',
-      'Confier le DHCP et le démarrage PXE à PXE Tools',
+      'Confier le DHCP et le démarrage PXE à TWT Deploy',
       'Tester la console',
     ];
     const titles = roles.map(control => control.closest('label').querySelector('span').firstChild.textContent);

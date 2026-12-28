@@ -1,4 +1,4 @@
-/** Qui donne les adresses, et sur quelle prise PXE Tools répond. Rien ne s’applique avant la dernière étape. */
+/** Qui donne les adresses, et sur quelle prise TWT Deploy répond. Rien ne s’applique avant la dernière étape. */
 import { Banner, Button, Checkbox, Input, Radio } from "@cloudflare/kumo";
 import { WarningIcon } from "@phosphor-icons/react";
 import { useState, type FormEvent } from "react";
@@ -61,7 +61,7 @@ export function Reseau({ configuration }: { configuration: Configuration }) {
 
   if (interfaces.length === 0)
     return (
-      <Carte titre="Ce serveur n’a pas d’adresse réseau" texte="PXE Tools n’a trouvé aucune prise avec une adresse IPv4. Branchez le câble, donnez une adresse à ce serveur, puis relancez la recherche.">
+      <Carte titre="Ce serveur n’a pas d’adresse réseau" texte="TWT Deploy n’a trouvé aucune prise avec une adresse IPv4. Branchez le câble, donnez une adresse à ce serveur, puis relancez la recherche.">
         {alerte}
         <Actions>
           <Button variant="ghost" className="sm:mr-auto sm:-ml-3" loading={envoi} onClick={() => envoyer("console")}>Continuer sans le réseau</Button>
@@ -79,9 +79,9 @@ export function Reseau({ configuration }: { configuration: Configuration }) {
       {variable && <Banner className="mb-5" variant="error" title="Donnez d’abord une adresse fixe à ce serveur" description="Il ne peut pas distribuer les adresses si la sienne peut changer. Réglez-la sur le serveur, ou laissez ce rôle à votre box." />}
       <form noValidate onSubmit={continuer} className="flex flex-col gap-6">
         <Radio.Group aria-label="Qui donne les adresses sur votre réseau ?" appearance="card" value={saisie.role} onValueChange={(role) => changer({ role: role as RoleReseau })}>
-          <Radio.Item value="proxy" label="Ma box ou mon routeur (conseillé)" description="Il garde ses réglages. PXE Tools indique seulement aux appareils comment démarrer." />
-          <Radio.Item value="external" label="Un serveur DHCP déjà réglé pour le PXE" description="Il annonce lui-même PXE Tools aux appareils. PXE Tools envoie seulement les fichiers." />
-          <Radio.Item value="server" label="PXE Tools" description="Seulement s’il n’y a aucun autre serveur DHCP sur ce réseau." />
+          <Radio.Item value="proxy" label="Ma box ou mon routeur (conseillé)" description="Il garde ses réglages. TWT Deploy indique seulement aux appareils comment démarrer." />
+          <Radio.Item value="external" label="Un serveur DHCP déjà réglé pour le PXE" description="Il annonce lui-même TWT Deploy aux appareils. TWT Deploy envoie seulement les fichiers." />
+          <Radio.Item value="server" label="TWT Deploy" description="Seulement s’il n’y a aucun autre serveur DHCP sur ce réseau." />
         </Radio.Group>
 
         {saisie.role === "external" && retenues.length > 0 && (
@@ -113,7 +113,7 @@ export function Reseau({ configuration }: { configuration: Configuration }) {
             {interfaces.map((i) => <Checkbox.Item key={cle(i)} value={cle(i)} label={`${i.interface}, adresse ${i.address}`} />)}
           </Checkbox.Group>
         ) : (
-          interfaces.map((i) => <p key={cle(i)} className="m-0 text-base text-pretty text-kumo-default">PXE Tools répondra sur la prise <span className="donnee">{i.interface}</span>, adresse <span className="donnee">{i.address}</span>. <span className="text-kumo-subtle">C’est la seule branchée.</span></p>)
+          interfaces.map((i) => <p key={cle(i)} className="m-0 text-base text-pretty text-kumo-default">TWT Deploy répondra sur la prise <span className="donnee">{i.interface}</span>, adresse <span className="donnee">{i.address}</span>. <span className="text-kumo-subtle">C’est la seule branchée.</span></p>)
         )}
 
         {limitable(saisie.role, retenues) && (

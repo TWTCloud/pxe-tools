@@ -73,11 +73,11 @@ def _validate_database(path: Path) -> None:
         db.execute('PRAGMA trusted_schema=OFF')
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not set(REQUIRED_TABLES).issubset(tables):
-            raise BackupError('unsupported or incomplete PXE Tools database')
+            raise BackupError('unsupported or incomplete TWT Deploy database')
         for name, columns in REQUIRED_TABLES.items():
             found = {row[1] for row in db.execute(f'PRAGMA table_info("{name}")')}
             if not set(columns).issubset(found):
-                raise BackupError('unsupported or incomplete PXE Tools database')
+                raise BackupError('unsupported or incomplete TWT Deploy database')
         if db.execute('PRAGMA integrity_check').fetchone() != ('ok',):
             raise BackupError('database integrity check failed')
         if db.execute('PRAGMA foreign_key_check').fetchone() is not None:

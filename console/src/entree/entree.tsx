@@ -37,7 +37,7 @@ export function Entree({ duLien }: { duLien: string | undefined }) {
     case "/init/admin":
       return <Ecran etapes={ETAPES} etape={1}><Compte /></Ecran>;
     default:
-      return <Ecran etapes={ETAPES} etape={0} pied="PXE Tools installe des systèmes sur vos appareils par le réseau, sans clé USB. Quelques questions, puis la console s’ouvre."><Code duLien={duLien} /></Ecran>;
+      return <Ecran etapes={ETAPES} etape={0} pied="TWT Deploy installe des systèmes sur vos appareils par le réseau, sans clé USB. Quelques questions, puis la console s’ouvre."><Code duLien={duLien} /></Ecran>;
   }
 }
 

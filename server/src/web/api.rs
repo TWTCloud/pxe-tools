@@ -123,7 +123,7 @@ const fn post(path: &'static str, permissions: &'static [Permission], action: Ac
 const FOLLOW: &[Permission] = &[Permission::ActivityRead, Permission::Deploy];
 
 /// Jouer un playbook sur un serveur distant. Le droit Ansible seul ne concernait jusqu’ici que les
-/// machines installées par PXE Tools : il n’ouvre pas ces serveurs.
+/// machines installées par TWT Deploy : il n’ouvre pas ces serveurs.
 const RUN_REMOTE: &[Permission] = &[Permission::RemoteRead, Permission::Ansible];
 
 /// Toutes les adresses de l’API, avec les droits que chacune demande.
@@ -593,7 +593,7 @@ fn unauthorized() -> Result<Reply, ErrorBox> {
     let mut reply = error(StatusCode::UNAUTHORIZED, "invalid_token")?;
     reply.headers_mut().insert(
         header::WWW_AUTHENTICATE,
-        r#"Bearer realm="PXE Tools API", error="invalid_token""#.parse()?,
+        r#"Bearer realm="TWT Deploy API", error="invalid_token""#.parse()?,
     );
     Ok(reply)
 }

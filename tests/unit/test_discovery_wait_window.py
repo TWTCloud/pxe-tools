@@ -125,7 +125,7 @@ DEVICE_ID="{device}"; IDENTIFY="{identify}"
                     self.assertLessEqual(len(lines), 24)
                     self.assertLessEqual(max(map(len, lines)), 79)
                     shown = '\n'.join(lines)
-                    for expected in ('PXE Tools', title, '02:00:00:00:00:2a', '192.0.2.42',
+                    for expected in ('TWT Deploy', title, '02:00:00:00:00:2a', '192.0.2.42',
                                      'http://192.0.2.1/admin/inventaire', 'Arret automatique', 'Ctrl+Alt+F1'):
                         self.assertIn(expected, shown)
                     self.assertNotIn('CETTE MACHINE', shown)

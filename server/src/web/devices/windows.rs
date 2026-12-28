@@ -25,7 +25,7 @@ use std::{
 };
 
 const BINDING: &str = "winpe_model_target";
-const UNAVAILABLE: &str = "Relancez la découverte en UEFI amd64 sur un réseau servi par PXE Tools, puis sélectionnez un modèle Windows.";
+const UNAVAILABLE: &str = "Relancez la découverte en UEFI amd64 sur un réseau servi par TWT Deploy, puis sélectionnez un modèle Windows.";
 
 #[derive(Deserialize, Serialize)]
 struct Binding {
@@ -278,7 +278,7 @@ const SSH_STEPS: [(&str, &str); 6] = [
     ("key", "dépôt de la clé publique Ansible"),
     ("sshd", "installation ou démarrage du service OpenSSH"),
     ("shell", "choix de PowerShell comme shell SSH"),
-    ("firewall", "limitation du port 22 au serveur PXE Tools"),
+    ("firewall", "limitation du port 22 au serveur TWT Deploy"),
     ("hostkey", "lecture de la clé d’hôte SSH"),
 ];
 
@@ -347,11 +347,11 @@ pub(in crate::web) fn ready(
             )?;
         }
         SshReport::Failed(step) => {
-            let message = format!("Windows n’a pas ouvert SSH à PXE Tools : échec à l’étape « {step} ».");
+            let message = format!("Windows n’a pas ouvert SSH à TWT Deploy : échec à l’étape « {step} ».");
             tx.execute(
                 "UPDATE installations SET ansible_status='failed',ansible_log=COALESCE(ansible_log,'')||?2
                  WHERE action_id=?1 AND ansible_status='pending'",
-                params![action, format!("[PXE Tools] {message}\n")],
+                params![action, format!("[TWT Deploy] {message}\n")],
             )?;
             let status: String = tx.query_row("SELECT status FROM machines WHERE id=?1", [device], |row| row.get(0))?;
             pxe::set_machine_status(&tx, device, &status, "failed")?;
@@ -802,7 +802,7 @@ pub(in crate::web) fn serve(
                 if let Some(provisioning) = &plan.provisioning {
                     html.push_str("<p>Playbook Ansible · <strong>");
                     escape(&mut html, &provisioning.role);
-                    html.push_str("</strong> après l’ouverture de SSH au serveur PXE Tools</p>");
+                    html.push_str("</strong> après l’ouverture de SSH au serveur TWT Deploy</p>");
                 }
             }
             if !binding.served {

@@ -1,4 +1,4 @@
-# Audit de parité de PXE Tools après le portage Rust
+# Audit de parité de TWT Deploy après le portage Rust
 
 > Revérifié le 24 décembre 2026 : l'état à jour est dans [le plan de reprise](plan-parite-rust.md).
 

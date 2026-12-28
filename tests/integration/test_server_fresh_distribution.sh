@@ -104,10 +104,10 @@ capture_onboarding() (
                 esac
                 test -s "$stem.png"
             done <<'SCREENS'
-welcome-checking|id="wizard-title">Bienvenue dans PXE Tools</h1>
-welcome-current|id="wizard-title">Bienvenue dans PXE Tools</h1>
-welcome-unavailable|id="wizard-title">Bienvenue dans PXE Tools</h1>
-welcome-available|id="wizard-title">Bienvenue dans PXE Tools</h1>
+welcome-checking|id="wizard-title">Bienvenue dans TWT Deploy</h1>
+welcome-current|id="wizard-title">Bienvenue dans TWT Deploy</h1>
+welcome-unavailable|id="wizard-title">Bienvenue dans TWT Deploy</h1>
+welcome-available|id="wizard-title">Bienvenue dans TWT Deploy</h1>
 code|id="wizard-title">Code de configuration</h1>
 account|id="wizard-title">Créer le compte d’administration</h1>
 network|id="wizard-title">Configurer le démarrage réseau</h1>
@@ -312,7 +312,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     code=$(</run/pxe-tools-guided/setup-code)
     [[ "$code" =~ ^[0-9]{4}-[0-9]{4}$ ]]
     welcome=$(curl -kfsS --max-time 5 "$origin/init/welcome")
-    [[ "$welcome" == *"Bienvenue dans PXE Tools"* && "$welcome" != *"name=\"code\""* ]]
+    [[ "$welcome" == *"Bienvenue dans TWT Deploy"* && "$welcome" != *"name=\"code\""* ]]
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
     page=$(curl -kfsS --max-time 5 "$origin/init/code")
     capture_page code "$page"

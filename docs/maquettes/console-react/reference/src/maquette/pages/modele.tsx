@@ -26,7 +26,7 @@ const SUJETS: Record<Id, { titre: string; texte: string; groupe: "Essentiel" | "
   logiciels: { titre: "Logiciels et mises à jour", texte: "Un champ vide garde la valeur d’origine, indiquée dessous.", groupe: "Avancé" },
   demarrage: { titre: "Démarrage et fin d’installation", texte: "Un champ vide garde la valeur d’origine, indiquée dessous.", groupe: "Avancé" },
   ansible: { titre: "Playbook Ansible", texte: "Une suite de réglages qu’Ansible applique après l’installation.", groupe: "Avancé" },
-  json: { titre: "Données brutes (JSON)", texte: "Les disques et le réseau tels que PXE Tools les garde. Pour relire, copier ou coller une recette.", groupe: "Avancé" },
+  json: { titre: "Données brutes (JSON)", texte: "Les disques et le réseau tels que TWT Deploy les garde. Pour relire, copier ou coller une recette.", groupe: "Avancé" },
 };
 
 const sujetsDe = (m: Modele): Id[] =>
@@ -241,7 +241,7 @@ function BandeauModele({ m }: { m: Modele }) {
   const { images, montrer } = useMaquette();
   const [choix, setChoix] = useState<"serveur" | "git" | null>(null);
   const [regle, setRegle] = useState(false);
-  if (m.historique) return <Banner className="mb-6" variant="alert" title="Ce modèle vient d’une ancienne version de PXE Tools" description="Il reste lisible, mais ne se modifie plus et n’installe plus rien. Créez-en un nouveau." />;
+  if (m.historique) return <Banner className="mb-6" variant="alert" title="Ce modèle vient d’une ancienne version de TWT Deploy" description="Il reste lisible, mais ne se modifie plus et n’installe plus rien. Créez-en un nouveau." />;
   if (montrer.includes("git-conflit") && m.id === "standard" && !regle)
     return (
       <>
@@ -288,9 +288,9 @@ function ChampsPlaybook({ r, changer, erreur, windows, profil }: { r: ReglagesMo
     <Colonne>
       {profil === "local" ? <Input label="Playbook (facultatif)" className="font-mono" placeholder="serveur-web" value={r.playbook} onChange={(e) => changer({ playbook: e.target.value.trim() })} spellCheck={false}
         {...(/^[a-z0-9_-]*$/i.test(r.playbook) ? { description: "Le nom du fichier dans le dossier « playbooks », sans son extension." } : { error: "Lettres, chiffres et tirets seulement.", "aria-invalid": true })} />
-        : <Select label="Playbook" className="w-full" value={r.playbook} disabled={profil === "attente"} onValueChange={(x) => changer({ playbook: String(x) })} items={items} description={profil === "attente" ? "La liste arrivera quand PXE Tools aura vérifié le dépôt Git." : "Ceux du dépôt Git validé dans les réglages."} />}
+        : <Select label="Playbook" className="w-full" value={r.playbook} disabled={profil === "attente"} onValueChange={(x) => changer({ playbook: String(x) })} items={items} description={profil === "attente" ? "La liste arrivera quand TWT Deploy aura vérifié le dépôt Git." : "Ceux du dépôt Git validé dans les réglages."} />}
       <InputArea label="Variables (facultatif)" className="font-mono" rows={5} maxLength={8192} placeholder={'{ "fuseau": "Europe/Paris" }'} value={r.variables} onChange={(e) => changer({ variables: e.target.value })} spellCheck={false} {...(erreur ? enErreur(erreur) : { description: "Des valeurs transmises au playbook, en JSON. N’y mettez pas de mot de passe : utilisez le coffre Ansible." })} />
-      {windows && <p className="m-0 text-sm text-pretty text-kumo-subtle">Seulement si Windows Server s’installe avec l’option « Tout préparer ». Au premier démarrage, il n’ouvre l’accès à distance (SSH) qu’à PXE Tools.</p>}
+      {windows && <p className="m-0 text-sm text-pretty text-kumo-subtle">Seulement si Windows Server s’installe avec l’option « Tout préparer ». Au premier démarrage, il n’ouvre l’accès à distance (SSH) qu’à TWT Deploy.</p>}
       <a href={lien("/reglages/ansible")} className="self-start text-base text-kumo-link">Régler le dépôt Git et Ansible</a>
     </Colonne>
   );

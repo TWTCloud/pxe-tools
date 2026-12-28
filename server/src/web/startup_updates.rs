@@ -232,7 +232,7 @@ fn versions(versions: &Versions, candidate: &str) -> String {
 }
 
 fn docker_instructions(candidate: &str) -> String {
-    let mut html = String::from(r#"<p>Sur l’hôte Docker, mettez à jour l’image PXE Tools dans la configuration du projet Compose. Avec le fichier Compose fourni, renseignez <code>PXE_TOOLS_IMAGE</code> avec cette valeur.</p><pre><code>"#);
+    let mut html = String::from(r#"<p>Sur l’hôte Docker, mettez à jour l’image de TWT Deploy dans la configuration du projet Compose. Avec le fichier Compose fourni, renseignez <code>PXE_TOOLS_IMAGE</code> avec cette valeur.</p><pre><code>"#);
     escape(&mut html, &format!("{DOCKER_IMAGE}:{candidate}"));
     html.push_str(r#"</code></pre><p>Dans le dossier du projet, relancez le service en conservant ses volumes.</p><pre><code>docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools</code></pre>"#);
     html.push_str(r#"<p><a href=""#);
@@ -245,11 +245,11 @@ const CONTINUE: &str = r#"<div class="form-actions wizard-footer"><a class="butt
 const PENDING: &str = r#"<p class="wizard-catalog-loading" data-startup-pending><span aria-hidden="true"></span>Recherche d’une mise à jour…</p>
 <noscript><p><a href="/init/welcome">Actualiser le résultat</a></p></noscript>"#;
 const UNAVAILABLE: &str = r#"<h2>Vérification indisponible</h2>
-<p>PXE Tools n’a pas pu vérifier les mises à jour. Vérifiez la connexion Internet du serveur ou passez à la configuration.</p>
+<p>TWT Deploy n’a pas pu vérifier les mises à jour. Vérifiez la connexion Internet du serveur ou passez à la configuration.</p>
 <form class="form-actions wizard-footer" method="post" action="/init/update-retry" data-startup-retry>
 <a class="button button--quiet" href="/init/code" data-setup-next>Passer</a><button type="submit">Réessayer</button></form>"#;
-const INSTALL_PENDING: &str = r#"<h2>Préparation de la mise à jour</h2><p>PXE Tools vérifie le paquet signé avant son installation.</p>"#;
-const RECONNECTING: &str = r#"<h2>Reconnexion à PXE Tools</h2><p class="wizard-catalog-loading"><span aria-hidden="true"></span>La console peut être brièvement indisponible pendant la mise à jour.</p>"#;
+const INSTALL_PENDING: &str = r#"<h2>Préparation de la mise à jour</h2><p>TWT Deploy vérifie le paquet signé avant son installation.</p>"#;
+const RECONNECTING: &str = r#"<h2>Reconnexion à TWT Deploy</h2><p class="wizard-catalog-loading"><span aria-hidden="true"></span>La console peut être brièvement indisponible pendant la mise à jour.</p>"#;
 const AUTHORIZE: &str = r#"<h2>Autoriser la mise à jour</h2>
 <p>Sur le serveur, exécutez <code>sudo pxe-tools setup</code> et ouvrez le lien affiché pour lancer la mise à jour.</p>
 <div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code" data-setup-next>Passer</a></div>"#;
@@ -287,7 +287,7 @@ fn welcome_result(channel: Channel, check: &Check) -> String {
         Check::Finished(release) => match release.candidate.as_deref() {
             Some(candidate) => format!("<h2>Mise à jour disponible</h2>{}{}",
                 versions(release, candidate), install_action(channel, candidate)),
-            None => format!(r#"<p class="welcome-update-current">PXE Tools est à jour.</p>{CONTINUE}"#),
+            None => format!(r#"<p class="welcome-update-current">TWT Deploy est à jour.</p>{CONTINUE}"#),
         },
         Check::Idle => CONTINUE.to_owned(),
     }
@@ -300,17 +300,17 @@ fn install_result(state: &State, running_version: Option<&str>) -> (bool, String
         let mut installed = String::new();
         escape(&mut installed, running_version.unwrap_or_default());
         return (false, format!(r#"<div data-startup-installed><h2>Mise à jour terminée</h2>
-<p>PXE Tools {installed} est prêt. Récupérez le code actuel dans le terminal du serveur.</p>{CONTINUE}</div>"#));
+<p>TWT Deploy {installed} est prêt. Récupérez le code actuel dans le terminal du serveur.</p>{CONTINUE}</div>"#));
     }
     if state.phase == Phase::Installed {
         return (true, format!(r#"<div data-startup-installing>{RECONNECTING}</div>"#));
     }
     if matches!(state.phase, Phase::InstallQueued | Phase::Installing) {
         let (heading, message) = match state.step {
-            Some(Step::Download) => ("Téléchargement de la mise à jour", "Le paquet provient du dépôt APT signé de PXE Tools."),
+            Some(Step::Download) => ("Téléchargement de la mise à jour", "Le paquet provient du dépôt APT signé de TWT Deploy."),
             Some(Step::Prepare) => ("Préparation de l’installation", "APT vérifie les dépendances."),
             Some(Step::Apply) => ("Installation de la mise à jour", "La console peut être brièvement indisponible."),
-            _ => ("Préparation de la mise à jour", "PXE Tools vérifie le paquet signé avant son installation."),
+            _ => ("Préparation de la mise à jour", "TWT Deploy vérifie le paquet signé avant son installation."),
         };
         let value = state.progress.map_or_else(String::new, |percent| format!(r#" value="{percent}""#));
         let percent = state.progress.map_or_else(String::new, |percent| format!("{percent} %"));

@@ -64,7 +64,7 @@ set_state pending
 systemctl restart "$unit"
 welcome=$("${client[@]}" "$origin/init/welcome")
 test "$("${client[@]}" -o /dev/null -w '%{http_code}' "$status_endpoint")" = 202
-[[ "$welcome" == *"Bienvenue dans PXE Tools"* && "$welcome" != *'name="code"'* ]]
+[[ "$welcome" == *"Bienvenue dans TWT Deploy"* && "$welcome" != *'name="code"'* ]]
 capture checking "$welcome"
 if [[ "${PXE_CAPTURE_ONBOARDING:-0}" == 1 ]]; then
     "${client[@]}" "$status_endpoint" > "$pages/welcome-pending-fragment.html"
@@ -91,7 +91,7 @@ capture available "$("${client[@]}" "$origin/init/welcome")"
 set_state current
 systemctl restart "$unit"
 "${client[@]}" "$origin/init/welcome" >/dev/null
-wait_for_result 'PXE Tools est à jour.'
+wait_for_result 'TWT Deploy est à jour.'
 result=$("${client[@]}" "$status_endpoint")
 [[ "$result" == *'Commencer'* && "$result" != *'Passer'* && "$result" != *'Mettre à jour'* ]]
 capture current "$("${client[@]}" "$origin/init/welcome")"

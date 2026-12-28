@@ -9,19 +9,19 @@ import { aller, lien, remplacer, useRoute } from "../route.ts";
 /** Pourquoi le fournisseur n’a pas ouvert la console, et ce que la personne peut y faire. */
 const CAUSES: Record<string, { titre: string; texte: string; recommencer?: boolean }> = {
   injoignable: { titre: "L’annuaire ne répond pas", texte: "Réessayez dans quelques minutes. En attendant, un compte de secours permet d’entrer.", recommencer: true },
-  refus: { titre: "L’annuaire a refusé la connexion", texte: "Votre organisation ne vous autorise peut-être pas à ouvrir PXE Tools. Voyez avec la personne qui gère ces accès.", recommencer: true },
+  refus: { titre: "L’annuaire a refusé la connexion", texte: "Votre organisation ne vous autorise peut-être pas à ouvrir TWT Deploy. Voyez avec la personne qui gère ces accès.", recommencer: true },
   expiree: { titre: "Cette tentative n’est plus valable", texte: "Elle a expiré, a déjà servi, ou a commencé dans un autre navigateur.", recommencer: true },
   invalide: { titre: "La réponse reçue est inutilisable", texte: "Recommencez. Si cela se répète, un administrateur doit vérifier le réglage de l’annuaire.", recommencer: true },
-  groupes: { titre: "Vos groupes sont illisibles", texte: "PXE Tools en déduit vos droits. Un administrateur doit corriger la liste de groupes envoyée par l’annuaire." },
-  desactive: { titre: "Votre compte est désactivé", texte: "Un administrateur de PXE Tools peut le réactiver, dans Réglages, Comptes et droits." },
+  groupes: { titre: "Vos groupes sont illisibles", texte: "TWT Deploy en déduit vos droits. Un administrateur doit corriger la liste de groupes envoyée par l’annuaire." },
+  desactive: { titre: "Votre compte est désactivé", texte: "Un administrateur de TWT Deploy peut le réactiver, dans Réglages, Comptes et droits." },
   change: { titre: "Votre compte vient de changer", texte: "Il a été modifié pendant la connexion. Recommencez.", recommencer: true },
   occupee: { titre: "La console est occupée", texte: "Elle n’a pas pu terminer la connexion. Réessayez dans un instant.", recommencer: true },
-  absent: { titre: "Cet annuaire n’est plus relié", texte: "Il a été retiré des réglages de PXE Tools. Choisissez un autre moyen de vous connecter." },
+  absent: { titre: "Cet annuaire n’est plus relié", texte: "Il a été retiré des réglages de TWT Deploy. Choisissez un autre moyen de vous connecter." },
 };
 
 const ETATS = [
   { titre: "Connexion", etats: [
-    { chemin: "/connexion", libelle: "Compte PXE Tools" },
+    { chemin: "/connexion", libelle: "Compte TWT Deploy" },
     { chemin: "/connexion?etat=refuse", libelle: "Identifiants refusés" },
     { chemin: "/connexion?etat=limite", libelle: "Trop d’essais" },
     { chemin: "/connexion?etat=inactivite", libelle: "Déconnexion après inactivité" },
@@ -178,7 +178,7 @@ function Echec({ cause }: { cause: string | null }) {
 
 function AccesADemander() {
   return (
-    <CarteChoix titre="Il vous manque un accès" texte="Vous êtes bien identifié, mais aucun compte PXE Tools ne vous correspond encore. Donnez ce code à un administrateur.">
+    <CarteChoix titre="Il vous manque un accès" texte="Vous êtes bien identifié, mais aucun compte TWT Deploy ne vous correspond encore. Donnez ce code à un administrateur.">
       <div className="flex min-h-20 items-center justify-center rounded-xl bg-kumo-canvas px-4 ring ring-kumo-hairline"><InlineCopyText variant="mono" truncate={false} className="gap-3 whitespace-nowrap [&>span:first-child]:text-xl! sm:[&>span:first-child]:text-2xl! [&_svg]:size-4 [&_svg]:opacity-100" labels={{ copyAction: "Copier le code", copied: "Copié" }}>7KQ2-M9XD-4HTR</InlineCopyText></div>
       <p className="mt-4 mb-0 text-base text-pretty text-kumo-default">Dans Réglages, Comptes et droits, il l’associera à votre compte. Vous pourrez alors vous connecter.</p>
       <p className="mt-1.5 mb-0 text-sm text-pretty text-kumo-subtle">Valable 24 heures. À lui seul, ce code n’ouvre rien.</p>

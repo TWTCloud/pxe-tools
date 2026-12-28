@@ -676,9 +676,9 @@
     const result = document.querySelector("[data-network-result]");
     const mode = form.elements.mode;
     const message = {
-      proxy: "En mode Proxy DHCP, un serveur existant attribue les adresses IP. PXE Tools indique seulement comment démarrer.",
-      serveur: "PXE Tools attribue les adresses IP et indique aux appareils comment démarrer.",
-      desactive: "PXE Tools ne répondra pas aux demandes de démarrage réseau.",
+      proxy: "En mode Proxy DHCP, un serveur existant attribue les adresses IP. TWT Deploy indique seulement comment démarrer.",
+      serveur: "TWT Deploy attribue les adresses IP et indique aux appareils comment démarrer.",
+      desactive: "TWT Deploy ne répondra pas aux demandes de démarrage réseau.",
     };
 
     mode.addEventListener("change", () => {

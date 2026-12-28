@@ -279,7 +279,7 @@ def main():
     if not Path('/run/systemd/system').is_dir():
         return
     result = Reconciler(configuring=args.configure).reconcile(confirm_stock=args.confirm_stock_service)
-    print('PXE Tools: ' + result['reason'])
+    print('TWT Deploy: ' + result['reason'])
     if result['action'] == 'conflict':
         print('TCP80 peut rester occupé. Vérifiez le diagnostic réseau ; aucune activation PXE automatique.')
         print('Réparation stock après examen : sudo python3 /usr/lib/pxe-tools/native/reconcile-stock.py --confirm-stock-service')

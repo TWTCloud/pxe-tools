@@ -229,7 +229,7 @@ impl<'a> Progress<'a> {
                 html.push_str(". Consultez le journal et les événements ci-dessous avant de la reprogrammer.");
             }
             "success" => ending(html, "Opération terminée", ended, ""),
-            "cancelled" => ending(html, "Suivi clôturé", ended, " PXE Tools n’attend plus de signal pour cette opération."),
+            "cancelled" => ending(html, "Suivi clôturé", ended, " TWT Deploy n’attend plus de signal pour cette opération."),
             _ => {}
         }
         html.push_str("</p>");

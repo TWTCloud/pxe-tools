@@ -615,7 +615,7 @@ impl Console {
                         return Some(OidcStep::Reply(oidc::failure(
                             "expired",
                             StatusCode::CONFLICT,
-                            "Votre session PXE Tools a pris fin pendant la liaison. Reconnectez-vous puis recommencez.",
+                            "Votre session TWT Deploy a pris fin pendant la liaison. Reconnectez-vous puis recommencez.",
                         )));
                     }
                     let notice = match oidc::link_signed_in(
@@ -1154,7 +1154,7 @@ pub(super) fn finish_oidc_sign_in(
             return reply(oidc::failure(
                 "disabled",
                 StatusCode::FORBIDDEN,
-                "Le compte PXE Tools lié à cette identité est désactivé.",
+                "Le compte TWT Deploy lié à cette identité est désactivé.",
             ))
         }
         oidc::Linked::Unknown { code } => {
@@ -1268,7 +1268,7 @@ pub(super) fn unauthorized() -> Reply {
         .status(StatusCode::UNAUTHORIZED)
         .header(
             WWW_AUTHENTICATE,
-            r#"Basic realm="PXE Tools", charset="UTF-8""#,
+            r#"Basic realm="TWT Deploy", charset="UTF-8""#,
         )
         .header("Cache-Control", "no-store")
         .body(bytes("Authentication required\n"))

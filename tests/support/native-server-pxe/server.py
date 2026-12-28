@@ -77,7 +77,7 @@ def seed(root):
 def wire(root):
     binary = "/usr/local/libexec/pxe-tools-server-lab"
     (UNIT / "pxe-tools-server-lab.service").write_text(f"""[Unit]
-Description=PXE Tools Rust backend for the native disposable fixture
+Description=TWT Deploy Rust backend for the native disposable fixture
 Requires=pxe-tools-init.service
 After=pxe-tools-init.service
 [Service]

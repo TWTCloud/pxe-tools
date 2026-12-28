@@ -25,7 +25,7 @@ export function ChoixReference({ reference, changer, quoi }: { reference: Refere
   return (
     <Select label="Appareil de référence (facultatif)" className="w-full" value={reference.selected} onValueChange={(v) => changer(String(v))}
       items={{ "": "Aucun, modèle général", ...Object.fromEntries(reference.devices.map((a) => [a.id, a.name])) }}
-      description={`Son inventaire propose ${quoi}, et PXE Tools vérifie que le modèle lui convient. Ce choix est enregistré aussitôt.`} />
+      description={`Son inventaire propose ${quoi}, et TWT Deploy vérifie que le modèle lui convient. Ce choix est enregistré aussitôt.`} />
   );
 }
 

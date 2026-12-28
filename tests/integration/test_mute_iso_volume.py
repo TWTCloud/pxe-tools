@@ -110,7 +110,7 @@ def serving(binary, root):
 def deleting(binary, root):
     """A volume that stops answering during a deletion does not keep SQLite locked."""
     native = Path('/var/lib/pxe-tools-native')
-    assert not native.exists(), 'PXE Tools is installed here: use a disposable machine'
+    assert not native.exists(), 'TWT Deploy is installed here: use a disposable machine'
     with share(root) as (volume, daemon):
         http, image = ubuntu_image(root, volume)
         retained = volume / 'pxe-netboot-iso/ubuntu/24.04.5/amd64/source.iso'

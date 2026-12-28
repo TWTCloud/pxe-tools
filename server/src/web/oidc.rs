@@ -620,7 +620,7 @@ pub(super) fn failure(cause: &'static str, status: StatusCode, message: &str) ->
 /// The page shown to a person whose identity is linked to no account.
 pub(super) fn unknown(code: &str) -> Reply {
     let html = format!(
-        r#"<p class="notice" role="alert">Aucun compte PXE Tools n’est lié à cette identité.</p>
+        r#"<p class="notice" role="alert">Aucun compte TWT Deploy n’est lié à cette identité.</p>
 <p>Transmettez ce code de liaison à un administrateur. Il le saisira dans Comptes et droits pour vous ouvrir l’accès. Le code est valable 24 heures et ne donne aucun accès par lui-même.</p>
 <p class="sign-in-code"><code>{code}</code></p><p><a href="/login">Revenir à la connexion</a></p>"#
     );

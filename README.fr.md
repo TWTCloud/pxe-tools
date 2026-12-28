@@ -1,8 +1,8 @@
-# PXE Tools
+# TWT Deploy
 
 [Read in English](README.md) · [Site du projet](https://www.pxetools.com/)
 
-PXE Tools est un serveur d’installation par le réseau. Les machines démarrent
+TWT Deploy est un serveur d’installation par le réseau. Les machines démarrent
 par le réseau, apparaissent dans une console web et s’installent depuis
 celle-ci. Le serveur réunit les services PXE, la console et un worker. Ansible
 est un module facultatif. La console est en français.
@@ -34,7 +34,7 @@ installation complète n’est consignée.
   chaque client x86. Désactivez Secure Boot sur les clients arm64, et sur les
   clients qui installent un autre système Linux.
 - Pour RHEL, fournissez le DVD ou un jeton Red Hat. Pour Windows 10 et 11,
-  fournissez l’ISO ou un lien Microsoft. Pour Windows Server, PXE Tools peut
+  fournissez l’ISO ou un lien Microsoft. Pour Windows Server, TWT Deploy peut
   télécharger l’ISO d’évaluation.
 - Une installation efface le disque choisi. Avec la version v0.1.0-beta71 et les
   précédentes, débranchez les disques à conserver avant une installation
@@ -52,7 +52,7 @@ et le [guide Windows Server](docs/windows-server.md).
 - Installation de plusieurs machines Debian à la fois.
 - Test et effacement des disques, mode secours, redémarrage et Wake-on-LAN.
 - Démarrage réseau à côté de votre serveur DHCP, ou avec le serveur DHCP IPv4
-  inclus dans PXE Tools.
+  inclus dans TWT Deploy.
 - Comptes avec droits, jetons d’API et connexion OpenID Connect. OpenID Connect
   est essayé avec Keycloak seulement.
 - Avec le module Ansible, un playbook peut s’exécuter après une installation de
@@ -84,13 +84,20 @@ Empreinte attendue
 1741 0C3B 457E 5742 5728 1551 CFC3 5C53 6A61 C3CF
 ```
 
-Après vérification de l’empreinte, ajoutez le dépôt signé et installez le
-paquet. Ces commandes installent la dernière version du canal Stable, qui
-distribue actuellement des bêtas.
+Sur un serveur neuf, ajoutez le dépôt signé après avoir vérifié l’empreinte.
+Utilisez ces commandes dès que les premiers paquets TWT Deploy sont disponibles
+sur le canal Stable. Si le dépôt est déjà configuré, conservez sa source et sa
+clé de signature et reprenez à `sudo apt update`.
 
 ```sh
-sudo install -m 0644 pxe-tools-archive-keyring.gpg /usr/share/keyrings/pxe-tools-archive-keyring.gpg
-echo 'deb [signed-by=/usr/share/keyrings/pxe-tools-archive-keyring.gpg] https://packages.pxetools.com/apt/ stable main' | sudo tee /etc/apt/sources.list.d/pxe-tools.list >/dev/null
+sudo install -D -m 0644 pxe-tools-archive-keyring.gpg /etc/apt/keyrings/pxe-tools-archive-keyring.gpg
+sudo tee /etc/apt/sources.list.d/pxe-tools.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://packages.pxetools.com/apt
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/pxe-tools-archive-keyring.gpg
+EOF
 sudo apt update
 sudo apt install --no-install-recommends twt-deploy
 sudo twt-deploy setup
@@ -104,13 +111,13 @@ configuration. Après l’installation du socle, vous pouvez ajouter le
 ### Canal APT Test
 
 Le canal Test reçoit un paquet à chaque changement fusionné dans `main`, avant
-sa validation. Utilisez-le sur un serveur d’essai seulement. Dans la source PXE
-Tools existante, remplacez `stable main` par `test main` (ou indiquez
-`Suites: test` dans un fichier `.sources`), puis lancez `sudo apt update`. Gardez
-l’URL du dépôt et la clé `signed-by`, et une seule source PXE Tools. Si votre
-console affiche **Paramètres → Mises à jour → Canal de mise à jour**, utilisez
-plutôt ce réglage. Le retour à Stable conserve la version installée jusqu’à ce
-qu’une version Stable plus récente soit disponible.
+sa validation. Utilisez-le sur un serveur d’essai seulement. Dans la source APT
+existante, indiquez `Suites: test` dans un fichier `.sources` ou remplacez
+`stable main` par `test main` dans un fichier `.list`. Lancez ensuite
+`sudo apt update`. Conservez l’URL du dépôt et la clé de signature. Gardez une
+seule source pour ce dépôt. Si votre console affiche **Paramètres → Mises à jour
+→ Canal de mise à jour**, utilisez plutôt ce réglage. Le retour à Stable conserve
+la version installée jusqu’à ce qu’une version Stable plus récente soit disponible.
 [Guide des canaux APT](docs/operations.md#canaux-apt-et-promotion)
 
 ### Docker Compose sur Linux
@@ -148,7 +155,7 @@ Pour le changement de nom des paquets, utilisez `apt upgrade` ou `apt full-upgra
 `apt-get upgrade` garde les anciens paquets à leur version installée.
 [Échange des paquets et reprise](docs/apt-upgrade-lifecycle.md#échange-des-paquets)
 
-PXE Tools recherche les mises à jour au démarrage. Avec APT, un administrateur
+TWT Deploy recherche les mises à jour au démarrage. Avec APT, un administrateur
 peut les installer depuis la console, ou avec `sudo apt update` et
 `sudo apt upgrade`. Avec Docker, la console indique comment mettre à jour le
 service Compose depuis l’hôte.
@@ -167,6 +174,7 @@ persistants. [Guide de sauvegarde et de restauration](docs/backup-restore.md)
 
 La plupart des guides sont en français.
 
+- [Noms internes après le renommage](docs/noms-internes.md) pour les identifiants que vous verrez encore sur le serveur.
 - [Guide d’installation native](docs/native-preparation.md) pour le paquet Debian, ses chemins et ses limites.
 - [Guide d’exploitation](docs/operations.md) pour la configuration initiale, le réseau, les mises à jour, le stockage des médias et le secours.
 - [Guide des accès et de l’API](docs/access-api.md) pour les comptes, les droits et les jetons d’API.
@@ -179,13 +187,13 @@ La plupart des guides sont en français.
 
 Copyright (C) 2026 TWT Cloud
 
-PXE Tools est libre et open source, sous
+TWT Deploy est libre et open source, sous
 [GNU Affero General Public License](LICENSE) version 3 (`AGPL-3.0-only`). Si vous
-transmettez PXE Tools, modifié ou non, ou si vous faites utiliser une version
+transmettez TWT Deploy, modifié ou non, ou si vous faites utiliser une version
 modifiée par le réseau, vous devez en proposer le code source.
 
 - **Conditions supplémentaires** : les systèmes installés et les fichiers que
-  PXE Tools place sur vos machines ne sont pas soumis à cette licence, et la console garde la
+  TWT Deploy place sur vos machines ne sont pas soumis à cette licence, et la console garde la
   mention « Propulsé par TWT Cloud ». Voir [le texte complet](LICENSE_ADDITIONAL_TERMS).
 - **Code source** : la console renvoie vers le code de la version utilisée.
 - **Versions précédentes** : celles déjà publiées, jusqu’à la 0.1.0 bêta 71 et aux

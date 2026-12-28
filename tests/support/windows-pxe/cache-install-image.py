@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Keep the lab command on the same importer as the PXE Tools worker."""
+"""Keep the lab command on the same importer as the TWT Deploy worker."""
 from pathlib import Path
 import runpy
 

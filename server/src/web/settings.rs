@@ -480,7 +480,7 @@ impl Route {
 <p>Sur un client UEFI protégé par Secure Boot, le chargeur iPXE doit être reconnu par le client. Si l’entrée iPXE est refusée, revenez au menu PXE habituel.</p></details>
 <form class="form-stack" method="post" action="/settings/ipxe">
 <label class="check-label"><input type="checkbox" name="ipxe_enabled"{checked} aria-describedby="ipxe-help"> Ajouter l’entrée iPXE au menu de démarrage</label>
-<p class="muted" id="ipxe-help">PXE Tools régénère les menus après l’enregistrement. L’entrée est proposée au prochain démarrage réseau.</p>
+<p class="muted" id="ipxe-help">TWT Deploy régénère les menus après l’enregistrement. L’entrée est proposée au prochain démarrage réseau.</p>
 <div class="form-actions"><button type="submit">Enregistrer</button></div></form></div></section>"#,
             super::ui::icon(super::ui::ARROW_LEFT),
         );
@@ -492,19 +492,19 @@ impl Route {
 const RESET_CONTROLS: &str = r##"
 <section class="panel settings-reset" id="zone-danger" aria-labelledby="zone-danger-title">
 <header class="settings-reset-header"><h2 id="zone-danger-title">Zone de danger</h2>
-<p>Ces opérations effacent définitivement des données de PXE Tools.</p></header>
+<p>Ces opérations effacent définitivement des données de TWT Deploy.</p></header>
 <ul class="settings-reset-list" role="list">
 <li><div><h3>Inventaire</h3><p>Supprime les fiches, leur historique et les menus PXE propres à chaque appareil. Les comptes, réglages et modèles sont conservés.</p></div>
 <a class="button button--danger" href="#reset-inventory-dialog" aria-haspopup="dialog" data-form-open>Effacer l’inventaire</a></li>
-<li><div><h3>Instance PXE Tools</h3><p>Efface la configuration, les comptes et les données de l’instance, puis relance l’assistant de configuration.</p></div>
-<a class="button button--danger" href="#factory-reset-dialog" aria-haspopup="dialog" data-form-open>Réinitialiser PXE Tools</a></li>
+<li><div><h3>Instance TWT Deploy</h3><p>Efface la configuration, les comptes et les données de l’instance, puis relance l’assistant de configuration.</p></div>
+<a class="button button--danger" href="#factory-reset-dialog" aria-haspopup="dialog" data-form-open>Réinitialiser TWT Deploy</a></li>
 </ul></section>
 
 <dialog class="account-dialog" id="reset-inventory-dialog" aria-labelledby="reset-inventory-title">
 <form method="post" action="/settings/reset">
 <header class="account-dialog-header"><h2 id="reset-inventory-title" tabindex="-1" autofocus>Effacer l’inventaire</h2></header>
 <div class="account-dialog-body form-stack">
-<p>Les fiches et l’historique des découvertes, des installations et des opérations seront supprimés. PXE Tools demandera ensuite le nettoyage des menus propres à chaque appareil.</p>
+<p>Les fiches et l’historique des découvertes, des installations et des opérations seront supprimés. TWT Deploy demandera ensuite le nettoyage des menus propres à chaque appareil.</p>
 <div class="field"><label for="reset-devices">Saisissez {mot} pour confirmer</label>
 <input id="reset-devices" name="confirm" pattern="REINITIALISER" required autocomplete="off" spellcheck="false"></div></div>
 <footer class="account-dialog-actions"><a class="button button--quiet" href="#zone-danger" data-form-close>Annuler</a>
@@ -512,7 +512,7 @@ const RESET_CONTROLS: &str = r##"
 
 <dialog class="account-dialog" id="factory-reset-dialog" aria-labelledby="factory-reset-title">
 <form method="post" action="/settings/factory-reset" data-factory-reset>
-<header class="account-dialog-header"><h2 id="factory-reset-title" tabindex="-1" autofocus>Réinitialiser PXE Tools</h2></header>
+<header class="account-dialog-header"><h2 id="factory-reset-title" tabindex="-1" autofocus>Réinitialiser TWT Deploy</h2></header>
 <div class="account-dialog-body form-stack">
 <div class="form-stack" data-reset-confirmation>
 <p>Cette opération supprime l’inventaire, les comptes et leurs jetons, les paramètres, les modèles, le catalogue local et les fichiers de démarrage. Les clés d’enrôlement Secure Boot (MOK) gérées par cette instance seront aussi supprimées.</p>

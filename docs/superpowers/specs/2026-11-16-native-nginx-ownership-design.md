@@ -12,7 +12,7 @@ may already have started nginx: a core `preinst` cannot reliably prevent that.
 Do not install a global policy-rc.d, divert nginx, or change distribution files.
 
 Automatic reconciliation requires positive package-manager provenance: nginx was
-automatically installed in the same initial APT transaction as PXE Tools, plus
+automatically installed in the same initial APT transaction as TWT Deploy, plus
 dpkg evidence that nginx was previously absent. Verify the full active stock
 configuration, package conffile hashes, enabled default link, unmodified welcome
 page, unit identity and process ownership again before stopping/disabling only

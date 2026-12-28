@@ -19,7 +19,7 @@ const PERIODIC_CHECK_INTERVAL: i64 = 6 * 3600;
 const REPOSITORY: &str = "https://github.com/TWTCloud/twt-deploy";
 const RELEASES: &str = "https://github.com/TWTCloud/twt-deploy/releases";
 const PACKAGES: [(&str, &str); 2] = [
-    ("pxe-tools", "PXE Tools"),
+    ("pxe-tools", "TWT Deploy"),
     (apt_updates::ANSIBLE, "Module Ansible"),
 ];
 
@@ -28,7 +28,7 @@ fn dnf_page() -> Reply {
     ui::page(
         ui::ConsoleSection::Updates,
         "Mises à jour",
-        r#"<section class="panel"><p>Sur ce serveur, PXE Tools se met à jour avec le gestionnaire de paquets :</p>
+        r#"<section class="panel"><p>Sur ce serveur, TWT Deploy se met à jour avec le gestionnaire de paquets :</p>
 <pre><code>sudo dnf upgrade twt-deploy</code></pre></section>"#,
     )
 }
@@ -249,7 +249,7 @@ fn installed_versions(state: &State) -> BTreeMap<String, String> {
     versions
 }
 
-/// The running PXE Tools version, as the console shows it.
+/// The running TWT Deploy version, as the console shows it.
 pub(super) fn console_version(db: &Connection) -> Option<String> {
     let version = State::read(db)
         .ok()
@@ -520,7 +520,7 @@ fn message(state: &State) -> &'static str {
                 }
             }
             Phase::Installed => return "Le module Ansible est installé.",
-            Phase::Unavailable => return "Le module Ansible est introuvable dans le dépôt APT signé de PXE Tools.",
+            Phase::Unavailable => return "Le module Ansible est introuvable dans le dépôt APT signé de TWT Deploy.",
             Phase::Failed if matches!(state.step, None | Some(Step::Verify)) => {
                 return "Impossible de préparer l’installation du module Ansible.";
             }
@@ -537,8 +537,8 @@ fn message(state: &State) -> &'static str {
             Some(Step::Apply) => "Installation des paquets…",
             _ => "Vérification de la version à installer…",
         },
-        Phase::Available => "Une mise à jour est disponible pour PXE Tools ou ses modules.",
-        Phase::UpToDate => "PXE Tools et les modules installés sont à jour.",
+        Phase::Available => "Une mise à jour est disponible pour TWT Deploy ou ses modules.",
+        Phase::UpToDate => "TWT Deploy et les modules installés sont à jour.",
         Phase::Installed => "Mise à jour terminée.",
         Phase::Busy => "Des tâches PXE sont en cours. Réessayez lorsqu’elles sont terminées.",
         Phase::Changed => "La version proposée a changé. Vérifiez-la avant de l’installer.",
@@ -547,7 +547,7 @@ fn message(state: &State) -> &'static str {
             Some(Step::Prepare | Step::Apply) => "L’installation a échoué. Consultez le journal.",
             _ => "Impossible de vérifier les mises à jour. Réessayez.",
         },
-        Phase::Unavailable => "Dépôt APT de PXE Tools indisponible. Vérifiez sa configuration.",
+        Phase::Unavailable => "Dépôt APT de TWT Deploy indisponible. Vérifiez sa configuration.",
         Phase::RebootQueued => "Demande de redémarrage en cours…",
         Phase::Rebooting => "Redémarrage du serveur…",
         Phase::RebootBusy => {
@@ -739,7 +739,7 @@ fn review(
     let title = if primary == apt_updates::ANSIBLE {
         "Mise à jour du module Ansible"
     } else {
-        "Mise à jour de PXE Tools"
+        "Mise à jour de TWT Deploy"
     };
 
     write!(html, r##"<dialog id="update-review" class="update-review" aria-labelledby="update-review-title">

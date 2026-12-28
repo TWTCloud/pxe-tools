@@ -43,7 +43,7 @@ const ouvrirComptes = (page: Page) => ouvrirSection(page, "comptes");
 
 test("« Mon compte » s’ouvre en clair et en sombre à 320 et 390 px", async ({ page }) => {
   await verifierOuverture(page, "/compte", "Mon compte");
-  await expect(page.getByText(`Compte « ${COMPTE} », administrateur de PXE Tools.`)).toBeVisible();
+  await expect(page.getByText(`Compte « ${COMPTE} », administrateur de TWT Deploy.`)).toBeVisible();
 });
 
 test("les fenêtres des comptes tiennent à 320 px, se ferment avec Échap et rendent le focus", async ({ page }) => {

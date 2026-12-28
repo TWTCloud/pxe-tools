@@ -870,7 +870,7 @@ fn create_admin(
     if apt_updates::enabled() {
         let update = State::read(&transaction)?;
         if update.initial_setup && update.phase.pending() {
-            return Ok(plain(StatusCode::CONFLICT, "Mise à jour de PXE Tools en cours\n"));
+            return Ok(plain(StatusCode::CONFLICT, "Mise à jour de TWT Deploy en cours\n"));
         }
     }
     transaction.execute(

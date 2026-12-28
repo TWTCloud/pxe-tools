@@ -22,7 +22,7 @@ final class PxelinuxMenu
             'PROMPT 0',
             'TIMEOUT 100',
             'DEFAULT local',
-            'MENU TITLE PXE Tools',
+            'MENU TITLE TWT Deploy',
             '',
             'LABEL installer',
             '  MENU LABEL Debian installer (manual)',

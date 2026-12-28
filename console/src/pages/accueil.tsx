@@ -144,7 +144,7 @@ function AccueilRempli({ accueil, parc, recentes }: { accueil: DonneesAccueil; p
       <div className="flex flex-col items-center text-center">
         <Temoin accueil={accueil} />
         <h1 className="mt-5 mb-0 font-heading text-[32px] leading-[1.15] font-semibold tracking-[-0.025em] text-balance text-kumo-default md:text-[40px]">Quel appareil <span className="whitespace-nowrap">voulez-vous</span> installer ?</h1>
-        <p className="mt-3 mb-0 max-w-[600px] text-lg text-balance text-kumo-subtle">Choisissez un appareil, puis le système à lui donner. PXE Tools s’occupe du reste, par le réseau.</p>
+        <p className="mt-3 mb-0 max-w-[600px] text-lg text-balance text-kumo-subtle">Choisissez un appareil, puis le système à lui donner. TWT Deploy s’occupe du reste, par le réseau.</p>
         <div className="double-bordure mt-8 w-full max-w-[640px]">
           <button type="button" onClick={ouvrirRecherche} className="flex h-12 w-full cursor-pointer items-center gap-3 rounded-[10px] bg-kumo-base px-4 text-left text-base text-kumo-subtle ring ring-kumo-line hover:ring-kumo-fill focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
             <MagnifyingGlassIcon size={18} />
@@ -282,7 +282,7 @@ function AccueilArrivee({ accueil, arrivee }: { accueil: DonneesAccueil; arrivee
         <ol className="m-0 list-none overflow-hidden rounded-[10px] bg-kumo-base p-0 ring ring-kumo-line">
           {coupe ? (
             <EtapeAccueil numero={1} titre="Activez le démarrage par le réseau" action={<LinkButton href={lien("/reglages/demarrage-reseau")} variant="secondary" size="sm">Activer…</LinkButton>}>
-              C’est lui qui permet aux appareils de trouver PXE Tools.
+              C’est lui qui permet aux appareils de trouver TWT Deploy.
             </EtapeAccueil>
           ) : echec ? (
             <EtapeAccueil etat="echec" numero={1} titre={arrivee.step === "alpine" ? "Alpine Linux n’a pas pu être téléchargé" : "Le réseau n’a pas pu être activé"}
@@ -317,7 +317,7 @@ function AccueilVide({ accueil }: { accueil: DonneesAccueil }) {
       <div className="flex flex-col items-center text-center">
         <Temoin accueil={accueil} />
         <h1 className="mt-5 mb-0 font-heading text-[32px] leading-[1.15] font-semibold tracking-[-0.025em] text-balance text-kumo-default md:text-[40px]">Démarrez votre premier appareil par le réseau</h1>
-        <p className="mt-3 mb-0 max-w-[600px] text-lg text-balance text-kumo-subtle">PXE Tools installe un système sur un ordinateur sans clé USB.</p>
+        <p className="mt-3 mb-0 max-w-[600px] text-lg text-balance text-kumo-subtle">TWT Deploy installe un système sur un ordinateur sans clé USB.</p>
       </div>
 
       <Alertes accueil={accueil} />

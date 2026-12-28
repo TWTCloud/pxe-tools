@@ -87,7 +87,7 @@ restauration isolé.
 ## Restaurer sur une installation native neuve
 
 Ne restaurez jamais directement dans une instance active. Sur une Debian 13
-amd64 neuve où PXE Tools n'est pas encore installé, préparez les deux répertoires
+amd64 neuve où TWT Deploy n'est pas encore installé, préparez les deux répertoires
 vides avant l'installation du paquet. Leur présence empêche son démarrage
 automatique. Les commandes suivantes sont à exécuter dans un terminal root ;
 elles s'arrêtent si l'un des chemins existe déjà :
@@ -97,7 +97,7 @@ set -eu
 test ! -e /etc/pxe-tools && test ! -L /etc/pxe-tools
 test ! -e /var/lib/pxe-tools && test ! -L /var/lib/pxe-tools
 mkdir /etc/pxe-tools /var/lib/pxe-tools
-apt install --no-install-recommends pxe-tools gpg gpg-agent
+apt install --no-install-recommends twt-deploy gpg gpg-agent
 python3 /usr/lib/pxe-tools/native/configure-secure-tftp.py
 install -d -m 0700 /root/pxe-restore
 python3 /usr/lib/pxe-tools/app/cli/recovery-backup.py restore \

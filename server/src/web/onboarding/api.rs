@@ -339,7 +339,7 @@ fn complete(path: &Path, shown: &str) -> Result<Reply, ErrorBox> {
     }
     let refused = |code, message| Ok(error(StatusCode::CONFLICT, code, message, None));
     let Some(plan) = draft(&tx)? else {
-        return refused("network", "Choisissez d’abord comment utiliser PXE Tools.");
+        return refused("network", "Choisissez d’abord comment utiliser TWT Deploy.");
     };
     let options = options::Options::current(&tx)?;
     if shown != revision(&plan, &options)? {

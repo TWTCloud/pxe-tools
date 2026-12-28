@@ -397,7 +397,7 @@ impl Certificates {
             let progress = *self.acme_progress.read().expect("ACME progress lock");
             match (progress, active.renewal.as_ref().filter(|renewal| renewal.matches(config))) {
                 (AcmeProgress::Issuing, _) => status.push_str("Demande de certificat en cours."),
-                (AcmeProgress::Failed, _) => status.push_str("La demande a échoué. Vérifiez l’accès à l’autorité et au port HTTP 80. PXE Tools réessaiera automatiquement."),
+                (AcmeProgress::Failed, _) => status.push_str("La demande a échoué. Vérifiez l’accès à l’autorité et au port HTTP 80. TWT Deploy réessaiera automatiquement."),
                 (_, Some(renewal)) => {
                     status.push_str("Renouvellement automatique actif pour ");
                     escape(&mut status, &renewal.host);
@@ -452,7 +452,7 @@ impl Certificates {
         );
         escape(&mut root, saved.root_pem.as_deref().unwrap_or_default());
         let existing = if acme::Config::private_endpoint().is_ok() && pref.private_url.is_none() {
-            "<p class=\"record-meta\">Si ces deux champs restent vides, PXE Tools utilise l’autorité privée définie par le service.</p>"
+            "<p class=\"record-meta\">Si ces deux champs restent vides, TWT Deploy utilise l’autorité privée définie par le service.</p>"
         } else {
             ""
         };

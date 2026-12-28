@@ -106,7 +106,7 @@ function FenetreCarte({ c, principale: depart, reference, groupes, valider, reti
       <LayerDialog.Title>{c ? "Régler la carte réseau" : "Ajouter une carte réseau"}</LayerDialog.Title>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
-          <Checkbox label="C’est la carte de démarrage, celle qui parle à PXE Tools" checked={principale} disabled={depart} onCheckedChange={(x) => setPrincipale(Boolean(x))} />
+          <Checkbox label="C’est la carte de démarrage, celle qui parle à TWT Deploy" checked={principale} disabled={depart} onCheckedChange={(x) => setPrincipale(Boolean(x))} />
           {reference
             ? <Select label="Carte" className="w-full" value={v.mac} onValueChange={(x) => changer({ mac: String(x) })} items={{ "": principale ? "Celle qui a démarré par le réseau" : "À choisir", ...Object.fromEntries(proposees) }} {...(erreurMac ? { error: erreurMac } : { description: `Les cartes de ${nomAppareil(reference)}.` })} />
             : <Input label={principale ? "Adresse MAC (facultatif)" : "Adresse MAC"} className="font-mono" placeholder="02:00:00:00:00:01" value={v.mac} onChange={(e) => changer({ mac: e.target.value.trim().toLowerCase() })} spellCheck={false} {...(erreurMac ? { error: erreurMac, "aria-invalid": true } : { description: aideMac })} />}

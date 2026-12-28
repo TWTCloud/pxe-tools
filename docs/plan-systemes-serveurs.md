@@ -9,7 +9,7 @@ après la nouvelle console. L'ordre des lots va du moins au plus de travail.
 « version de test » viennent du canal APT Test ou d'un paquet de PR, pas de la version stable `v0.1.0-beta71`.
 Aucun essai sur une machine physique n'est encore consigné.
 
-| Système | Téléchargement par PXE Tools | Essayé |
+| Système | Téléchargement par TWT Deploy | Essayé |
 | --- | --- | --- |
 | Debian 13 | Automatique | Oui, amd64 et arm64 |
 | Debian 12 et testing | Automatique | Non consigné |
@@ -72,7 +72,7 @@ démarrage, les deux architectures quand l'éditeur les publie, et la ligne du R
 
 ## Hors de ce plan
 
-- **VMware ESXi** : le téléchargement demande un compte Broadcom, et la version gratuite s'arrête à ESXi 8.
+- **VMware ESXi** : le téléchargement demande un compte Broadcom, et l’édition sans frais s’arrête à ESXi 8.
 - **Proxmox Mail Gateway et Proxmox Datacenter Manager** : à revoir après le lot 3, qui en prépare l'essentiel.
 
 ## Règles

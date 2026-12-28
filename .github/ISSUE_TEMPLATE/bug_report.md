@@ -8,7 +8,7 @@ Pour une vulnérabilité, utilisez le [signalement privé](https://github.com/TW
 
 ## Environment / Environnement
 
-- PXE Tools version / Version de PXE Tools
+- TWT Deploy version / Version de TWT Deploy
 - Installation (APT or Docker / APT ou Docker)
 - Server OS and architecture / Système et architecture du serveur
 - Client firmware and architecture, if applicable / Firmware et architecture du client, le cas échéant

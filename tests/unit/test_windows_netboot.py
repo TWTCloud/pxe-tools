@@ -366,7 +366,7 @@ class EvaluationImportTest(unittest.TestCase):
         message, published, verified = self.run_import(EVALUATION_LINKS[0])
         self.assertEqual(published, [self.root / 'media/windows' / self.digest])
         self.assertEqual(verified, [self.digest])
-        self.assertIn(f'SHA-256 calculée par PXE Tools, non publiée par Microsoft : {self.digest}', message)
+        self.assertIn(f'SHA-256 calculée par TWT Deploy, non publiée par Microsoft : {self.digest}', message)
 
     def test_evaluation_iso_already_prepared_is_not_published_twice(self):
         message, published, verified = self.run_import(EVALUATION_LINKS[1], ready=True)

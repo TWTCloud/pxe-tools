@@ -15,7 +15,7 @@ fichiers persistants pour forcer le démarrage.
 
 ## Établir l'état et préserver l'original
 
-1. Prévoyez une fenêtre d'arrêt, arrêtez les services PXE Tools et assurez-vous
+1. Prévoyez une fenêtre d'arrêt, arrêtez les services TWT Deploy et assurez-vous
    qu'aucun autre processus n'utilise la base. Inventoriez aussi les chemins
    des données, la configuration, la clé maîtresse, les certificats, la MOK,
    les journaux et les surcharges systemd. Ne publiez pas leurs contenus.

@@ -755,7 +755,7 @@ fn install_form_with(
     let reservations = dhcp_server::configured(db)?.is_some();
     let mut modes = String::from(r#"<option value="">Utiliser le modèle</option><option value="dhcp">DHCP automatique</option><option value="static">IPv4 fixe dans Debian</option>"#);
     if reservations {
-        modes.push_str(r#"<option value="reservation">Réservation DHCP par PXE Tools</option>"#);
+        modes.push_str(r#"<option value="reservation">Réservation DHCP par TWT Deploy</option>"#);
     }
     draft.select(&mut modes, "network_mode");
     write!(
@@ -778,7 +778,7 @@ fn install_form_with(
         );
         output.push_str(r#"">"#);
         draft.problem(&mut output, "reserved_ip");
-        output.push_str(r#"<small id="install-reservation-help">Choisissez une adresse libre du réseau, hors de la plage dynamique. Champ vide, PXE Tools reprend l’adresse IPv4 du modèle. Debian utilise DHCP sur la MAC de cet appareil.</small></div>"#);
+        output.push_str(r#"<small id="install-reservation-help">Choisissez une adresse libre du réseau, hors de la plage dynamique. Champ vide, TWT Deploy reprend l’adresse IPv4 du modèle. Debian utilise DHCP sur la MAC de cet appareil.</small></div>"#);
     }
     let open = if draft.value("network_mode", "") == "static" { " open" } else { "" };
     write!(output, r#"
@@ -1191,7 +1191,7 @@ fn plan_installation(
     };
     let reservation = if selection.network_mode == "reservation" {
         let Some((link, dhcp)) = dhcp_server::configured(tx)? else {
-            return Ok(Err(Refusal::conflict("network_mode", "Activez le serveur DHCP de PXE Tools avant de créer une réservation.")));
+            return Ok(Err(Refusal::conflict("network_mode", "Activez le serveur DHCP de TWT Deploy avant de créer une réservation.")));
         };
         let ip = match selection.reserved_ip.trim() {
             "" => {

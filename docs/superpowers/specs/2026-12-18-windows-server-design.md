@@ -80,7 +80,7 @@ en Server Core ou en Expérience de bureau (`INSTALLATIONTYPE` = `Server Core` o
    Visual Studio, OEM. Import existant par fichier local ou fichier serveur, avec empreinte.
    Le média en volume porte déjà sa clé KMS générique ; un média retail demande une clé.
 
-PXE Tools ne stocke aucune ISO ailleurs que chez l'utilisateur, n'embarque aucune clé et
+TWT Deploy ne stocke aucune ISO ailleurs que chez l'utilisateur, n'embarque aucune clé et
 renvoie vers la page Microsoft des clés KMS génériques. La licence (cœurs, CAL) reste
 à la charge de l'utilisateur ; l'aide de l'import le rappelle en une phrase.
 
@@ -102,7 +102,7 @@ secret ni dépendance nouvelle. Ansible supporte officiellement SSH vers Windows
 
 B ajoute un mot de passe stocké et un transport sans épinglage. C convient aux modèles de
 VM clonés (méthode de l'article IT-Connect du 14/12/2026 : Sysprep, Cloudbase-Init en
-ConfigDrive, onglet Cloud-Init de Proxmox), pas à une installation PXE où PXE Tools écrit
+ConfigDrive, onglet Cloud-Init de Proxmox), pas à une installation PXE où TWT Deploy écrit
 déjà lui-même le fichier de réponse. Ce cas Proxmox reste une piste séparée.
 
 ## Conception
@@ -161,7 +161,7 @@ déjà lui-même le fichier de réponse. Ce cas Proxmox reste une piste séparé
      avec les ACL attendues par OpenSSH ;
   3. active `sshd` (2025 : déjà installé ; 2022 : `Add-WindowsCapability -Online`) et
      fixe PowerShell comme shell par défaut ;
-  4. limite la règle de pare-feu du port 22 à l'adresse du serveur PXE Tools ;
+  4. limite la règle de pare-feu du port 22 à l'adresse du serveur TWT Deploy ;
   5. envoie le signal de premier démarrage, avec la clé d'hôte SSH publique, par le
      canal HTTPS épinglé ; en cas d'échec d'une étape, il envoie l'étape en échec.
 - Le signal `first-boot` n'est plus lancé en `specialize` pour ce mode : il signifie
@@ -200,7 +200,7 @@ Une page `docs/windows-server.md` : sources d'ISO et licences, prérequis résea
   libellés Core, empreinte affichée.
 - Installation automatique de 2025 Datacenter Core et 2022 Standard Desktop sur une cible
   UEFI (Secure Boot actif) : aucun écran, écran de connexion, Administrator utilisable.
-- Provisionnement : SSH ouvert au seul serveur PXE Tools, playbook exécuté, cible
+- Provisionnement : SSH ouvert au seul serveur TWT Deploy, playbook exécuté, cible
   « provisionnée » dans la console. Sur 2022, essai sans Internet pour voir l'échec
   remonté.
 - Si une ISO en volume est disponible : installation avec et sans clé.

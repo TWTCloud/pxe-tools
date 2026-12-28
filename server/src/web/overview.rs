@@ -98,7 +98,7 @@ pub(super) fn network(
         (false, _) => ("Console seule", "Démarrage par le réseau désactivé."),
         (true, _) if own_dhcp => (
             "PXE avec serveur DHCP",
-            "PXE Tools attribue les adresses sur l’interface configurée.",
+            "TWT Deploy attribue les adresses sur l’interface configurée.",
         ),
         (true, "on") => (
             "PXE avec proxy DHCP",
@@ -205,7 +205,7 @@ pub(super) fn next_step_of(
             let message = if status == "failed" {
                 "Le démarrage réseau n’a pas pu être activé."
             } else {
-                "PXE Tools prépare le démarrage réseau."
+                "TWT Deploy prépare le démarrage réseau."
             };
             step(message, "Voir l’activation", &format!("/jobs/{id}"))
         } else {

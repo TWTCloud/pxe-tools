@@ -457,7 +457,7 @@ pub(super) fn login_page(
     let mut form = String::from(if providers {
         "<p>Connectez-vous avec votre fournisseur d’identité.</p>"
     } else {
-        "<p>Utilisez votre compte PXE Tools.</p>"
+        "<p>Utilisez votre compte TWT Deploy.</p>"
     });
     if let Some(warning) = warning {
         form.push_str(if status == StatusCode::OK {

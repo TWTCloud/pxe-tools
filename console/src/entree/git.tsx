@@ -76,7 +76,7 @@ export function Git({ configuration: { options }, sonde: gardee }: { configurati
   const arret = issue && ARRETS[issue];
   const occupe = envoi !== undefined;
   return (
-    <Carte titre="Reprendre vos modèles depuis Git" texte="PXE Tools les importera une fois la configuration appliquée.">
+    <Carte titre="Reprendre vos modèles depuis Git" texte="TWT Deploy les importera une fois la configuration appliquée.">
       <form className="flex flex-col gap-5" noValidate onSubmit={envoyer}>
         <Input label="Adresse du dépôt" className="font-mono" placeholder="https://git.example.test/equipe/modeles.git" value={depot} disabled={occupe} onChange={(e) => modifier(() => setDepot(e.target.value.trim()))} spellCheck={false} autoComplete="off" inputMode="url"
           {...(adresseRefusee ? { error: adresseRefusee, "aria-invalid": true } : { description: "HTTPS ou SSH, telle que votre hébergeur Git l’affiche." })} />
@@ -93,7 +93,7 @@ export function Git({ configuration: { options }, sonde: gardee }: { configurati
         {issue === "branche" && <Banner role="alert" variant="alert" title="Choisissez la branche à lire" description="Ce dépôt n’en désigne aucune par défaut. Choisissez-la ci-dessous, puis vérifiez de nouveau." />}
         {issue === "aucun" && (
           <div className="flex flex-col gap-4">
-            <Banner variant="alert" title="Aucun profil PXE Tools dans ce dépôt" description={sonde?.whole_allowed ? "Indiquez son emplacement ci-dessous, ou prenez le dépôt tel quel." : "Indiquez son emplacement ci-dessous, puis vérifiez de nouveau."} />
+            <Banner variant="alert" title="Aucun profil TWT Deploy dans ce dépôt" description={sonde?.whole_allowed ? "Indiquez son emplacement ci-dessous, ou prenez le dépôt tel quel." : "Indiquez son emplacement ci-dessous, puis vérifiez de nouveau."} />
             {sonde?.whole_allowed && <Checkbox label="Utiliser le dépôt entier" checked={entier} onCheckedChange={(v) => setEntier(Boolean(v))} />}
           </div>
         )}

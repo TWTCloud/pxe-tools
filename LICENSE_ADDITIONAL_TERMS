@@ -1,25 +1,25 @@
-PXE Tools: additional terms under section 7 of the GNU AGPL, version 3
+TWT Deploy: additional terms under section 7 of the GNU AGPL, version 3
 ======================================================================
 
 Copyright (C) 2026 TWT Cloud
 
-PXE Tools is licensed under the GNU Affero General Public License, version 3
+TWT Deploy is licensed under the GNU Affero General Public License, version 3
 (see LICENSE), supplemented by the two terms below, as section 7 of that
-License allows. They cover PXE Tools in source and object form, but not the
+License allows. They cover TWT Deploy in source and object form, but not the
 third-party components, which keep their own licenses.
 
-1. Additional permission: what PXE Tools puts on your machines.
-   PXE Tools writes configuration files, installation answers, boot menus and
+1. Additional permission: what TWT Deploy puts on your machines.
+   TWT Deploy writes configuration files, installation answers, boot menus and
    scripts for the machines it installs or configures, and copies some of its
    own scripts and helper programs onto them. You may use, copy, modify and
    convey these files, as they are found on those machines, under the terms of
-   your choice. A machine installed or configured by PXE Tools, and what it
+   your choice. A machine installed or configured by TWT Deploy, and what it
    contains, is not covered by the GNU AGPL because of these files.
-   This permission does not extend to PXE Tools itself, nor to a program that
+   This permission does not extend to TWT Deploy itself, nor to a program that
    reuses its source code to produce or deliver such files.
 
 2. Author attribution, section 7(b).
-   If you convey PXE Tools or a work based on it, or let users interact with a
+   If you convey TWT Deploy or a work based on it, or let users interact with a
    modified version through a network, preserve this author attribution,
    legible, in its web console, if it has one:
 
@@ -33,24 +33,24 @@ Everything else is governed by the GNU AGPL alone.
 ----------------------------------------------------------------------
 Traduction donnée pour information. Le texte anglais fait foi.
 
-PXE Tools est distribué sous GNU AGPL version 3 (voir LICENSE), complétée par
+TWT Deploy est distribué sous GNU AGPL version 3 (voir LICENSE), complétée par
 les deux clauses ci-dessous, que permet l'article 7 de cette licence. Elles
-couvrent PXE Tools, en code source comme en code objet, mais pas les composants
+couvrent TWT Deploy, en code source comme en code objet, mais pas les composants
 tiers, qui gardent leurs propres licences.
 
-1. Permission supplémentaire : ce que PXE Tools place sur vos machines.
-   PXE Tools écrit des fichiers de configuration, des réponses d'installation,
+1. Permission supplémentaire : ce que TWT Deploy place sur vos machines.
+   TWT Deploy écrit des fichiers de configuration, des réponses d'installation,
    des menus de démarrage et des scripts pour les machines qu'il installe ou
    configure, et y copie certains de ses propres scripts et programmes
    auxiliaires. Vous pouvez utiliser, copier, modifier et transmettre ces
    fichiers, tels qu'ils se trouvent sur ces machines, aux conditions de votre
-   choix. Une machine installée ou configurée par PXE Tools, et ce qu'elle
+   choix. Une machine installée ou configurée par TWT Deploy, et ce qu'elle
    contient, n'est pas soumise à la GNU AGPL à cause de ces fichiers.
-   Cette permission ne s'étend ni à PXE Tools lui-même, ni à un programme qui
+   Cette permission ne s'étend ni à TWT Deploy lui-même, ni à un programme qui
    reprend son code source pour produire ou livrer de tels fichiers.
 
 2. Attribution, article 7(b).
-   Si vous transmettez PXE Tools ou une œuvre fondée sur lui, ou si vous faites
+   Si vous transmettez TWT Deploy ou une œuvre fondée sur lui, ou si vous faites
    utiliser une version modifiée par le réseau, conservez cette mention
    d'auteur, lisible, dans sa console web, s'il y en a une :
 

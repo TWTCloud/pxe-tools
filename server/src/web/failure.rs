@@ -36,13 +36,13 @@ const INSTALLER_REMEDIES: &[&str] = &[
 
 const NEVER_BOOTED: Cause = cause(
     "L’appareil n’a pas démarré par le réseau.",
-    "PXE Tools n’a reçu aucune demande de démarrage de sa part.",
+    "TWT Deploy n’a reçu aucune demande de démarrage de sa part.",
     BOOT_REMEDIES,
 );
 
 const NO_INSTRUCTIONS: Cause = cause(
     "L’appareil n’a pas récupéré ses consignes de démarrage.",
-    "Il a demandé à démarrer par le réseau, mais le chargeur de démarrage s’est arrêté avant de lire les instructions de PXE Tools.",
+    "Il a demandé à démarrer par le réseau, mais le chargeur de démarrage s’est arrêté avant de lire les instructions de TWT Deploy.",
     BOOT_REMEDIES,
 );
 
@@ -74,7 +74,7 @@ const FINISH_STOPPED: Cause = cause(
 
 const NO_END: Cause = cause(
     "L’appareil n’a pas annoncé la fin de l’installation.",
-    "L’installation était presque terminée. L’appareil a pu redémarrer avant de prévenir PXE Tools.",
+    "L’installation était presque terminée. L’appareil a pu redémarrer avant de prévenir TWT Deploy.",
     &[
         "Regardez l’écran de l’appareil : le système a peut-être démarré.",
         "Sinon, relancez l’installation depuis la fiche.",
@@ -128,13 +128,13 @@ const TEST_STOPPED: Cause = cause(
 
 const NO_RESULTS: Cause = cause(
     "Les résultats du test ne sont pas arrivés.",
-    "Le test est terminé sur l’appareil, mais PXE Tools n’a pas reçu ses résultats.",
+    "Le test est terminé sur l’appareil, mais TWT Deploy n’a pas reçu ses résultats.",
     &["Relancez le test depuis la fiche."],
 );
 
 pub(super) const UNKNOWN: Cause = cause(
     "L’opération s’est arrêtée.",
-    "PXE Tools n’a pas d’explication pour cette étape.",
+    "TWT Deploy n’a pas d’explication pour cette étape.",
     &[
         "Consultez les messages reçus et le journal.",
         "Regardez l’écran de l’appareil, puis relancez l’opération.",

@@ -1,4 +1,4 @@
-# Contributing to PXE Tools
+# Contributing to TWT Deploy
 
 Reports and ideas are welcome, in English or French: open an issue for a
 reproducible bug or a substantial change.
@@ -27,7 +27,7 @@ include. Document its origin and applicable notices in the
 [third-party inventory](THIRD-PARTY.md). Follow the [security policy](SECURITY.md)
 for private vulnerability reports.
 
-## Contribuer à PXE Tools
+## Contribuer à TWT Deploy
 
 Les signalements et les idées sont bienvenus, en français ou en anglais : ouvrez
 une issue pour un bug reproductible ou un changement substantiel.

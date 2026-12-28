@@ -18,33 +18,33 @@ Ce parcours est un candidat de développement ; il ne modifie pas une installati
 
 ## Parcours courant
 
-Le serveur détecte les adresses IPv4 de ses interfaces et présente une proposition cohérente : interface, adresse actuelle et réseau correspondant. Ces valeurs sont lues sur la machine qui exécute PXE Tools. Une suggestion n'atteste ni le câblage vers les clients, ni la présence d'un DHCP externe, ni l'absence d'un autre serveur PXE.
+Le serveur détecte les adresses IPv4 de ses interfaces et présente une proposition cohérente : interface, adresse actuelle et réseau correspondant. Ces valeurs sont lues sur la machine qui exécute TWT Deploy. Une suggestion n'atteste ni le câblage vers les clients, ni la présence d'un DHCP externe, ni l'absence d'un autre serveur PXE.
 
 L’assistant présélectionne l’adresse lorsqu’il ne détecte qu’une seule connexion utilisable. S’il trouve plusieurs adresses, sélectionnez les interfaces qui desservent vos appareils. Si aucune adresse IPv4 n’est détectée, vérifiez l’interface dans Debian puis relancez la détection. Pour modifier la portée PXE qui découle du réseau détecté, ouvrez **Paramètres → Réseau PXE → Réglages avancés de démarrage**.
 
 L’assistant propose quatre modes.
 
-- **Garder mon DHCP et ajouter le démarrage PXE** est présélectionné pour une nouvelle installation. Votre DHCP continue d’attribuer les adresses IP et PXE Tools fournit les indications de démarrage sur le réseau choisi via le proxy DHCP. L’activation dépend de la validation de la configuration.
-- **Garder mon DHCP déjà configuré pour PXE** s’applique si votre DHCP fournit déjà les indications de démarrage. PXE Tools sert les fichiers.
-- **Confier le DHCP et le démarrage PXE à PXE Tools** permet de servir à la fois le DHCP IPv4 et le démarrage PXE sur une interface choisie.
-- **Tester la console** permet de configurer et consulter PXE Tools avec le démarrage réseau désactivé.
+- **Garder mon DHCP et ajouter le démarrage PXE** est présélectionné pour une nouvelle installation. Votre DHCP continue d’attribuer les adresses IP et TWT Deploy fournit les indications de démarrage sur le réseau choisi via le proxy DHCP. L’activation dépend de la validation de la configuration.
+- **Garder mon DHCP déjà configuré pour PXE** s’applique si votre DHCP fournit déjà les indications de démarrage. TWT Deploy sert les fichiers.
+- **Confier le DHCP et le démarrage PXE à TWT Deploy** permet de servir à la fois le DHCP IPv4 et le démarrage PXE sur une interface choisie.
+- **Tester la console** permet de configurer et consulter TWT Deploy avec le démarrage réseau désactivé.
 
-### Serveur DHCP de PXE Tools
+### Serveur DHCP de TWT Deploy
 
 Configurez une IPv4 fixe dans Debian sur l’interface qui desservira les clients. Dans l’assistant ou dans **Paramètres → Réseau PXE**, choisissez cette interface et indiquez la première et la dernière adresse libres à distribuer. Réservez hors de la plage dynamique les adresses fixes du réseau. Les baux ont une durée de 12 heures.
 
 Pour donner accès aux autres réseaux, renseignez l’adresse IPv4 du routeur comme passerelle. Indiquez les adresses des DNS que recevront les clients. Pour un réseau isolé, la passerelle et les DNS peuvent rester vides.
 
-Désactivez le DHCP du routeur ou de l’ancien serveur sur ce réseau avant d’appliquer la configuration. PXE Tools s’occupe alors des baux IPv4. Le routeur peut continuer d’assurer la fonction de passerelle et, le cas échéant, de DNS.
+Désactivez le DHCP du routeur ou de l’ancien serveur sur ce réseau avant d’appliquer la configuration. TWT Deploy s’occupe alors des baux IPv4. Le routeur peut continuer d’assurer la fonction de passerelle et, le cas échéant, de DNS.
 
 Depuis la fiche d’un appareil découvert, programmez une installation Debian guidée et ouvrez **Réseau de l’appareil**.
 
-- **Réservation DHCP par PXE Tools** associe à la MAC de démarrage une adresse libre du sous-réseau, en dehors de la plage dynamique. En laissant le champ vide, vous reprenez l’IPv4 indiquée dans le modèle Debian. Au démarrage, le client doit obtenir cette adresse par DHCP avant que PXE Tools lui serve le preseed. Debian utilise ensuite DHCP pour conserver la réservation. Vous pouvez retirer la réservation depuis la fiche de l’appareil.
+- **Réservation DHCP par TWT Deploy** associe à la MAC de démarrage une adresse libre du sous-réseau, en dehors de la plage dynamique. En laissant le champ vide, vous reprenez l’IPv4 indiquée dans le modèle Debian. Au démarrage, le client doit obtenir cette adresse par DHCP avant que TWT Deploy lui serve le preseed. Debian utilise ensuite DHCP pour conserver la réservation. Vous pouvez retirer la réservation depuis la fiche de l’appareil.
 - **IPv4 fixe dans Debian** configure l’adresse dans le preseed. Le client peut utiliser DHCP au tout premier démarrage PXE pour atteindre l’installateur. Celui-ci configure ensuite l’IPv4 fixe demandée.
 
 Les deux réglages avancés de réseau ont des usages distincts : `pxe_subnet` délimite les clients autorisés à certains endpoints PXE ; `dhcp_proxy_network` et `dhcp_proxy_netmask` définissent la portée du proxy dnsmasq. Le cas courant utilise le même réseau détecté, mais une configuration existante peut avoir des valeurs différentes.
 
-Au démarrage, PXE Tools retrouve l’IPv4 de l’interface choisie. Si l’ancienne
+Au démarrage, TWT Deploy retrouve l’IPv4 de l’interface choisie. Si l’ancienne
 adresse a disparu, le service reprend une adresse de remplacement unique sur
 le même réseau et dans la portée du proxy DHCP lorsqu’il est activé. Il
 reconstruit les chargeurs et les menus avant d’annoncer la nouvelle adresse.
@@ -58,7 +58,7 @@ Le démarrage par le réseau n'identifie pas les appareils par un secret et ses 
 réseau ou un VLAN où seuls se branchent les appareils à installer et ce serveur, et
 n'activez ce réseau que pendant les opérations si d'autres personnes y ont accès.
 
-PXE Tools compare la carte réseau qui répond avec celles relevées par l'inventaire de
+TWT Deploy compare la carte réseau qui répond avec celles relevées par l'inventaire de
 l'appareil. En cas d'écart, la demande est refusée et le journal de l'appareil l'indique :
 
 - après un changement de carte réseau, supprimez la fiche puis relancez l'inventaire ;
@@ -73,7 +73,7 @@ continuent de fonctionner.
 
 ## Console et services de démarrage
 
-Sur une instance neuve, `sudo pxe-tools setup` fournit un lien HTTPS vers
+Sur une instance neuve, `sudo twt-deploy setup` fournit un lien HTTPS vers
 l’assistant. Le code se trouve dans le fragment du lien (`#code=…`) et reste
 dans le navigateur jusqu’à la validation du formulaire. Vous pouvez aussi
 saisir le code manuellement. Après la création du compte, choisissez le mode
@@ -91,9 +91,9 @@ inaccessible, l’ancien port reste utilisable et l’essai expire.
 Préparez de nouveau les médias Proxmox VE qui incorporent l’ancienne URL HTTPS.
 
 Si le port 443 est occupé lors d’une installation APT, le paquet déballé permet
-d’enregistrer un autre port avec `sudo pxe-tools web-port 8443` lorsque le
+d’enregistrer un autre port avec `sudo twt-deploy web-port 8443` lorsque le
 service web est arrêté ou en échec. Reprenez ensuite la configuration du paquet
-avec `sudo dpkg --configure pxe-tools`. Sur Docker, définissez
+avec `sudo dpkg --configure twt-deploy`. Sur Docker, définissez
 `PXE_HTTPS_PORT=8443` avant le premier démarrage. Le port confirmé dans la
 console est conservé dans le volume de configuration et devient prioritaire.
 

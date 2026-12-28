@@ -560,7 +560,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
         rhel_digests = redhat_rhel_digests() if published else None
 
         def done(message):
-            return f"{message} · SHA-256 calculée par PXE Tools, non publiée par Microsoft : {sha}" if computed else message
+            return f"{message} · SHA-256 calculée par TWT Deploy, non publiée par Microsoft : {sha}" if computed else message
 
         def windows_iso_done(message):
             if record_windows_iso is not None:
@@ -678,7 +678,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
 if __name__ == "__main__":
     try:
         if os.geteuid() != 0:
-            raise MediaError("La préparation doit être exécutée par le worker PXE Tools.")
+            raise MediaError("La préparation doit être exécutée par le worker TWT Deploy.")
         iso_storage = os.environ.get("PXE_ISO_STORAGE_PATH")
         uploads = os.environ.get("PXE_MEDIA_UPLOAD_DIR")
         print(prepare(

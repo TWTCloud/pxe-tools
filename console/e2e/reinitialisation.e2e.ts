@@ -3,7 +3,7 @@
 import { expect, testNeuf as test, type Page, type Serveur } from "./outils/essai.ts";
 import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";
 
-const EN_COURS = "PXE Tools se réinitialise";
+const EN_COURS = "TWT Deploy se réinitialise";
 const INTERROMPUE = "La réinitialisation s’est interrompue";
 const CODE = "Entrez le code de configuration";
 

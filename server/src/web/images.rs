@@ -393,7 +393,7 @@ choisissez la langue puis copiez le lien du bouton x64. Ce lien est valable 24&n
 Pour une ISO d’évaluation de Windows Server, choisissez les versions dans le <a href="/settings/images/add#catalog-panel-windows">catalogue Windows</a>.</small>"#);
         }
         let (hint, required) = if server_file { ("Saisissez l’empreinte SHA-256 du fichier placé sur le serveur.", " required") } else {
-            ("Copiez l’empreinte publiée par Microsoft pour la langue et la version de votre ISO. Pour un lien Evaluation Center, laissez vide : PXE Tools la calcule après le téléchargement.", "")
+            ("Copiez l’empreinte publiée par Microsoft pour la langue et la version de votre ISO. Pour un lien Evaluation Center, laissez vide : TWT Deploy la calcule après le téléchargement.", "")
         };
         write!(html, r#"</div><div class="field"><label for="windows-sha">Empreinte SHA-256</label>
 <input id="windows-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false"

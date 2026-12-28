@@ -9,7 +9,7 @@ wanted=$(python3 "$(dirname -- "${BASH_SOURCE[0]}")/iso-share.py" wanted)
 
 if [[ "${PXE_SERVICE_MANAGER:-}" != systemd ]]; then
     [[ "$wanted" == off ]] && exit 0
-    echo 'ERREUR : le partage NFS demande PXE Tools installé par paquet, sans Docker.' >&2
+    echo 'ERREUR : pour utiliser le partage NFS, installez TWT Deploy par paquet.' >&2
     exit 1
 fi
 

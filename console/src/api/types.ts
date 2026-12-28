@@ -47,7 +47,7 @@ export type Section =
 
 /** `GET /admin/api/me` */
 export interface Me {
-  /** Nul pour un compte Authentik que PXE Tools ne gère pas encore : il n'a pas de jetons. */
+  /** Nul pour un compte Authentik que TWT Deploy ne gère pas encore : il n'a pas de jetons. */
   id: number | null;
   username: string;
   admin: boolean;
@@ -130,8 +130,8 @@ export interface AppareilResume {
 }
 
 /**
- * Ce que PXE Tools sait de la machine en ce moment, à part de son état. Aucun signal ne dit « en ligne ».
- * `waiting` : allumée dans le petit système de PXE Tools, elle attend une instruction jusqu’à `until`.
+ * Ce que TWT Deploy sait de la machine en ce moment, à part de son état. Aucun signal ne dit « en ligne ».
+ * `waiting` : allumée dans le petit système de TWT Deploy, elle attend une instruction jusqu’à `until`.
  * `offline` : l’attente est passée, ou elle n’a plus été vue depuis une heure.
  */
 export type Presence = { kind: "rescue" } | { kind: "waiting"; until: string } | { kind: "offline" };
@@ -1040,7 +1040,7 @@ export interface DetailTache extends Tache {
   network: { title: string; detail: string; failure: string | null } | null;
   retryable: boolean;
   redhat_token: boolean;
-  /** Le modèle dont la version attend un choix entre PXE Tools et Git. */
+  /** Le modèle dont la version attend un choix entre TWT Deploy et Git. */
   preset: string | null;
 }
 

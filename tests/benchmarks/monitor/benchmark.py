@@ -327,7 +327,7 @@ clear_env = no
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, nargs="?", default=SOURCE, help="checkout de PXE Tools")
+    parser.add_argument("source", type=Path, nargs="?", default=SOURCE, help="checkout de TWT Deploy")
     parser.add_argument("--nginx", default=shutil.which("nginx") or "/opt/homebrew/opt/nginx/bin/nginx")
     parser.add_argument("--fpm", default=shutil.which("php-fpm") or "/usr/sbin/php-fpm8.4")
     parser.add_argument("--rust", default=str(SOURCE / "server/target/release/pxe-tools-server"))
@@ -336,14 +336,14 @@ def main():
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
     if os.geteuid() == 0 or os.path.lexists("/etc/pxe-tools/db.conf"):
-        parser.error("Utiliser un compte sans privilèges sur un hôte de test sans db.conf PXE Tools.")
+        parser.error("Utiliser un compte sans privilèges sur un hôte de test sans db.conf TWT Deploy.")
     if args.seconds < 1 or not 1 <= args.clients <= 16 or not 1 <= args.rounds <= 9:
         parser.error("Durée d’au moins 1 s, 1 à 16 clients et 1 à 9 passages.")
     source = args.source.resolve()
     if not (source / "app/src/Controllers/MonitoringController.php").is_file():
-        parser.error("Checkout PXE Tools introuvable.")
+        parser.error("Checkout TWT Deploy introuvable.")
     if subprocess.check_output(["git", "-C", str(source), "status", "--porcelain"]).strip():
-        parser.error("Utiliser un checkout PXE Tools propre pour rendre le résultat reproductible.")
+        parser.error("Utiliser un checkout TWT Deploy propre pour rendre le résultat reproductible.")
     fixture_result = None
     results = []
     with tempfile.TemporaryDirectory(prefix="pxe-bench-", dir="/tmp") as temporary:

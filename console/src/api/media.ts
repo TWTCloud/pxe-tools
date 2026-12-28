@@ -1,4 +1,4 @@
-/** Ce qu’il faut pour donner un fichier Windows ou Red Hat à PXE Tools. Le serveur revérifie tout. */
+/** Ce qu’il faut pour donner un fichier Windows ou Red Hat à TWT Deploy. Le serveur revérifie tout. */
 import type { ImportMedia } from "./types.ts";
 
 export interface SaisieMedia {

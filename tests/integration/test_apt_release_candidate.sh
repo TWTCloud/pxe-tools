@@ -26,7 +26,7 @@ Package: $name
 Version: $version
 Architecture: amd64
 Maintainer: Fixture <fixture@example.invalid>
-Description: synthetic fixture, no PXE Tools application
+Description: synthetic fixture, no TWT Deploy application
 CONTROL
     dpkg-deb --build --root-owner-group "$dir" "$destination" >/dev/null
 }

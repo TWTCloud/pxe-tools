@@ -72,7 +72,7 @@ pub(super) fn page(
                 "Identité liée. Vous pouvez désormais vous connecter avec ce fournisseur.",
             )),
             ("identity", "linked-elsewhere") => Some(Notice::Error(
-                "Cette identité est déjà liée à un autre compte PXE Tools.",
+                "Cette identité est déjà liée à un autre compte TWT Deploy.",
             )),
             ("identity", "last-break-glass") => Some(Notice::Error(LAST_BREAK_GLASS)),
             ("identity", "wrong-password") => Some(Notice::Error(
@@ -134,7 +134,7 @@ fn render(
     }
     match &local {
         None if account.is_external() => html.push_str(r#"<section class="panel"><h2>Mot de passe</h2><p>Votre mot de passe et votre session sont gérés par Authentik.</p></section>"#),
-        Some(methods) if !methods.password => html.push_str(r#"<section class="panel"><h2>Mot de passe</h2><p>Votre compte se connecte par un fournisseur d’identité et n’a pas de mot de passe PXE Tools.</p></section>"#),
+        Some(methods) if !methods.password => html.push_str(r#"<section class="panel"><h2>Mot de passe</h2><p>Votre compte se connecte par un fournisseur d’identité et n’a pas de mot de passe TWT Deploy.</p></section>"#),
         Some(methods) if !sign_in.local_enabled() && !methods.break_glass => html.push_str(r#"<section class="panel"><h2>Mot de passe</h2><p>La connexion par mot de passe est réservée aux comptes de secours. Connectez-vous avec votre fournisseur d’identité.</p></section>"#),
         _ => write!(html, r#"<section class="panel"><h2>Mot de passe</h2>
 <form class="form-stack" method="post" action="{ROUTE}">
@@ -189,7 +189,7 @@ fn render(
                     html.push_str(" transmet vos groupes : une fois votre compte lié, vos droits seront ceux de vos groupes, recalculés à chaque connexion, et remplaceront vos droits actuels. Vous vous connecterez alors par ce fournisseur, plus par mot de passe.</p>");
                 }
             } else if !unlinked.is_empty() {
-                html.push_str("<p>Pour ajouter un fournisseur, connectez-vous avec lui depuis la page de connexion : PXE Tools vous donnera un code à transmettre à un administrateur, qui le liera à votre compte.</p>");
+                html.push_str("<p>Pour ajouter un fournisseur, connectez-vous avec lui depuis la page de connexion : TWT Deploy vous donnera un code à transmettre à un administrateur, qui le liera à votre compte.</p>");
             }
         }
         html.push_str("</section>");

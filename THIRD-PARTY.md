@@ -1,6 +1,6 @@
 # Inventaire des composants tiers
 
-PXE Tools est distribué sous GNU AGPL version 3 ; les composants tiers
+TWT Deploy est distribué sous GNU AGPL version 3 ; les composants tiers
 conservent leurs propres licences et conditions. Les notices et textes
 correspondants sont inclus sous `third_party/licenses/`. Pour les outils
 statiques, la distribution des binaires doit toujours être accompagnée de la
@@ -90,7 +90,7 @@ API.
 
 La [version 0.1.0 bêta 42](https://github.com/TWTCloud/twt-deploy/releases/tag/v0.1.0-beta42)
 fournit pour chaque image Docker un inventaire `docker-sources-<architecture>.json`
-avec la révision de PXE Tools, l’empreinte de configuration de l’image, les
+avec la révision de TWT Deploy, l’empreinte de configuration de l’image, les
 sources identifiées de Debian, des crates Rust et de s6-overlay, ainsi qu’un
 lien vers les utilitaires statiques. Les deux inventaires correspondent aux
 empreintes amd64 et arm64 de l’index GHCR de cette version.

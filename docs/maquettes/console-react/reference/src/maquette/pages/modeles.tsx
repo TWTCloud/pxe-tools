@@ -302,7 +302,7 @@ function Exporter({ m }: { m: Modele }) {
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>Exporter « {m.nom} »</LayerDialog.Title>
-      <LayerDialog.Description>{m.famille === "windows" ? "Pour le garder ou le reprendre sur un autre serveur PXE Tools." : "Pour le garder ou le reprendre sur un autre serveur PXE Tools. Le mot de passe n’y figure pas : il sera demandé à l’import."}</LayerDialog.Description>
+      <LayerDialog.Description>{m.famille === "windows" ? "Pour le garder ou le reprendre sur un autre serveur TWT Deploy." : "Pour le garder ou le reprendre sur un autre serveur TWT Deploy. Le mot de passe n’y figure pas : il sera demandé à l’import."}</LayerDialog.Description>
       <LayerDialog.Body>
         <pre tabIndex={0} aria-label="Contenu du modèle" className="m-0 max-h-80 overflow-y-auto rounded-lg break-all whitespace-pre-wrap bg-kumo-elevated p-3 font-mono text-xs leading-5 ring ring-kumo-hairline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">{texte}</pre>
         <div className="mt-3"><Button size="sm" variant="secondary" icon={CopyIcon} onClick={() => { void navigator.clipboard?.writeText(texte); annoncer("Modèle copié"); }}>Copier</Button></div>
@@ -347,7 +347,7 @@ function Importer({ fermer }: { fermer: () => void }) {
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>Importer un modèle</LayerDialog.Title>
-      <LayerDialog.Description>Choisissez un fichier exporté par PXE Tools, ou collez son contenu.</LayerDialog.Description>
+      <LayerDialog.Description>Choisissez un fichier exporté par TWT Deploy, ou collez son contenu.</LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <input ref={fichier} type="file" accept="application/json,.json" className="hidden" tabIndex={-1} aria-hidden="true" onChange={(e) => { void e.target.files?.[0]?.text().then(setTexte); }} />

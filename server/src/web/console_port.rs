@@ -199,7 +199,7 @@ impl State {
             }
         }
         println!(
-            "PXE Tools Rust HTTP/HTTPS ready on {address}:{} and {address}:{}",
+            "TWT Deploy Rust HTTP/HTTPS ready on {address}:{} and {address}:{}",
             self.http.port, self.active.port
         );
         Ok(())
@@ -235,7 +235,7 @@ impl State {
             Ok(sockets) => sockets,
             Err(error) => {
                 eprintln!("{error}");
-                return Ok(Err((StatusCode::CONFLICT, "Ce port ne peut pas être ouvert. Vérifiez qu’il est disponible sur les adresses de PXE Tools.")));
+                return Ok(Err((StatusCode::CONFLICT, "Ce port ne peut pas être ouvert. Vérifiez qu’il est disponible sur les adresses de TWT Deploy.")));
             }
         };
         for (address, socket) in sockets {
@@ -293,7 +293,7 @@ impl ConsolePort {
                 {
                     return Err(format!("Unable to listen on {address}: {error}").into());
                 }
-                eprintln!("Waiting for PXE Tools address {address}: {error}");
+                eprintln!("Waiting for TWT Deploy address {address}: {error}");
             }
         }
         Ok(())

@@ -16,21 +16,20 @@ jour → Canal de mise à jour**, select **Test**, and save. The console uses th
 suite for its own APT operations. Switching back to Stable keeps the installed
 version until a newer Stable becomes available.
 
-For command-line use, edit the existing PXE Tools source on the validation
+For command-line use, edit the existing APT source on the validation
 host. Use `test main` in the `.list` entry or `Suites: test` in the `.sources`
 file. Keep the approved signing key and the repository URL
-`https://packages.pxetools.com/apt/`. Configure a single PXE Tools suite in
-the system APT sources. Use the console selector to preserve ownership
+`https://packages.pxetools.com/apt/`. Configure a single suite for this repository in the system APT sources. Use the console selector to preserve ownership
 evidence for the source created by `setup`. [Signing key and setup](../README.md#apt-on-debian-13)
 
 ```sh
 sudo apt update
-apt list --all-versions pxe-tools
-sudo apt install "pxe-tools=VERSION"
+apt list --all-versions twt-deploy
+sudo apt install "twt-deploy=VERSION"
 ```
 
 Replace `VERSION` with the exact Debian candidate version. If you use the
-optional Ansible module, include `"pxe-tools-ansible=VERSION"` in the same
+optional Ansible module, include `"twt-deploy-ansible=VERSION"` in the same
 command. To return to Stable on the command line, restore `stable` in the
 source and refresh the package indexes. The console follows at its next check.
 Installing an older package requires an explicit decision and a separate
@@ -38,7 +37,7 @@ command.
 
 ### Source and console setting
 
-The console reads the suite of the PXE Tools source at each update check and
+The console reads the suite of the APT source at each update check and
 before each installation. The latest decision applies:
 
 | What happened | Channel used by the console |
@@ -46,7 +45,7 @@ before each installation. The latest decision applies:
 | Server installed from Test, or source edited to `test` | Test, from the next check |
 | Channel saved in the console | The saved channel, even if the source names the other suite |
 | Source edited again after that | The suite now in the source |
-| Source missing, or not recognized as the PXE Tools source | Unchanged; updates are reported as unavailable |
+| Source missing, or does not match the TWT Deploy repository | Unchanged; updates are reported as unavailable |
 
 The console never rewrites the source. `apt upgrade` run in a terminal always
 follows the source, whatever the console setting. When the channel changes, an

@@ -124,9 +124,9 @@ function DemarrageReseau() {
     <Section id="demarrage-reseau" commande={<Enregistrer change={change && !erreur && !erreurAnnonces && complet && v.interfaces.length > 0} surClic={() => setConfirmer(true)} />}>
       <div className="flex flex-col gap-5">
         <Radio.Group legend="Qui donne les adresses sur votre réseau ?" appearance="card" value={v.role} onValueChange={(r) => setV({ ...v, role: String(r) })}>
-          <Radio.Item value="proxy" label="Ma box ou mon routeur (conseillé)" description="Il garde ses réglages. PXE Tools indique seulement aux appareils comment démarrer." />
-          <Radio.Item value="externe" label="Un serveur DHCP déjà réglé pour le PXE" description="Il annonce lui-même PXE Tools aux appareils. PXE Tools envoie seulement les fichiers." />
-          <Radio.Item value="serveur" label="PXE Tools" description="Seulement s’il n’y a aucun autre serveur DHCP sur ce réseau." />
+          <Radio.Item value="proxy" label="Ma box ou mon routeur (conseillé)" description="Il garde ses réglages. TWT Deploy indique seulement aux appareils comment démarrer." />
+          <Radio.Item value="externe" label="Un serveur DHCP déjà réglé pour le PXE" description="Il annonce lui-même TWT Deploy aux appareils. TWT Deploy envoie seulement les fichiers." />
+          <Radio.Item value="serveur" label="TWT Deploy" description="Seulement s’il n’y a aucun autre serveur DHCP sur ce réseau." />
           <Radio.Item value="desactive" label="Personne : démarrage par le réseau désactivé" description="Pour découvrir la console sans toucher au réseau." />
         </Radio.Group>
         {v.role === "serveur" && (
@@ -157,7 +157,7 @@ function DemarrageReseau() {
         </Depliable>
       </div>
       <Confirmation ouvert={confirmer} fermer={() => setConfirmer(false)} titre="Changer le démarrage par le réseau ?" action="Changer"
-        texte={`${v.role === "desactive" ? "Les appareils ne pourront plus démarrer par le réseau. " : v.role === "serveur" ? "PXE Tools va distribuer les adresses du réseau. " : ""}La console redémarre pour appliquer ce réglage : elle est coupée environ une minute.`} surAction={appliquer} />
+        texte={`${v.role === "desactive" ? "Les appareils ne pourront plus démarrer par le réseau. " : v.role === "serveur" ? "TWT Deploy va distribuer les adresses du réseau. " : ""}La console redémarre pour appliquer ce réglage : elle est coupée environ une minute.`} surAction={appliquer} />
     </Section>
   );
 }
@@ -172,8 +172,8 @@ function MisesAJour() {
   ];
   return (
     <Section id="mises-a-jour" corps="p-0">
-      <Ligne titre="PXE Tools 0.1.0 bêta 49" texte="À jour. Dernière recherche hier à 04:00.">
-        <Button size="sm" variant="secondary" onClick={() => annoncer("PXE Tools est à jour")}>Rechercher</Button>
+      <Ligne titre="TWT Deploy 0.1.0 bêta 49" texte="À jour. Dernière recherche hier à 04:00.">
+        <Button size="sm" variant="secondary" onClick={() => annoncer("TWT Deploy est à jour")}>Rechercher</Button>
       </Ligne>
       <Ligne titre="Versions proposées" texte={canal === "stable" ? "Seulement les versions éprouvées." : "Les nouveautés en avance, avec plus de risques de panne."}>
         <Select aria-label="Versions proposées" size="sm" value={canal} onValueChange={(v) => { setCanal(String(v)); annoncer("Réglage enregistré"); }} items={{ stable: "Stables", test: "De test" }} />
@@ -300,7 +300,7 @@ function Acces() {
   const derriereProxy = montrer.includes("console-proxy");
   const [occupe, setOccupe] = useState(false);
   const [essai, setEssai] = useState<string | null>(null);
-  const [certificat, setCertificat] = useState("Créé par PXE Tools. Le navigateur affiche un avertissement la première fois.");
+  const [certificat, setCertificat] = useState("Créé par TWT Deploy. Le navigateur affiche un avertissement la première fois.");
   const [fenetre, setFenetre] = useState(false);
   const [source, setSource] = useState("letsencrypt");
   const [domaine, setDomaine] = useState("");
@@ -350,7 +350,7 @@ function Acces() {
           <LayerDialog.Body>
             <div className="flex flex-col gap-5">
               <Radio.Group legend="D’où vient le certificat ?" value={source} onValueChange={(v) => setSource(String(v))}>
-                <Radio.Item value="letsencrypt" label="Let’s Encrypt, gratuit et renouvelé tout seul" />
+                <Radio.Item value="letsencrypt" label="Let’s Encrypt, avec renouvellement automatique" />
                 <Radio.Item value="prive" label="L’autorité de mon entreprise (ACME)" />
                 <Radio.Item value="fichier" label="J’ai déjà un certificat" />
               </Radio.Group>
@@ -413,7 +413,7 @@ function MenuDemarrage() {
       <Ligne titre="Proposer iPXE dans le menu" texte="Pour les personnes qui utilisent déjà leurs propres scripts de démarrage.">
         <Switch size="sm" aria-label="Proposer iPXE dans le menu" checked={ipxe} onCheckedChange={(x) => { setIpxe(x); annoncer("Réglage enregistré"); }} />
       </Ligne>
-      <Ligne titre="Clé Secure Boot" texte="Secure Boot vérifie que le système démarré est de confiance. Cette clé prouve que PXE Tools l’est.">
+      <Ligne titre="Clé Secure Boot" texte="Secure Boot vérifie que le système démarré est de confiance. Cette clé prouve que TWT Deploy l’est.">
         <Button size="sm" variant="secondary-destructive" onClick={() => setCle(true)}>Renouveler…</Button>
       </Ligne>
       <Confirmation ouvert={cle} fermer={() => setCle(false)} danger titre="Renouveler la clé Secure Boot ?" texte="Les appareils qui utilisent la clé actuelle devront accepter la nouvelle, une fois, devant leur écran. À faire seulement si la clé a pu être copiée." action="Renouveler la clé" surAction={() => annoncer("Clé renouvelée", "Elle servira au prochain démarrage par le réseau.")} />
@@ -446,8 +446,8 @@ function Danger() {
   return (
     <Section id="danger" corps="p-0">
       <Ligne titre="Effacer l’inventaire" texte="Oublie tous les appareils et leur historique. Vos comptes, réglages et modèles sont conservés."><Button size="sm" variant="secondary-destructive" onClick={() => ouvrir("inventaire")}>Effacer l’inventaire…</Button></Ligne>
-      <Ligne titre="Réinitialiser PXE Tools" texte="Efface tout : appareils, systèmes, modèles, comptes, réglages et clé Secure Boot."><Button size="sm" variant="secondary-destructive" onClick={() => ouvrir("tout")}>Réinitialiser…</Button></Ligne>
-      <Confirmation ouvert={fenetre !== null} fermer={() => setFenetre(null)} danger bloque={saisie !== "REINITIALISER"} titre={fenetre === "tout" ? "Réinitialiser PXE Tools ?" : "Effacer l’inventaire ?"} action={fenetre === "tout" ? "Tout réinitialiser" : "Effacer l’inventaire"}
+      <Ligne titre="Réinitialiser TWT Deploy" texte="Efface tout : appareils, systèmes, modèles, comptes, réglages et clé Secure Boot."><Button size="sm" variant="secondary-destructive" onClick={() => ouvrir("tout")}>Réinitialiser…</Button></Ligne>
+      <Confirmation ouvert={fenetre !== null} fermer={() => setFenetre(null)} danger bloque={saisie !== "REINITIALISER"} titre={fenetre === "tout" ? "Réinitialiser TWT Deploy ?" : "Effacer l’inventaire ?"} action={fenetre === "tout" ? "Tout réinitialiser" : "Effacer l’inventaire"}
         texte={fenetre === "tout" ? <>Tout sera perdu, y compris votre compte, et le démarrage par le réseau sera coupé. Pour recommencer, il faudra le code que <span className="donnee">sudo pxe-tools setup</span> affiche sur le serveur.</> : `${total} appareils et leur historique seront oubliés. Ils réapparaîtront un par un s’ils démarrent à nouveau par le réseau.`}
         surAction={() => { changerParc("vide"); if (fenetre === "tout") aller("/init/reinitialisation"); else { aller("/"); annoncer("Inventaire effacé"); } }}>
         <Input label={<>Saisissez <MotACopier mot="REINITIALISER" /> pour confirmer</>} value={saisie} onChange={(e) => setSaisie(e.target.value)} autoComplete="off" spellCheck={false} />

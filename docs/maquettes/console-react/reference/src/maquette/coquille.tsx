@@ -45,9 +45,9 @@ function MenuLateral() {
   return (
     <Sidebar aria-label="Menu principal">
       <Sidebar.Header>
-        <a href={lien("/")} aria-label="PXE Tools, accueil" className="flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-1 text-kumo-default no-underline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
+        <a href={lien("/")} aria-label="TWT Deploy, accueil" className="flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-1 text-kumo-default no-underline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
           <img src={marque} alt="" className="size-6 shrink-0" />
-          <span className="truncate text-[15px] font-semibold tracking-[-0.01em] transition-opacity duration-(--sidebar-animation-duration) group-data-[state=collapsed]/sidebar:opacity-0">PXE Tools</span>
+          <span className="truncate text-[15px] font-semibold tracking-[-0.01em] transition-opacity duration-(--sidebar-animation-duration) group-data-[state=collapsed]/sidebar:opacity-0">TWT Deploy</span>
         </a>
         {isMobile && <Sidebar.Close aria-label="Fermer le menu" className="ml-auto" />}
       </Sidebar.Header>

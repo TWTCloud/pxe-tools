@@ -1,4 +1,4 @@
--- Schema initial — PXE Tools admin DB
+-- Schema initial — TWT Deploy admin DB
 -- Idempotent : utilisable en CREATE TABLE IF NOT EXISTS via wrapper Python/PHP au déploiement
 
 PRAGMA foreign_keys = ON;
@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS dhcp_reservations (
     UNIQUE(interface, subnet, address)
 );
 
--- Serveurs que PXE Tools n'a pas installés. Jamais dans `machines`, dont les lignes reçoivent
+-- Serveurs que TWT Deploy n'a pas installés. Jamais dans `machines`, dont les lignes reçoivent
 -- les ordres de démarrage réseau et d'effacement. AUTOINCREMENT : les tâches et les codes
 -- portent cet identifiant, qui ne doit pas désigner un autre serveur après un retrait.
 CREATE TABLE IF NOT EXISTS remote_hosts (

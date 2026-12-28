@@ -51,7 +51,7 @@ impl Role {
         match self {
             Self::Proxy => "Garder mon DHCP et ajouter le démarrage PXE",
             Self::External => "Garder mon DHCP déjà configuré pour PXE",
-            Self::Server => "Confier le DHCP et le démarrage PXE à PXE Tools",
+            Self::Server => "Confier le DHCP et le démarrage PXE à TWT Deploy",
             Self::Console => "Tester la console",
         }
     }
@@ -90,7 +90,7 @@ impl Network {
             _ => {
                 return Err((
                     "network-mode",
-                    "Choisissez comment PXE Tools doit fonctionner avec votre réseau.",
+                    "Choisissez comment TWT Deploy doit fonctionner avec votre réseau.",
                 ))
             }
         };
@@ -132,12 +132,12 @@ impl Network {
         if custom_client_subnet && (links.len() != 1 || role == Role::Server) {
             return Err((
                 "pxe_subnet",
-                "Le sous-réseau personnalisé s’applique à une seule interface. Avec le serveur DHCP de PXE Tools, utilisez le réseau de son adresse fixe.",
+                "Le sous-réseau personnalisé s’applique à une seule interface. Avec le serveur DHCP de TWT Deploy, utilisez le réseau de son adresse fixe.",
             ));
         }
         if links.len() > 1 {
             if role == Role::Server {
-                return Err(("network-addresses", "Sélectionnez une seule interface pour le serveur DHCP de PXE Tools."));
+                return Err(("network-addresses", "Sélectionnez une seule interface pour le serveur DHCP de TWT Deploy."));
             }
             if !boot_networks::valid(&links) {
                 return Err((
@@ -898,7 +898,7 @@ fn render_network_form(
     };
     let mut html = format!(
         r#"<form class="form-stack wizard-network-form" method="post" action="{action}" data-network-form{described_by}>
-<fieldset id="network-mode" class="form-stack network-modes" aria-describedby="network-dhcp-help"><legend>Rôle de PXE Tools</legend>
+<fieldset id="network-mode" class="form-stack network-modes" aria-describedby="network-dhcp-help"><legend>Rôle de TWT Deploy</legend>
 <p id="network-dhcp-help" class="muted">Le DHCP attribue automatiquement des adresses IP aux appareils.</p>"#,
     );
     let current_role = plan.map_or(Role::Proxy, |saved| saved.role);
@@ -906,12 +906,12 @@ fn render_network_form(
         (
             "proxy",
             Role::Proxy,
-            "Votre routeur ou serveur DHCP conserve ses réglages. PXE Tools indique aux appareils comment démarrer.",
+            "Votre routeur ou serveur DHCP conserve ses réglages. TWT Deploy indique aux appareils comment démarrer.",
         ),
         (
             "external",
             Role::External,
-            "Votre DHCP doit annoncer l’adresse du serveur PXE et le fichier de démarrage. PXE Tools héberge les fichiers.",
+            "Votre DHCP doit annoncer l’adresse du serveur PXE et le fichier de démarrage. TWT Deploy héberge les fichiers.",
         ),
         (
             "server",
@@ -1113,10 +1113,10 @@ fn advanced_network(
     let proxy_invalid = invalid("dhcp_proxy_cidr");
     write!(html, r#"<details class="network-advanced" data-network-advanced{open}>
 <summary>Réglages avancés de démarrage</summary>
-<p class="muted network-details" data-network-scope-note hidden>Sélectionnez une seule interface pour régler sa portée PXE. Avec plusieurs interfaces, PXE Tools utilise le sous-réseau de chacune.</p>
+<p class="muted network-details" data-network-scope-note hidden>Sélectionnez une seule interface pour régler sa portée PXE. Avec plusieurs interfaces, TWT Deploy utilise le sous-réseau de chacune.</p>
 <fieldset class="form-stack network-details" data-network-scope>
 <legend>Réseau des appareils autorisés</legend>
-<p class="muted">PXE Tools déduit le réseau de l’interface choisie. Personnalisez-le pour contrôler quels appareils peuvent accéder aux menus et aux configurations d’installation.</p>
+<p class="muted">TWT Deploy déduit le réseau de l’interface choisie. Personnalisez-le pour contrôler quels appareils peuvent accéder aux menus et aux configurations d’installation.</p>
 <label class="check-label"><input type="checkbox" name="custom_client_subnet" value="yes"{checked}><span>Indiquer un autre sous-réseau</span></label>
 <div class="field" data-custom-client-subnet>
 <label for="pxe_subnet">Sous-réseau autorisé</label>

@@ -1,7 +1,7 @@
 # AlmaLinux, Rocky Linux et Fedora sur les appareils
 
 Plan du 25 décembre 2026 sur `main` (`a2e45a6`). Il s'agit des systèmes installés
-par PXE Tools. Le serveur PXE Tools hébergé sur ces distributions fait l'objet d'un
+par TWT Deploy. Le serveur TWT Deploy hébergé sur ces distributions fait l'objet d'un
 plan séparé (PR 439).
 
 Établi par lecture du code, des sources d'Anaconda et des index officiels. Rien n'a

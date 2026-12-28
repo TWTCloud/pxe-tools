@@ -20,7 +20,7 @@ $contentRender = function () use ($job, $diagnosis, $nonce, $missingConsent, $id
 <?php endif; ?>
 <?php if ($nonce !== null): ?>
 <h3>Arrêter temporairement nginx.service</h3>
-<p>Le service <strong>nginx.service</strong> occupe l’adresse nécessaire à PXE Tools. Son arrêt interrompra tous les sites et services qu’il dessert. Ses fichiers et son démarrage automatique seront conservés : il peut redémarrer au prochain démarrage de l’hôte.</p>
+<p>Le service <strong>nginx.service</strong> occupe l’adresse nécessaire à TWT Deploy. Son arrêt interrompra tous les sites et services qu’il dessert. Ses fichiers et son démarrage automatique seront conservés : il peut redémarrer au prochain démarrage de l’hôte.</p>
 <form method="post" action="/init/port-80">
 <input type="hidden" name="preview" value="<?= View::e($nonce) ?>">
 <label><input type="checkbox" name="confirm_stop_nginx" value="1" required> Je confirme l’arrêt temporaire de nginx.service et l’interruption des sites qu’il dessert.</label>

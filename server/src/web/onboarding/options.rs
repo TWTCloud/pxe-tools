@@ -317,9 +317,9 @@ pub(super) fn page(
 <details id="wizard-git-private"{private_open}>
 <summary>Donner accès à un dépôt privé</summary>
 <div class="form-stack">
-<p>PXE Tools se connecte depuis son serveur. Votre session GitHub dans le navigateur ne lui donne pas accès au dépôt.</p>
+<p>TWT Deploy se connecte depuis son serveur. Votre session GitHub dans le navigateur ne lui donne pas accès au dépôt.</p>
 <ol>
-<li>Munissez-vous de la clé SSH publique du serveur PXE Tools. <a href="https://github.com/TWTCloud/twt-deploy/blob/main/docs/git-private-access.md" target="_blank" rel="noopener noreferrer">Préparer la clé sur le serveur</a>.</li>
+<li>Munissez-vous de la clé SSH publique du serveur TWT Deploy. <a href="https://github.com/TWTCloud/twt-deploy/blob/main/docs/git-private-access.md" target="_blank" rel="noopener noreferrer">Préparer la clé sur le serveur</a>.</li>
 <li>Dans le dépôt GitHub, ouvrez <strong>Settings → Deploy keys → Add deploy key</strong>. Collez la clé publique et laissez l’accès en écriture décoché. <a id="wizard-git-deploy-keys" target="_blank" rel="noopener noreferrer" hidden>Ouvrir les clés de déploiement de ce dépôt</a></li>
 <li>Sur la page du dépôt, ouvrez <strong>Code → SSH</strong> et collez cette adresse dans le champ URL. <button id="wizard-git-use-ssh" type="button" class="button--quiet" hidden>Utiliser l’adresse SSH de ce dépôt</button> Puis cliquez sur <strong>Vérifier le dépôt</strong>.</li>
 </ol>

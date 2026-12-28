@@ -14,7 +14,7 @@ import { lien } from "../route.ts";
 import { Attente, Ligne, Section } from "./communs.tsx";
 
 const EN_COURS: PhaseMiseAJour[] = ["queued", "checking", "install_queued", "installing", "reboot_queued", "rebooting"];
-const PAQUETS: Record<string, string> = { "pxe-tools": "PXE Tools", "pxe-tools-ansible": "Module Ansible" };
+const PAQUETS: Record<string, string> = { "pxe-tools": "TWT Deploy", "pxe-tools-ansible": "Module Ansible" };
 
 export const enCours = (phase: PhaseMiseAJour) => EN_COURS.includes(phase);
 
@@ -38,7 +38,7 @@ function Paquets() {
   // Ajusté pendant le rendu : la cadence découle de la dernière réponse.
   if (etat && enCours(etat.phase) !== suivi) setSuivi(enCours(etat.phase));
   if (erreur instanceof ErreurApi && erreur.statut === 404)
-    return <Ligne titre="PXE Tools" texte="Cette installation ne se met pas à jour par les paquets : remplacez son image de conteneur." />;
+    return <Ligne titre="TWT Deploy" texte="Cette installation ne se met pas à jour par les paquets : remplacez son image de conteneur." />;
   if (!etat) return <Attente erreur={erreur} />;
   return <EtatPaquets etat={etat} />;
 }
@@ -55,7 +55,7 @@ export function EtatPaquets({ etat }: { etat: EtatMisesAJour }) {
   return (
     <>
       <Ligne
-        titre={`PXE Tools ${etat.installed["pxe-tools"] ?? ""}`}
+        titre={`TWT Deploy ${etat.installed["pxe-tools"] ?? ""}`}
         texte={<><span role="status">{etat.message}</span> {derniereRecherche(etat.checked_at)}</>}
       >
         <span className="flex flex-wrap items-center gap-2">

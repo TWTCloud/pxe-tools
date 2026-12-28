@@ -137,7 +137,7 @@ Administrateur sauf mention.
 - [x] Délai d'inactivité libre, de 1 à 480 minutes (`settings.rs`)
 - [x] Certificat et clé, ACME complet, retour au certificat de l'instance (`certificates.rs`)
 - [x] Port de la console : essai de deux minutes, confirmer, annuler (`console_port.rs`)
-- [x] Mise à jour de PXE Tools : revue, installation, recherche automatique, redémarrage requis, blocages
+- [x] Mise à jour de TWT Deploy : revue, installation, recherche automatique, redémarrage requis, blocages
       (`updates.rs`)
 - [x] Ansible : module, compte SSH, clés, playbooks, webhook, publication GitHub, approbation des sources
       (`ansible_settings.rs`)

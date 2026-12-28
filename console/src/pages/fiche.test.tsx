@@ -79,7 +79,7 @@ test("une_demande_d_inventaire_non_transmise_est_dite", () => {
   const inventaire: FicheAppareil = { ...calme, display_state: "inventaire", pending_request: { kind: "rediscover", phase: "failed", job_id: null, cancellable: false } };
 
   expect(rendre(inventaire)).toContain("Elle n’a pas pu être transmise");
-  expect(rendre({ ...inventaire, pending_request: { ...inventaire.pending_request!, phase: "sent" } })).toContain("PXE Tools lit le matériel");
+  expect(rendre({ ...inventaire, pending_request: { ...inventaire.pending_request!, phase: "sent" } })).toContain("TWT Deploy lit le matériel");
 });
 
 test("un_disque_dit_le_nom_court_du_systeme", () => {

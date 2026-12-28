@@ -211,14 +211,14 @@ type Ton = "success" | "error" | "warning" | "neutral";
 
 export const ETATS: Record<EtatAppareil, { libelle: string; ton: Ton; actif?: boolean; explication: string }> = {
   attendu: { libelle: "Jamais démarré", ton: "neutral", explication: "Déclaré à la main. Il apparaîtra au complet dès son premier démarrage par le réseau." },
-  inventaire: { libelle: "Inventaire en cours", ton: "neutral", actif: true, explication: "PXE Tools lit le matériel. Cela prend une à deux minutes." },
+  inventaire: { libelle: "Inventaire en cours", ton: "neutral", actif: true, explication: "TWT Deploy lit le matériel. Cela prend une à deux minutes." },
   pret: { libelle: "Prêt à installer", ton: "neutral", explication: "Le matériel est connu. Vous pouvez choisir un système." },
   programmee: { libelle: "Installation programmée", ton: "warning", explication: "L’installation commencera au prochain démarrage par le réseau." },
   installation: { libelle: "Installation en cours", ton: "neutral", actif: true, explication: "L’appareil reçoit son système." },
-  installe: { libelle: "Installé", ton: "success", explication: "Un système a été installé par PXE Tools." },
+  installe: { libelle: "Installé", ton: "success", explication: "Un système a été installé par TWT Deploy." },
   echec: { libelle: "Échec", ton: "error", explication: "La dernière opération n’est pas allée au bout." },
-  effacement: { libelle: "Effacement en cours", ton: "neutral", actif: true, explication: "PXE Tools efface les disques demandés. Cela ne s’annule pas." },
-  diagnostic: { libelle: "Test en cours", ton: "neutral", actif: true, explication: "PXE Tools vérifie les disques." },
+  effacement: { libelle: "Effacement en cours", ton: "neutral", actif: true, explication: "TWT Deploy efface les disques demandés. Cela ne s’annule pas." },
+  diagnostic: { libelle: "Test en cours", ton: "neutral", actif: true, explication: "TWT Deploy vérifie les disques." },
   inconnu: { libelle: "Résultat inconnu", ton: "warning", explication: "Le suivi a été clôturé avant la fin. Vérifiez l’écran de l’appareil, puis indiquez son état." },
   aInventorier: { libelle: "À inventorier", ton: "warning", explication: "Vu sur le réseau, mais son matériel n’a pas été relevé. Refaites l’inventaire." },
 };

@@ -59,7 +59,7 @@ function Rien({ a }: { a: FicheAppareil }) {
   const moi = useMoi();
   return (
     <Page>
-      <EnTete titre="Aucune opération à suivre" texte={a.display_state === "inventaire" ? "PXE Tools relit le matériel de l’appareil. Il sera prêt à installer dans une à deux minutes." : `Aucune opération n’est prévue sur ${nomAppareil(a)}.`}
+      <EnTete titre="Aucune opération à suivre" texte={a.display_state === "inventaire" ? "TWT Deploy relit le matériel de l’appareil. Il sera prêt à installer dans une à deux minutes." : `Aucune opération n’est prévue sur ${nomAppareil(a)}.`}
         actions={<>
           <LinkButton href={lien(`/appareils/${a.id}`)} variant="secondary">Voir la fiche</LinkButton>
           {estInstallable(a) && peut(moi, "deployments.write") && <LinkButton href={lien(`/appareils/${a.id}/installer`)} variant="primary">Installer un système</LinkButton>}
@@ -152,7 +152,7 @@ export function VueSuivi({ suivi: s, fiche: a, erreur }: { suivi: SuiviAction; f
         ouvert={fenetre === "cloturer"} fermer={() => setFenetre(null)} titre="Clôturer le suivi ?" action="Clôturer le suivi" danger
         texte={s.outcome === "pending" && s.kind === "wipe"
           ? "L’effacement n’a pas commencé. Si vous clôturez, l’appareil ne sera pas effacé à son prochain démarrage."
-          : <>PXE Tools cessera d’attendre des nouvelles de l’appareil. <strong className="font-medium text-kumo-default">Cela n’arrête pas l’opération</strong> : elle peut continuer sur l’appareil. Allez d’abord voir son écran.</>}
+          : <>TWT Deploy cessera d’attendre des nouvelles de l’appareil. <strong className="font-medium text-kumo-default">Cela n’arrête pas l’opération</strong> : elle peut continuer sur l’appareil. Allez d’abord voir son écran.</>}
         surAction={() => source.cloturerSuivi(s.id).then(() => {
           annoncer("Suivi clôturé", s.device.name, "default");
           invalider();
@@ -273,14 +273,14 @@ function Maintenant({ s, a, systeme, agir }: { s: SuiviAction; a: FicheAppareil;
         <LinkButton href={lien(fiche)} variant="ghost">Voir la fiche</LinkButton>
         {journaux}
       </>}>
-        <p className="m-0">PXE Tools ne sait pas comment l’opération s’est terminée. Regardez l’écran {de(nom)}. Si l’appareil annonce lui-même la fin, elle sera enregistrée.</p>
+        <p className="m-0">TWT Deploy ne sait pas comment l’opération s’est terminée. Regardez l’écran {de(nom)}. Si l’appareil annonce lui-même la fin, elle sera enregistrée.</p>
       </Bloc>
     );
   }
 
   return (
     <Bloc titre="Opération annulée" actions={<><LinkButton href={lien(fiche)} variant="secondary">Voir la fiche</LinkButton>{journaux}</>}>
-      <p className="m-0">PXE Tools n’attend plus de signal de l’appareil.</p>
+      <p className="m-0">TWT Deploy n’attend plus de signal de l’appareil.</p>
     </Bloc>
   );
 }

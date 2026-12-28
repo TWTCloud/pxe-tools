@@ -199,7 +199,7 @@ export function VueAppareils({ moi, donnees, erreur, vue, changer, aide, actuali
       <EnTete
         titre="Appareils"
         etiquette={<BoutonDoc surClic={aide}>Comment ça marche ?</BoutonDoc>}
-        texte="Les ordinateurs que PXE Tools a vus sur le réseau. Démarrez-en un par le réseau : il s’ajoute ici tout seul."
+        texte="Les ordinateurs que TWT Deploy a vus sur le réseau. Démarrez-en un par le réseau : il s’ajoute ici tout seul."
         actions={ajouter && (
           <Button variant="primary" icon={PlusIcon} onClick={() => aller("/appareils?ajouter=1")}>
             Ajouter un appareil
@@ -519,7 +519,7 @@ function AucunAppareil({ surAide, ajouter }: { surAide: () => void; ajouter: boo
         <Empty
           icon={<DesktopTowerIcon size={40} className="text-kumo-subtle" />}
           title="Aucun appareil pour le moment"
-          description="Démarrez un ordinateur par le réseau : PXE Tools le reconnaît, lit son matériel et l’ajoute ici."
+          description="Démarrez un ordinateur par le réseau : TWT Deploy le reconnaît, lit son matériel et l’ajoute ici."
           contents={
             <div className="flex flex-wrap justify-center gap-2">
               <Button variant="primary" onClick={surAide}>Voir comment faire</Button>

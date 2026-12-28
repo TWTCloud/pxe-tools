@@ -77,7 +77,7 @@ impl AddressEvents {
     pub(super) async fn watch(self, site: Arc<Site>) {
         loop {
             if let Err(error) = self.changed().await {
-                eprintln!("PXE Tools address notifications stopped: {error}");
+                eprintln!("TWT Deploy address notifications stopped: {error}");
                 return;
             }
             let address_site = site.clone();
@@ -88,11 +88,11 @@ impl AddressEvents {
             {
                 Ok(Ok(addresses)) => addresses,
                 Ok(Err(error)) => {
-                    eprintln!("Unable to refresh PXE Tools addresses: {error}");
+                    eprintln!("Unable to refresh TWT Deploy addresses: {error}");
                     continue;
                 }
                 Err(error) => {
-                    eprintln!("PXE Tools address inspection stopped: {error}");
+                    eprintln!("TWT Deploy address inspection stopped: {error}");
                     return;
                 }
             };

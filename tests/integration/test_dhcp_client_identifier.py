@@ -25,7 +25,7 @@ SECOND = b'\xff\x00\x00\x00\x01\x00\x02\x00\x00\xab\x11' + bytes(8)
 
 
 def server_directives():
-    """The dnsmasq lines PXE Tools generates for its integrated DHCP server."""
+    """The dnsmasq lines TWT Deploy generates for its integrated DHCP server."""
     sys.path.insert(0, str(SCRIPTS))
     spec = importlib.util.spec_from_file_location('boot_network_files', SCRIPTS / 'boot-network-files.py')
     module = importlib.util.module_from_spec(spec)

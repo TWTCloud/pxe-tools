@@ -21,7 +21,7 @@ export function Suivi({ appareil: a }: { appareil: Appareil }) {
   if (!installation)
     return (
       <Page>
-        <EnTete titre="Aucune installation à suivre" texte={a.etat === "inventaire" ? "PXE Tools relit le matériel de l’appareil. Il sera prêt à installer après son redémarrage et une à deux minutes de lecture." : `Aucune installation n’est prévue sur ${nomAppareil(a)}.`}
+        <EnTete titre="Aucune installation à suivre" texte={a.etat === "inventaire" ? "TWT Deploy relit le matériel de l’appareil. Il sera prêt à installer après son redémarrage et une à deux minutes de lecture." : `Aucune installation n’est prévue sur ${nomAppareil(a)}.`}
           actions={<>
             <LinkButton href={lien(`/appareils/${a.id}`)} variant="secondary">Voir la fiche</LinkButton>
             {a.etat === "pret" && <LinkButton href={lien(`/appareils/${a.id}/installer`)} variant="primary">Installer un système</LinkButton>}
@@ -77,7 +77,7 @@ export function Suivi({ appareil: a }: { appareil: Appareil }) {
 
       <ConfirmerAnnulation ouvert={fenetre === "annuler"} fermer={() => setFenetre(null)} surAction={() => { annulerInstallation(a.id); aller(`/appareils/${a.id}`); annoncer("Installation annulée", "Rien n’a été modifié sur l’appareil."); }} />
       <Confirmation ouvert={fenetre === "cloturer"} fermer={() => setFenetre(null)} titre="Clôturer le suivi ?" action="Clôturer le suivi" danger
-        texte={<>PXE Tools cessera d’attendre des nouvelles de l’appareil. <strong className="font-medium text-kumo-default">Cela n’arrête pas l’installation</strong> : elle peut continuer sur l’appareil, et son résultat sera enregistré s’il arrive. Allez d’abord voir son écran.</>}
+        texte={<>TWT Deploy cessera d’attendre des nouvelles de l’appareil. <strong className="font-medium text-kumo-default">Cela n’arrête pas l’installation</strong> : elle peut continuer sur l’appareil, et son résultat sera enregistré s’il arrive. Allez d’abord voir son écran.</>}
         surAction={() => { cloturer(a.id); annoncer("Suivi clôturé", nomAppareil(a), "default"); }} />
     </Page>
   );
@@ -165,7 +165,7 @@ function Maintenant({ a, i, systeme }: { a: Appareil; i: Installation; systeme: 
   }
   return (
     <Bloc titre="Suivi clôturé" actions={<><ChoixApresCloture a={a} /><LinkButton href={lien(`/appareils/${a.id}`)} variant="ghost">Voir la fiche</LinkButton></>}>
-      <p className="m-0">PXE Tools ne sait pas comment cette installation s’est terminée. Regardez l’écran {de(nom)}, puis indiquez ce que vous y voyez. Si l’appareil annonce lui-même la fin, elle sera enregistrée.</p>
+      <p className="m-0">TWT Deploy ne sait pas comment cette installation s’est terminée. Regardez l’écran {de(nom)}, puis indiquez ce que vous y voyez. Si l’appareil annonce lui-même la fin, elle sera enregistrée.</p>
     </Bloc>
   );
 }

@@ -45,7 +45,7 @@ export function Verification({ configuration }: { configuration: Configuration }
   };
 
   return (
-    <Carte titre="Vérifiez, puis appliquez" texte={reseau ? "PXE Tools commencera à répondre aux appareils de votre réseau." : "Votre réseau ne change pas."}>
+    <Carte titre="Vérifiez, puis appliquez" texte={reseau ? "TWT Deploy commencera à répondre aux appareils de votre réseau." : "Votre réseau ne change pas."}>
       {avis && <Banner role="alert" className="mb-5" variant={avis.ton} title={avis.titre} description={avis.texte} {...(avis.reseau ? { action: <LinkButton href="/init/network?usage=reseau" variant="secondary" size="sm">Revoir le réseau</LinkButton> } : {})} />}
       <dl className="m-0 overflow-hidden rounded-xl ring ring-kumo-hairline">
         <Valeur libelle="Usage">{reseau ? "Installer des appareils par le réseau" : "Découvrir la console d’abord"}</Valeur>
@@ -101,7 +101,7 @@ function Adresses({ reseau: { role, dhcp } }: { reseau: ReseauGarde }) {
   if (role !== "server" || !dhcp) return "Données par votre box ou routeur";
   return (
     <>
-      Données par PXE Tools, de <span className="donnee">{dhcp.first}</span> à <span className="donnee">{dhcp.last}</span>
+      Données par TWT Deploy, de <span className="donnee">{dhcp.first}</span> à <span className="donnee">{dhcp.last}</span>
       {dhcp.gateway && <span className="block">Passerelle <span className="donnee">{dhcp.gateway}</span></span>}
       {dhcp.dns && <span className="block">DNS {dhcp.dns.split(" ").map((ip, i) => <span key={ip}>{i > 0 && ", "}<span className="donnee">{ip}</span></span>)}</span>}
     </>

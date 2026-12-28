@@ -192,7 +192,7 @@ async fn run(config: &Path) -> Result<(), ErrorBox> {
     let address_events = match address_events::AddressEvents::subscribe() {
         Ok(events) => Some(events),
         Err(error) => {
-            eprintln!("Unable to observe PXE Tools address changes: {error}");
+            eprintln!("Unable to observe TWT Deploy address changes: {error}");
             None
         }
     };

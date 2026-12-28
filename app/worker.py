@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PXE Tools — worker daemon multi-job.
+TWT Deploy — worker daemon multi-job.
 
 Deux types de jobs traités :
 
@@ -1149,7 +1149,7 @@ def _push_preset_repository(log_lines: list[str]) -> None:
 def run_preset_push_github(job: dict) -> None:
     """Pousse un preset (JSON dump du row DB) dans le dossier déclaré par le
     profil, ou host_vars en mode historique, pour une restauration si l'outil
-    PXE Tools est reset. Le slug est dérivé de presets.name."""
+    TWT Deploy est reset. Le slug est dérivé de presets.name."""
     job_id = job["id"]
     job_type = job["job_type"]
 
@@ -1224,7 +1224,7 @@ def run_preset_push_github(job: dict) -> None:
         if not matches:
             return
         update_init_job(job_id, progress_percent=50, updated_at=now())
-        _commit_document(rel_path, outgoing, f"preset: backup {slug} from PXE Tools", log_lines, names=owner_names)
+        _commit_document(rel_path, outgoing, f"preset: backup {slug} from TWT Deploy", log_lines, names=owner_names)
         update_init_job(job_id, progress_percent=80, updated_at=now())
         flush_log()
 
@@ -1268,7 +1268,7 @@ def run_preset_delete_github(job: dict) -> None:
         _pull_preset_repository(log_lines)
         _verify_repository_remote(push=True)
         rel_path = f"{_preset_relative_directory()}/{slug}.json"
-        _commit_document(rel_path, None, f"preset: remove {slug} from PXE Tools", log_lines)
+        _commit_document(rel_path, None, f"preset: remove {slug} from TWT Deploy", log_lines)
         _push_preset_repository(log_lines)
         update_init_job(job_id, status="success", ended_at=now(), updated_at=now(),
                         progress_percent=100, message=f"Modèle {slug} supprimé de GitHub")
@@ -2115,7 +2115,7 @@ def run_remote_verify_job(job: dict) -> None:
 
 
 def run_remote_provision_job(job: dict) -> None:
-    """Handler 'remote:provision:N' : le playbook d'un serveur que PXE Tools n'a pas installé.
+    """Handler 'remote:provision:N' : le playbook d'un serveur que TWT Deploy n'a pas installé.
 
     L'historique de ce serveur est la liste de ses tâches : `record` n'a rien à y ajouter."""
     job_id = job["id"]
@@ -2141,7 +2141,7 @@ def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: s
 
     Every such run goes through the same controls: approval of the sources and of the variables,
     exact target, duration limit, proof of work. `record` keeps the outcome where the target has
-    its history. `remote` is the open session of a server PXE Tools did not install."""
+    its history. `remote` is the open session of a server TWT Deploy did not install."""
     try:
         ansible_executable, ansible_uid, ansible_gid, ansible_options = resolve_ansible_runtime()
     except RuntimeError as error:

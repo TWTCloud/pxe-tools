@@ -1,4 +1,4 @@
-# PXE Tools : prépare ce serveur à être configuré par Ansible. Peut être relancé sans dommage.
+# TWT Deploy : prépare ce serveur à être configuré par Ansible. Peut être relancé sans dommage.
 # Le tout est une fonction, lancée à la dernière ligne : un collage coupé ne fait rien.
 pxe_tools_prepare() {
 set -eu
@@ -10,7 +10,7 @@ host=@HOST@
 code=@CODE@
 console=@CONSOLE@
 
-fail() { printf 'PXE Tools : %s\n' "$1" >&2; exit 1; }
+fail() { printf 'TWT Deploy : %s\n' "$1" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || fail 'lancez cette commande en root, ou avec sudo.'
 PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
@@ -29,7 +29,7 @@ else
     usermod --password '*' "$account"
 fi
 
-# Clé publique, à la place de celles que PXE Tools a posées avant. Écrite par le compte lui-même : root ne suit pas des chemins que ce compte contrôle.
+# Clé publique, à la place de celles que TWT Deploy a posées avant. Écrite par le compte lui-même : root ne suit pas des chemins que ce compte contrôle.
 printf '%s\n%s\n' "$blobs" "$entry" | su -s /bin/sh -c '
     set -eu
     umask 077
@@ -94,9 +94,9 @@ printf '\nServeur préparé. Compte : %s\nEmpreinte : %s\n' "$account" \
     "$(ssh-keygen -E sha256 -lf "$public" | awk '{ print $2 }')"
 command -v python3 >/dev/null 2>&1 || printf 'Python 3 est absent : installez-le, Ansible en a besoin.\n'
 case $answer in
-    200) printf 'Empreinte transmise à PXE Tools : rien à recopier.\n' ;;
-    409) printf 'Cette empreinte n’est pas celle que PXE Tools attend : un administrateur doit la valider.\n' ;;
-    *) printf 'PXE Tools n’a pas reçu l’empreinte. Recopiez-y cette ligne :\n\n%s %s %s\n' @LINE@ "$host" "$key" ;;
+    200) printf 'Empreinte transmise à TWT Deploy : rien à recopier.\n' ;;
+    409) printf 'Cette empreinte n’est pas celle que TWT Deploy attend : un administrateur doit la valider.\n' ;;
+    *) printf 'TWT Deploy n’a pas reçu l’empreinte. Recopiez cette ligne dans la console :\n\n%s %s %s\n' @LINE@ "$host" "$key" ;;
 esac
 }
 pxe_tools_prepare </dev/null

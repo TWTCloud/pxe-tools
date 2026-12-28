@@ -29,7 +29,7 @@ Package: pxe-tools
 Version: 1.0~fixture1
 Architecture: amd64
 Maintainer: Fixture <fixture@example.invalid>
-Description: synthetic package, no PXE Tools application
+Description: synthetic package, no TWT Deploy application
 CONTROL
 dpkg-deb --build --root-owner-group "$fixture/package" "$fixture/package.deb" >/dev/null
 printf '%s\n' 'ci-fixture-passphrase' > "$fixture/passphrase"

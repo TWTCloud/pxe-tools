@@ -1,7 +1,7 @@
-# Serveur PXE Tools sur AlmaLinux, Rocky Linux et Fedora
+# Serveur TWT Deploy sur AlmaLinux, Rocky Linux et Fedora
 
 Plan validé le 25 décembre 2026 sur `main` (`3dc4dcf`). Il s'agit du système qui
-héberge PXE Tools, pas des systèmes installés sur les clients.
+héberge TWT Deploy, pas des systèmes installés sur les clients.
 
 ## Décisions
 
@@ -87,7 +87,7 @@ Hat avec les modules Debian, signé par le MOK, chargé par le shim Debian.
 | --- | --- |
 | `/usr/lib/PXELINUX/`, `/usr/lib/syslinux/modules/bios/` | `/tftpboot/` ; sinon le démarrage BIOS est cassé sans erreur bloquante |
 | `/usr/lib/ipxe/` | `/usr/share/ipxe/` ; `ipxe.lkrn` n'existe que sur Fedora 44 (entrée iPXE facultative) |
-| `/usr/bin/ss` (`pxe-tools setup`), `/usr/bin/ip` (console) | `/usr/sbin/ss` et `/usr/sbin/ip` sur EL10, inchangés sur Fedora |
+| `/usr/bin/ss` (`twt-deploy setup`), `/usr/bin/ip` (console) | `/usr/sbin/ss` et `/usr/sbin/ip` sur EL10, inchangés sur Fedora |
 | `/usr/share/keyrings/debian-archive-keyring.gpg` | inchangé avec `debian-keyring` |
 | `/usr/lib/grub/<arch>-efi` | inchangé |
 | `dpkg --print-architecture`, `dpkg-deb` (Proxmox) | inchangés, `dpkg` devient une dépendance |
@@ -109,7 +109,7 @@ Hat avec les modules Debian, signé par le MOK, chargé par le shim Debian.
 
 `firewalld` est actif par défaut sur une installation serveur. Ports à ouvrir :
 TCP 80 et 443 (ou le port choisi), UDP 67, 69 et 4011. Le paquet livre un service
-`firewalld` « pxe-tools » sans l'activer. `pxe-tools setup` affiche la commande,
+`firewalld` « pxe-tools » sans l'activer. `twt-deploy setup` affiche la commande,
 car sans le port 443 l'assistant reste inaccessible. Le paquet recharge `firewalld`
 à l'installation : sans cela, le service livré lui reste inconnu et la commande
 affichée échoue.
@@ -119,7 +119,7 @@ affichée échoue.
 Actif en mode `enforcing` par défaut, sans équivalent sur Debian. À prévoir :
 
 - `dnsmasq` est confiné et doit lire sa configuration générée et la racine TFTP,
-  puis écrire son journal, tous dans des chemins propres à PXE Tools ;
+  puis écrire son journal, tous dans des chemins propres à TWT Deploy ;
 - le script de suivi DHCP et TFTP est lancé depuis ce domaine ;
 - le binaire Rust sous `/usr/lib/pxe-tools` demande un contexte exécutable ;
 - les fichiers déplacés vers la racine TFTP gardent leur ancien contexte.
@@ -252,7 +252,7 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
   pièces APT, avec le compte `www-data` (`sysusers.d`) et le service `firewalld`.
 - [x] Scriptlets : initialisation d'une instance neuve, instantané avant mise à
   niveau, données conservées à la suppression.
-- [x] `pxe-tools setup` affiche les commandes `firewalld` sans rien ouvrir.
+- [x] `twt-deploy setup` affiche les commandes `firewalld` sans rien ouvrir.
 - [x] Console : `sudo dnf upgrade twt-deploy`, messages sans « dans Debian », `ip`
   sous `/usr/sbin`.
 - [x] Entrée iPXE du menu BIOS masquée (pas d'`ipxe.lkrn`).
@@ -272,7 +272,7 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 - [x] Client UEFI Secure Boot, clé de l'instance inscrite avec MokManager, Debian 13
   installé jusqu'à la connexion.
 
-Ces deux clients sont des VM Hyper-V, avec PXE Tools comme serveur DHCP. Restent à
+Ces deux clients sont des VM Hyper-V, avec TWT Deploy comme serveur DHCP. Restent à
 essayer : une machine physique, un client derrière le DHCP d'un routeur (mode proxy)
 et la lecture des éditions sur une vraie ISO Windows.
 
@@ -319,7 +319,7 @@ le 25 décembre 2026 dans les métadonnées des paquets.
 - [ ] Téléchargement d'une image par `wget2`, avec sa progression.
 - [ ] Journal de `dnsmasq` 2.92 et 2.93 lu par le suivi.
 - [ ] Clients BIOS et UEFI Secure Boot installés jusqu'à la connexion.
-- [ ] Mise à niveau du système de Fedora 44 vers 45 avec PXE Tools installé.
+- [ ] Mise à niveau du système de Fedora 44 vers 45 avec TWT Deploy installé.
 
 Reste à décider avant une publication : l'adresse du dépôt pour Fedora. Le fichier
 `.repo` actuel se nomme « Enterprise Linux 10 », mais ses paquets conviennent.

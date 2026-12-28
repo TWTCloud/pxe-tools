@@ -120,7 +120,7 @@ pub(super) fn form(
                 draft.value("ansible_extra_vars", saved(|model| &model.vars)),
             )?;
             draft.problem(&mut html, "ansible_role");
-            html.push_str(r#"<p>Un playbook s’applique à une édition Windows Server en configuration automatique : au premier démarrage, Windows ouvre SSH au seul serveur PXE Tools.</p>"#);
+            html.push_str(r#"<p>Un playbook s’applique à une édition Windows Server en configuration automatique : au premier démarrage, Windows ouvre SSH au seul serveur TWT Deploy.</p>"#);
         } else if !role.is_empty() {
             html.push_str("<p>Playbook Ansible associé <strong>");
             escape(&mut html, role);

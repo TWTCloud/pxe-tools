@@ -111,7 +111,7 @@ fn form(db: &Connection, dvds: &[&RhelDvd], error: Option<&str>) -> Result<Reply
         r#"</section><section class="panel panel--form">
 <h2>Télécharger depuis Red Hat</h2>
 <form class="form-stack" method="post" action="{REDHAT_ROUTE}">
-<p>PXE Tools vérifie le DVD et prépare les fichiers de démarrage réseau. Prévoyez de l’espace pour le DVD et les fichiers extraits.</p>
+<p>TWT Deploy vérifie le DVD et prépare les fichiers de démarrage réseau. Prévoyez de l’espace pour le DVD et les fichiers extraits.</p>
 <details><summary>Où obtenir le jeton Red Hat&nbsp;?</summary>
 <ol>
 <li>Connectez-vous au <a href="https://access.redhat.com/downloads/content/rhel/">portail Red Hat</a> avec un compte autorisé à télécharger RHEL.</li>
@@ -143,7 +143,7 @@ fn form(db: &Connection, dvds: &[&RhelDvd], error: Option<&str>) -> Result<Reply
         &iso_storage::inbox(&iso_storage::configured(db)?).to_string_lossy(),
     );
     html.push_str(
-        "</code> et saisissez son nom. PXE Tools vérifie l’empreinte officielle du DVD.</p>",
+        "</code> et saisissez son nom. TWT Deploy vérifie l’empreinte officielle du DVD.</p>",
     );
     for dvd in dvds {
         let key = dvd.key();
@@ -304,7 +304,7 @@ pub(super) fn import_form(
     let open = if sha256.is_empty() { "" } else { " open" };
     write!(
         html,
-        r#""><small id="media-source-help">Nom du fichier sur le serveur ou URL HTTPS autorisée. PXE Tools compare le DVD aux empreintes publiées par Red Hat avant de signer son noyau.</small></div>
+        r#""><small id="media-source-help">Nom du fichier sur le serveur ou URL HTTPS autorisée. TWT Deploy compare le DVD aux empreintes publiées par Red Hat avant de signer son noyau.</small></div>
 <details{open}><summary>Saisir l’empreinte d’une version que Red Hat ne publie plus</summary>
 <div class="field"><label for="media-sha">Empreinte SHA-256</label>
 <input id="media-sha" name="sha256" pattern="[A-Fa-f0-9]{{64}}" maxlength="64" spellcheck="false" aria-describedby="media-sha-help" value=""#
@@ -312,7 +312,7 @@ pub(super) fn import_form(
     escape(html, sha256);
     html.push_str(
         r#""><small id="media-sha-help">Copiez-la depuis le <a href="https://access.redhat.com/downloads/content/rhel/">portail Red Hat</a>, jamais depuis le site qui a fourni le fichier.</small></div>
-<label class="check-label"><input type="checkbox" name="confirm" value="yes"> <span>Cette empreinte vient du site de Red Hat. PXE Tools signera ce DVD avec la clé Secure Boot du serveur.</span></label></details>
+<label class="check-label"><input type="checkbox" name="confirm" value="yes"> <span>Cette empreinte vient du site de Red Hat. TWT Deploy signera ce DVD avec la clé Secure Boot du serveur.</span></label></details>
 <div class="form-actions"><button>Préparer le DVD</button></div></form>"#,
     );
     Ok(())

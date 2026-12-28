@@ -42,7 +42,7 @@ function Cadrage({ sousTitre, etapes, pied, children, fermer }: { sousTitre?: Re
       <header className="relative z-1 flex h-[58px] shrink-0 items-center justify-between px-4 md:px-7">
         <a href={lien("/")} className="flex items-center gap-2.5 rounded-lg text-kumo-default no-underline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
           <img src={marque} alt="" className="size-6" />
-          <span className="text-[15px] font-semibold tracking-[-0.01em]">PXE Tools</span>
+          <span className="text-[15px] font-semibold tracking-[-0.01em]">TWT Deploy</span>
         </a>
         <LinkButton href={lien(fermer)} variant="ghost" shape="square" aria-label="Quitter l’installation"><XIcon size={18} /></LinkButton>
       </header>
@@ -580,7 +580,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
             ) : (
               <Input label="Compte à créer" value={r.compte} onChange={(e) => changer({ compte: e.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} {...montrer(erreurs.compte)} />
             )}
-            {motDePasse(proxmox ? "Mot de passe du compte root" : "Mot de passe", "12 caractères au minimum. PXE Tools ne vous le remontrera pas.")}
+            {motDePasse(proxmox ? "Mot de passe du compte root" : "Mot de passe", "12 caractères au minimum. TWT Deploy ne vous le remontrera pas.")}
             <SensitiveInput label="Le même mot de passe" value={r.motDePasse2} onValueChange={(v) => changer({ motDePasse2: v })} autoComplete="new-password" {...montrer(erreurs.motDePasse2)} />
           </>
         )}
@@ -596,7 +596,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
             <Radio.Group legend="Adresse de l’appareil" value={r.reseau || "modele"} onValueChange={(v) => changer({ reseau: v === "modele" ? "" : (v as Reglages["reseau"]) })}>
               <Radio.Item value="modele" label={suivre} />
               <Radio.Item value="dhcp" label="Automatique, donnée par votre routeur (DHCP)" />
-              <Radio.Item value="reservation" disabled={!options.network.reservations} label={options.network.reservations ? "Réservée par PXE Tools" : "Réservée par PXE Tools, quand il distribue les adresses"} />
+              <Radio.Item value="reservation" disabled={!options.network.reservations} label={options.network.reservations ? "Réservée par TWT Deploy" : "Réservée par TWT Deploy, quand il distribue les adresses"} />
               <Radio.Item value="static" label="Fixe, que vous choisissez" />
             </Radio.Group>
             {options.network.reserved_ip && (r.reseau === "dhcp" || r.reseau === "static") && (
@@ -678,7 +678,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
 function libelleReseau({ systeme, modele, reglages: r }: Saisie): string {
   if (systeme.type !== "debian") return "Automatique (DHCP)";
   if (r.reseau === "static") return `Adresse fixe ${r.ip}/${r.prefixe}`;
-  if (r.reseau === "reservation") return r.ip ? `${r.ip}, réservée par PXE Tools` : "Réservée par PXE Tools";
+  if (r.reseau === "reservation") return r.ip ? `${r.ip}, réservée par TWT Deploy` : "Réservée par TWT Deploy";
   return r.reseau === "dhcp" ? "Automatique (DHCP)" : modele?.id === REPRISE ? "Comme la dernière fois" : "Selon le modèle";
 }
 

@@ -86,7 +86,7 @@ function AccueilRempli() {
         <TemoinReseau />
         <h1 className="mt-5 mb-0 font-heading text-[32px] leading-[1.15] font-semibold tracking-[-0.025em] text-balance text-kumo-default md:text-[40px]">Quel appareil <span className="whitespace-nowrap">voulez-vous</span> installer ?</h1>
         <p className="mt-3 mb-0 max-w-[600px] text-lg text-balance text-kumo-subtle">
-          Choisissez un appareil, puis le système à lui donner. PXE Tools s’occupe du reste, par le réseau.
+          Choisissez un appareil, puis le système à lui donner. TWT Deploy s’occupe du reste, par le réseau.
         </p>
         <div className="double-bordure mt-8 w-full max-w-[640px]">
           <button
@@ -115,7 +115,7 @@ function AccueilRempli() {
       )}
 
       <div className="mt-12 grid gap-x-10 gap-y-8 md:grid-cols-2 lg:grid-cols-3">
-        <Colonne titre="Prêts à installer" nombre={prets.length} href={lien("/appareils?etat=prets")} lienTexte="Voir les appareils prêts" vide={appareils.some((a) => a.etat === "inventaire") ? "Un appareil arrive. Il sera prêt dès que PXE Tools aura lu son matériel." : "Aucun appareil prêt. Démarrez-en un par le réseau : il apparaîtra ici."}>
+        <Colonne titre="Prêts à installer" nombre={prets.length} href={lien("/appareils?etat=prets")} lienTexte="Voir les appareils prêts" vide={appareils.some((a) => a.etat === "inventaire") ? "Un appareil arrive. Il sera prêt dès que TWT Deploy aura lu son matériel." : "Aucun appareil prêt. Démarrez-en un par le réseau : il apparaîtra ici."}>
           {prets.slice(0, 4).map((a) => {
             const Icone = iconeAppareil(a);
             return (
@@ -246,7 +246,7 @@ function AccueilArrivee() {
         <ol className="m-0 list-none overflow-hidden rounded-[10px] bg-kumo-base p-0 ring ring-kumo-line">
           {coupe ? (
             <EtapeAccueil numero={1} titre="Activez le démarrage par le réseau" action={reglage}>
-              C’est lui qui permet aux appareils de trouver PXE Tools.
+              C’est lui qui permet aux appareils de trouver TWT Deploy.
               <div className="mt-3 sm:hidden">{reglage}</div>
             </EtapeAccueil>
           ) : echec ? (
@@ -281,7 +281,7 @@ function AccueilVide() {
         <TemoinReseau />
         <h1 className="mt-5 mb-0 font-heading text-[32px] leading-[1.15] font-semibold tracking-[-0.025em] text-balance text-kumo-default md:text-[40px]">Démarrez votre premier appareil par le réseau</h1>
         <p className="mt-3 mb-0 max-w-[600px] text-lg text-balance text-kumo-subtle">
-          PXE Tools installe un système sur un ordinateur sans clé USB. Tout est prêt de ce côté : il ne manque que l’appareil.
+          TWT Deploy installe un système sur un ordinateur sans clé USB. Tout est prêt de ce côté : il ne manque que l’appareil.
         </p>
       </div>
 

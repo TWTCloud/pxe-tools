@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # SPDX-License-Identifier: LGPL-3.0-only
-"""The SSH program given to Ansible for a server PXE Tools did not install.
+"""The SSH program given to Ansible for a server TWT Deploy did not install.
 
 It hands the command and its three streams to the session opened by the worker, and returns the
 status of SSH. A request about a shared connection (-O) only closes the one of the session: the next
@@ -22,7 +22,7 @@ def run(arguments: list[str]) -> int:
     elif len(command) >= 2 and command[-2] == host:
         request = command[-1]
     else:
-        print(f'PXE Tools : cette exécution ne peut joindre que {host}.', file=sys.stderr)
+        print(f'TWT Deploy : cette exécution ne peut joindre que {host}.', file=sys.stderr)
         return 255
     directory, address = os.path.split(path)
     os.chdir(directory)
@@ -38,5 +38,5 @@ if __name__ == '__main__':
     try:
         sys.exit(run(sys.argv[1:]))
     except (OSError, ValueError) as error:
-        print(f'PXE Tools : connexion au serveur interrompue ({error}).', file=sys.stderr)
+        print(f'TWT Deploy : connexion au serveur interrompue ({error}).', file=sys.stderr)
         sys.exit(255)

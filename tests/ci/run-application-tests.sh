@@ -13,6 +13,10 @@ python3 tests/ci/check-test-inventory.py
 python3 tests/unit/test_console_visual_base.py
 echo '::endgroup::'
 
+echo '::group::Product name'
+python3 tests/ci/check-product-name.py
+echo '::endgroup::'
+
 echo '::group::First boot and master key preservation'
 python3 tests/test_master_key_bootstrap.py
 echo '::endgroup::'

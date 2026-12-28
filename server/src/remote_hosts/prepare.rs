@@ -7,7 +7,7 @@ use hyper::http::uri::Authority;
 use rusqlite::Connection;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Début de la ligne que la commande affiche quand elle n’a pas pu joindre PXE Tools.
+/// Début de la ligne que la commande affiche quand elle n’a pas pu joindre TWT Deploy.
 pub(super) const LINE: &str = "pxe-identity";
 
 const PREPARE: &str = include_str!("prepare.sh");
@@ -23,7 +23,7 @@ pub(super) fn valid_console(url: &str) -> bool {
     })
 }
 
-/// Les adresses d’où PXE Tools se connecte, pour l’option `from=` de la clé.
+/// Les adresses d’où TWT Deploy se connecte, pour l’option `from=` de la clé.
 fn origin(sources: &str) -> Option<String> {
     sources
         .split(',')
@@ -68,7 +68,7 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     })
 }
 
-/// Le corps de chaque clé que PXE Tools a pu poser, séparés par une espace.
+/// Le corps de chaque clé que TWT Deploy a pu poser, séparés par une espace.
 fn blobs(db: &Connection) -> rusqlite::Result<String> {
     let issued = key::issued(db)?;
     Ok(issued.lines().filter_map(|key| key.split(' ').nth(1)).collect::<Vec<_>>().join(" "))

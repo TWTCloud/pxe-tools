@@ -1,14 +1,14 @@
-# Donner à PXE Tools accès à un dépôt GitHub privé
+# Donner à TWT Deploy accès à un dépôt GitHub privé
 
 L’accès se règle dans le dépôt GitHub par une **clé de déploiement**. C’est une
-autorisation de lecture pour le serveur PXE Tools, limitée à ce dépôt. Il faut
-avoir accès aux paramètres du dépôt et au terminal du serveur PXE Tools.
+autorisation de lecture pour le serveur TWT Deploy, limitée à ce dépôt. Il faut
+avoir accès aux paramètres du dépôt et au terminal du serveur TWT Deploy.
 
 ## 1. Récupérer la clé publique du serveur
 
-Si PXE Tools dispose déjà d’une clé SSH pour ce dépôt, récupérez sa partie
+Si TWT Deploy dispose déjà d’une clé SSH pour ce dépôt, récupérez sa partie
 publique (le fichier qui se termine par `.pub`). Pour une nouvelle installation
-APT, exécutez ces commandes dans le terminal du **serveur PXE Tools**.
+APT, exécutez ces commandes dans le terminal du **serveur TWT Deploy**.
 
 ```bash
 sudo install -d -m 0700 /etc/pxe-tools/git
@@ -24,7 +24,7 @@ privée. Gardez-le sur le serveur, dans son dossier protégé.
 ## 2. Autoriser la lecture sur GitHub
 
 Dans votre dépôt, ouvrez **Settings → Deploy keys → Add deploy key**. Donnez-lui
-un titre comme `PXE Tools`, collez la ligne copiée et laissez **Allow write access**
+un titre comme `TWT Deploy`, collez la ligne copiée et laissez **Allow write access**
 décoché. Validez avec **Add key**. Une clé de déploiement est réservée à un seul
 dépôt GitHub. [Documentation GitHub sur les clés de déploiement](https://docs.github.com/fr/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
 
@@ -62,6 +62,6 @@ fichier `known_hosts` contenant l’identité vérifiée de GitHub.
 
 Dans la page du dépôt GitHub, ouvrez **Code → SSH** et copiez l’adresse proposée.
 Elle ressemble à `git@github.com:organisation/depot.git`. Collez-la dans
-PXE Tools ou utilisez le bouton **Utiliser l’adresse SSH de ce dépôt** si vous
+TWT Deploy ou utilisez le bouton **Utiliser l’adresse SSH de ce dépôt** si vous
 avez déjà saisi son adresse GitHub. Cliquez ensuite sur **Vérifier le dépôt**.
-PXE Tools recherche la branche par défaut et les profils PXE qu’elle contient.
+TWT Deploy recherche la branche par défaut et les profils PXE qu’elle contient.

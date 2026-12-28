@@ -152,7 +152,7 @@ fn form(versions: &[&str], error: Option<&str>) -> Result<Reply, ErrorBox> {
     write!(
         html,
         r#"</select>
-<small id="evaluation-help">La langue s’applique à toutes les versions sélectionnées. PXE Tools télécharge les ISO officielles de l’Evaluation Center (environ 8&nbsp;Go pour 2025, 5&nbsp;Go pour 2022), calcule leurs empreintes SHA-256 et les affiche à la fin de chaque tâche. Chaque ISO contient les éditions Standard et Datacenter, en Server Core et avec Expérience de bureau.</small></div>
+<small id="evaluation-help">La langue s’applique à toutes les versions sélectionnées. TWT Deploy télécharge les ISO officielles de l’Evaluation Center (environ 8&nbsp;Go pour 2025, 5&nbsp;Go pour 2022), calcule leurs empreintes SHA-256 et les affiche à la fin de chaque tâche. Chaque ISO contient les éditions Standard et Datacenter, en Server Core et avec Expérience de bureau.</small></div>
 <p class="record-meta" id="evaluation-licence">L’évaluation est réservée aux essais pendant 180&nbsp;jours. Activez-la en ligne dans les 10&nbsp;jours. Pour la production, <a href="{ROUTE}/media?kind=windows-iso">importez votre propre ISO</a>.</p>
 <div class="form-actions"><button aria-describedby="evaluation-licence">Télécharger et préparer</button></div></form>"#
     )?;

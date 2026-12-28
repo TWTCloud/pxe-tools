@@ -20,7 +20,7 @@ export async function declarer(serveur: Serveur): Promise<Appareil> {
   return { id, nom, mac };
 }
 
-/** Le même, avec le relevé matériel qu’il aurait envoyé : prêt à installer. Un seul disque laisse le choix à PXE Tools. */
+/** Le même, avec le relevé matériel qu’il aurait envoyé : prêt à installer. Un seul disque laisse le choix à TWT Deploy. */
 export async function preparer(serveur: Serveur, { unSeulDisque = false } = {}): Promise<Appareil> {
   const appareil = await declarer(serveur);
   serveur.base((b) => {
