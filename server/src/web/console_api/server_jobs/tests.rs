@@ -60,7 +60,8 @@ async fn qui_gere_les_images_suit_l_import_d_un_media() {
         .open()
         .execute_batch(
             "INSERT INTO init_jobs(id,job_type,status) VALUES
-               (20,'media:prepare:rhel','running'),(21,'media:prepare','failed');",
+               (20,'media:prepare:rhel','running'),(21,'media:prepare','failed'),(22,'media:prepare','failed');
+             INSERT INTO settings(key,value) VALUES('windows_media_job_21','{\"kind\":\"winpe\",\"source\":\"Server\"}');",
         )
         .unwrap();
     account(&bench, "images", &[Permission::ImagesRead, Permission::ImagesEdit]);
@@ -68,6 +69,7 @@ async fn qui_gere_les_images_suit_l_import_d_un_media() {
     for (user, job, status) in [
         ("images", 20, 200),
         ("images", 21, 200),
+        ("images", 22, 403),
         ("images", 9, 403),
         ("lecture", 20, 403),
     ] {

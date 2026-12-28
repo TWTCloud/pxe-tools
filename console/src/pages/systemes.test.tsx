@@ -52,13 +52,14 @@ test("la_recherche_ne_propose_que_les_medias_installables", () => {
 });
 
 test("qui_gere_les_images_ouvre_la_tache_d_un_import", () => {
-  const vue = (...permissions: Permission[]) => renderToStaticMarkup(
+  const vue = (followable: boolean, ...permissions: Permission[]) => renderToStaticMarkup(
     <MoiContexte.Provider value={{ ...(moi as Moi), permissions }}>
-      <VueSystemes donnees={{ ...(contrat as Systemes), preparations: [{ job: "20", title: "Média Red Hat", source: null, state: "running", message: null, received_bytes: null, total_bytes: null }] }} />
+      <VueSystemes donnees={{ ...(contrat as Systemes), preparations: [{ job: "20", title: "Média", source: null, followable, state: "running", message: null, received_bytes: null, total_bytes: null }] }} />
     </MoiContexte.Provider>,
   );
   const tache = 'href="#/activite/serveur/20"';
-  expect(vue("images.read", "images.write")).toContain(tache);
-  expect(vue("images.read", "logs.read")).toContain(tache);
-  expect(vue("images.read")).not.toContain(tache);
+  expect(vue(true, "images.read", "images.write")).toContain(tache);
+  expect(vue(false, "images.read", "images.write")).not.toContain(tache);
+  expect(vue(false, "images.read", "logs.read")).toContain(tache);
+  expect(vue(true, "images.read")).not.toContain(tache);
 });

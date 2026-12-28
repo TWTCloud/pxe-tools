@@ -51,6 +51,7 @@
       "job": "6",
       "title": "Média d’installation",
       "source": null,
+      "followable": false,
       "state": "pending",
       "message": null,
       "received_bytes": null,

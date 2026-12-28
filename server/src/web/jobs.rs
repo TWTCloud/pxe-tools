@@ -42,12 +42,16 @@ pub(super) enum View {
     Retry(i64),
 }
 
-/// La préparation d’un média : qui gère les images peut la suivre sans lire les autres journaux.
+/// L’import d’un média Windows ou Red Hat : qui gère les images peut le suivre sans lire les autres journaux.
 pub(super) fn is_media_import(db: &Connection, id: i64) -> rusqlite::Result<bool> {
     let kind: Option<String> = db.query_row(
         "SELECT job_type FROM init_jobs WHERE id=?1", [id], |row| row.get(0),
     ).optional()?;
-    Ok(matches!(kind.as_deref(), Some(media::JOB | media::REDHAT_JOB)))
+    Ok(match kind.as_deref() {
+        Some(media::REDHAT_JOB) => true,
+        Some(media::JOB) => media::WindowsJob::load(db, id)?.is_some(),
+        _ => false,
+    })
 }
 
 impl View {

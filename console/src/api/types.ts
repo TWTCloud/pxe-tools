@@ -1108,6 +1108,8 @@ export interface PreparationMedia {
   job: string;
   title: string;
   source: string | null;
+  /** `images.write` suffit pour suivre cette tâche ; sinon, il faut `logs.read`. */
+  followable: boolean;
   state: "pending" | "running" | "failed";
   message: string | null;
   received_bytes: number | null;
