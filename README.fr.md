@@ -58,7 +58,8 @@ et le [guide Windows Server](docs/windows-server.md).
 - Avec le module Ansible, un playbook peut s’exécuter après une installation de
   Debian ou de Windows Server.
 - Le dépôt fournit des installations Ansible de Nextcloud, Dolibarr et
-  DocuSeal sur Debian 13. [Exécuter le playbook](modules/applications/README.md)
+  DocuSeal sur Debian 13. [Exécuter le playbook](modules/applications/README.md) ·
+  [Installer les applications par l’API](docs/access-api.md#installer-une-application-par-lapi)
 
 ## Installation
 

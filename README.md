@@ -56,7 +56,8 @@ and the [Windows Server guide](docs/windows-server.md).
 - With the Ansible module, a playbook can run after a Debian or Windows Server
   installation.
 - The source tree includes Ansible installations for Nextcloud, Dolibarr and
-  DocuSeal on Debian 13. [Run the applications playbook](modules/applications/README.md)
+  DocuSeal on Debian 13. [Applications playbook](modules/applications/README.md) ·
+  [Install applications through the API](docs/access-api.md#installer-une-application-par-lapi)
 
 ## Install
 

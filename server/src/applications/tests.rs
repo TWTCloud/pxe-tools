@@ -29,6 +29,22 @@ fn setup() -> Connection {
 
 fn schedule(db: &mut Connection, target: Target, name: &str, settings: Value) -> Outcome<i64> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let app = catalogue(module_root())?
+        .into_iter()
+        .find(|app| app["id"] == name)
+        .unwrap();
+    let fixtures = json!({"hostname":"example.test","admin_login":"technique","admin_name":"Gestion",
+                          "admin_email":"technique@example.test","company":"Exemple"});
+    let mut complete = settings.as_object().unwrap().clone();
+    for field in app["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|field| field["required"] == true)
+    {
+        let key = field["name"].as_str().unwrap();
+        complete.entry(key).or_insert_with(|| fixtures[key].clone());
+    }
     let id = enqueue(
         &tx,
         module_root(),
@@ -36,7 +52,7 @@ fn schedule(db: &mut Connection, target: Target, name: &str, settings: Value) ->
             target,
             application: name,
             version: None,
-            settings: settings.as_object().unwrap(),
+            settings: &complete,
             facade: &json!({"mode":"behind"}),
         },
     )?;
@@ -75,6 +91,59 @@ fn migration_preserves_existing_machine_action_and_remote_server() {
     crate::migrations::schema(&config).unwrap();
     assert!(schedule(&mut db, machine(), "nextcloud", json!({})).is_ok());
     assert!(schedule(&mut db, Target::Remote(9), "docuseal", json!({})).is_ok());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn migration_keeps_lot_two_installs_and_their_unclaimed_access() {
+    crate::web::testing::master_key();
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "pxe-applications-{}",
+        crate::random_hex::<16>().unwrap()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let db_path = dir.join("db.sqlite");
+    let config = dir.join("db.conf");
+    fs::write(
+        &config,
+        json!({"driver":"sqlite","path":db_path}).to_string(),
+    )
+    .unwrap();
+    let mut db = Connection::open(db_path).unwrap();
+    let legacy: String = SCHEMA
+        .lines()
+        .filter(|line| {
+            ![
+                "access_request_id",
+                "operation ",
+                "operation_id",
+                "update_version",
+                "last_backup",
+            ]
+            .iter()
+            .any(|name| line.trim_start().starts_with(name))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    db.execute_batch(&legacy).unwrap();
+    db.execute_batch(FIXTURE).unwrap();
+    let cipher =
+        instance_secrets::seal(br#"{"login":"gestion","password":"acces-fictif"}"#).unwrap();
+    db.execute(
+        "INSERT INTO application_installs(id,remote_host_id,remote_fingerprint,application,version,
+         settings_json,facade_json,status,access_cipher,access_expires_at)
+         VALUES(10,9,'fixture','nextcloud','1.2.3','{}','{}','success',?1,unixepoch()+60)",
+        [cipher],
+    )
+    .unwrap();
+    crate::migrations::schema(&config).unwrap();
+    assert_eq!(get(&db, 10).unwrap().unwrap()["operation"], "install");
+    let tx = db.transaction().unwrap();
+    assert_eq!(
+        &*take_access(&tx, 10, None).unwrap().unwrap().password,
+        "acces-fictif"
+    );
+    tx.commit().unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -156,7 +225,8 @@ fn settings_and_one_time_access_are_encrypted_and_expire() {
         br#"{"smtp_password":"fixture-secret"}"#
     );
     let status = get(&db, id).unwrap().unwrap();
-    assert_eq!(status["settings"], json!({"hostname":"example.test"}));
+    assert_eq!(status["settings"]["hostname"], "example.test");
+    assert!(status["settings"].get("smtp_password").is_none());
     assert!(!status.to_string().contains("cipher"));
     assert!(schedule(&mut db, machine(), "nextcloud", json!({"extra":"fixture"})).is_err());
 
@@ -170,16 +240,22 @@ fn settings_and_one_time_access_are_encrypted_and_expire() {
         get(&db, id).unwrap().unwrap()["initial_access_available"],
         true
     );
-    let used = take_access(&mut db, id).unwrap().unwrap();
+    let tx = db.transaction().unwrap();
+    let used = take_access(&tx, id, None).unwrap().unwrap();
+    tx.commit().unwrap();
     assert_eq!(used.login, "technique");
     assert_eq!(&*used.password, "fixture-password");
-    assert!(take_access(&mut db, id).unwrap().is_none());
+    assert!(take_access(&db.transaction().unwrap(), id, None)
+        .unwrap()
+        .is_none());
     db.execute(
         "UPDATE application_installs SET access_cipher=?1,access_expires_at=unixepoch()-1",
         [&access],
     )
     .unwrap();
-    assert!(take_access(&mut db, id).unwrap().is_none());
+    assert!(take_access(&db.transaction().unwrap(), id, None)
+        .unwrap()
+        .is_none());
     expire(&db, crate::now()).unwrap();
     assert!(db
         .query_row(

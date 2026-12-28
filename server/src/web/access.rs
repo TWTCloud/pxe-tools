@@ -50,6 +50,9 @@ pub(super) enum Permission {
     Logs = 18,
     RemoteRead = 19,
     RemoteAdd = 20,
+    ApplicationsRead = 21,
+    ApplicationsWrite = 22,
+    ApplicationsAccess = 23,
     Admin = 62,
 }
 
@@ -108,6 +111,24 @@ const SCOPES: &[(Permission, &str, &str, bool)] = &[
         RemoteAdd,
         "remote_hosts.write",
         "Ajouter des serveurs distants",
+        true,
+    ),
+    (
+        ApplicationsRead,
+        "applications.read",
+        "Consulter les applications",
+        true,
+    ),
+    (
+        ApplicationsWrite,
+        "applications.write",
+        "Installer, mettre à jour et sauvegarder les applications",
+        true,
+    ),
+    (
+        ApplicationsAccess,
+        "applications.access",
+        "Remettre ou réinitialiser l’accès aux applications",
         true,
     ),
     (

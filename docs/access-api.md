@@ -52,6 +52,9 @@ Envoyez le secret dans l’en-tête `Authorization: Bearer <jeton>` sur la conso
 | `POST /api/v1/remote-hosts` | `remote_hosts.write` |
 | `POST /api/v1/remote-hosts/{id}/verify` et `POST /api/v1/remote-hosts/{id}/runs` | `remote_hosts.read` et `ansible.run` |
 | `GET /api/v1/remote-hosts/{id}/runs` et `GET /api/v1/remote-hosts/{id}/runs/{run}` | `remote_hosts.read` |
+| `GET /api/v1/applications` et `GET /api/v1/application-installs/{id}` | `applications.read` |
+| `POST /api/v1/application-installs`, puis `POST /api/v1/application-installs/{id}/update` ou `/backup` | `applications.write` |
+| `POST /api/v1/application-installs/{id}/initial-access` ou `/reset-access` | `applications.access` |
 | `GET /api/v1/openapi.json` | tout jeton valide |
 
 `openapi.json` décrit chaque adresse, ses droits, ses champs et ses erreurs au format OpenAPI 3.1. Donnez-le à un générateur de client ou à un outil d’essai. Le même fichier est lisible dans [le dépôt](../server/src/web/api/openapi.json).
@@ -268,3 +271,34 @@ curl -sS -H "Authorization: Bearer $JETON" "$PXE/api/v1/remote-hosts/3/runs/58"
 
 - pour `redeploy`, suivez `GET /api/v1/jobs/{job_id}`, avec le droit `jobs.read` ;
 - pour `retry`, suivez `GET /api/v1/deployments/{deployment_id}`, avec les droits du suivi d’une installation. L’installation doit avoir été programmée avec des sources approuvées.
+
+## Installer une application par l’API
+
+Installez le paquet facultatif `pxe-tools-applications` correspondant à votre version de TWT Deploy et activez le module Ansible système. La cible est une Debian 13 compatible, déjà installée par TWT Deploy avec son accès Ansible, ou un serveur distant déjà vérifié. Le catalogue et les playbooks fournis sont vérifiés par TWT Deploy. Leurs champs et leurs tailles conseillées sont accessibles par `GET /api/v1/applications`.
+
+Envoyez `POST /api/v1/application-installs` avec un seul identifiant de cible parmi `device_id` et `remote_host_id`, l’identifiant catalogue `application`, les `settings`, et la `facade`. Vous pouvez choisir une `version` du catalogue. Les modes de façade et les prérequis sont décrits dans le [guide du module](../modules/applications/README.md#choisir-la-façade).
+
+```json
+{
+  "remote_host_id": 3,
+  "application": "nextcloud",
+  "facade": {"mode": "behind"},
+  "settings": {
+    "hostname": "fichiers.example.test",
+    "admin_login": "gestionnaire",
+    "admin_name": "Compte de gestion",
+    "admin_email": "gestionnaire@example.test"
+  }
+}
+```
+
+`Idempotency-Key` est obligatoire pour l’installation, la mise à jour, la sauvegarde et la réinitialisation de l’accès. Renvoyez la même demande avec la même clé, y compris après un redémarrage ou un changement de jeton du même compte. Une clé utilisée pour une demande différente donne `422 idempotency_key_reused`. Une demande refusée peut être corrigée avec la même clé.
+
+L’installation renvoie `201` avec `id`. Suivez `GET /api/v1/application-installs/{id}` pour connaître l’adresse, la version, l’opération, l’étape et la raison d’un éventuel échec. Les états sont `pending`, `running`, `success`, `failed` et `interrupted`. Une installation, une mise à jour ou une sauvegarde déjà enregistrée renvoie le même identifiant avec `200` et `Idempotency-Replayed: true`.
+
+`update` et `backup` renvoient `202` après programmation. Pour la mise à jour, envoyez `{}` pour demander la version courante du catalogue ou indiquez `version`. Pour la sauvegarde, envoyez `{}`. Après succès, `last_backup` indique le chemin de l’archive privée sur la cible.
+
+- Pour l’accès initial, attendez que `initial_access_available` soit vrai, puis envoyez `{}` à `initial-access`.
+- Pour réinitialiser, envoyez `{}` à `reset-access` avec une nouvelle clé. Tant que vous recevez `202`, renvoyez cette même demande avec cette clé. Après succès, le premier retrait reçoit `200`. En cas de coupure pendant l’exécution, vérifiez l’état et la cible avant de demander une nouvelle réinitialisation.
+
+Ces deux retraits renvoient `login` et `password` une seule fois, au plus tard dans les 24 heures, avec `Cache-Control: no-store`. Le journal des accès trace la remise. Si le secret a expiré, a déjà été remis ou si l’opération a échoué, la réponse est `409 access_unavailable`. Changez le mot de passe à la première connexion.

@@ -7,6 +7,8 @@ const DROITS: Comptes["rights"] = [
   ["deployments.write", "Programmer les installations", true], ["disks.diagnose", "Programmer des diagnostics non destructifs", false],
   ["disks.wipe", "Effacer des disques et lancer des diagnostics en écriture", false], ["ansible.run", "Exécuter des opérations Ansible", true],
   ["remote_hosts.read", "Consulter les serveurs distants", true], ["remote_hosts.write", "Ajouter des serveurs distants", true],
+  ["applications.read", "Consulter les applications", true], ["applications.write", "Installer, mettre à jour et sauvegarder les applications", true],
+  ["applications.access", "Remettre ou réinitialiser l’accès aux applications", true],
   ["activity.read", "Consulter l’activité et les installations", true], ["activity.close", "Clôturer le suivi des opérations", false],
   ["jobs.read", "Consulter l’état des tâches", true], ["presets.read", "Lister les modèles d’installation", true],
   ["presets.write", "Consulter les données et gérer les modèles", false], ["images.read", "Consulter les images PXE", true],

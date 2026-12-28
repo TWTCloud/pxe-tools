@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 mod ansible;
+mod applications;
 
 use super::*;
 use crate::web::{
@@ -31,6 +32,11 @@ const NEWER: &[Permission] = &[
     Permission::Ansible,
     Permission::RemoteRead,
     Permission::RemoteAdd,
+];
+const APPLICATIONS: &[Permission] = &[
+    Permission::ApplicationsRead,
+    Permission::ApplicationsWrite,
+    Permission::ApplicationsAccess,
 ];
 
 struct Bench {
@@ -429,7 +435,7 @@ async fn un_jeton_d_avant_ne_gagne_aucun_droit() {
 #[tokio::test]
 async fn chaque_route_demande_son_droit() {
     let bench = Bench::new();
-    let open = [FORMER, NEWER].concat();
+    let open = [FORMER, NEWER, APPLICATIONS].concat();
     let everything = bench.token(OWNER, &open);
     for route in ROUTES {
         let path = route.path.replace("{id}", "7").replace("{run}", "7");
@@ -636,7 +642,7 @@ fn l_exemple_de_lancement_est_une_demande_valable() {
 async fn les_reponses_sont_celles_de_la_description() {
     let bench = Bench::new();
     let document = description();
-    let token = bench.token(OWNER, &[FORMER, NEWER].concat());
+    let token = bench.token(OWNER, &[FORMER, NEWER, APPLICATIONS].concat());
     let check = |route: &str, method: &str, reply: &RoutingReply| {
         let operation = &document["paths"][format!("/{route}")][method.to_lowercase()];
         let mut response = &operation["responses"][reply.status.to_string()];
@@ -686,6 +692,24 @@ async fn les_reponses_sont_celles_de_la_description() {
         check(route, "POST", &reply);
     }
     bench.run("INSERT INTO init_jobs(id,job_type,status) VALUES(900,'remote:provision:1','pending')");
+    bench.run("UPDATE remote_hosts SET state='ready';
+               INSERT INTO settings(key,value) VALUES ('ansible_enabled','on')
+               ON CONFLICT(key) DO UPDATE SET value=excluded.value;");
+    let application = &document["paths"]["/application-installs"]["post"]["requestBody"]["content"]
+        ["application/json"];
+    assert_eq!(
+        mismatch(&document, &application["schema"], &application["example"], "application"),
+        None
+    );
+    let application = with(application["example"].clone(), "remote_host_id", json!(1)).to_string();
+    let request_key = "Idempotency-Key: application-1\r\n";
+    for status in [201, 200] {
+        let reply = bench
+            .send(&token, "POST", "application-installs", request_key, &application)
+            .await;
+        assert_eq!(reply.status, status, "{}", reply.body);
+        check("application-installs", "POST", &reply);
+    }
 
     let read = |state: &'static str| {
         let (bench, token, check) = (&bench, &token, &check);

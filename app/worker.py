@@ -2184,7 +2184,7 @@ def application_machine_session(job: dict):
 
 APPLICATION_STEP = re.compile(
     r'^\s*"msg": "PXE_APPLICATION_STEP (machine|base|application|certificat|controle) '
-    r'(en_cours|ok|echec|delegue)"\s*,?\s*$')
+    r'(en_cours|ok|echec|delegue|sauvegardee)"\s*,?\s*$')
 
 
 def run_application(id: int, bundle: list) -> None:
@@ -2194,7 +2194,8 @@ def run_application(id: int, bundle: list) -> None:
         if match := APPLICATION_STEP.fullmatch(line):
             with db_connect() as db:
                 db.execute("UPDATE application_installs SET step=?,step_status=?,updated_at=CURRENT_TIMESTAMP "
-                           "WHERE id=? AND status='running'", (*match.groups(), id))
+                           "WHERE id=? AND operation_id IS ? AND status='running'",
+                           (*match.groups(), id, job["operation_id"]))
 
     with db_connect() as db:
         job = db.execute("SELECT * FROM application_installs WHERE id=? AND status='running'", (id,)).fetchone()
@@ -2202,13 +2203,21 @@ def run_application(id: int, bundle: list) -> None:
         return
     try:
         if not is_ansible_enabled() or os.environ.get("PXE_ANSIBLE_MODE") != "system":
-            raise RemoteRefused("Activez le module Ansible système pour installer une application.")
+            raise RemoteRefused("Activez le module Ansible système pour exécuter une opération sur une application.")
         uid, gid, _ = remote_identity()
-        settings = json.loads(job["settings_json"])
-        if job["settings_cipher"]:
-            settings.update(json.loads(decrypt(job["settings_cipher"])))
-        request = {"action": "install", "application": job["application"], "version": job["version"],
-                   "facade": json.loads(job["facade_json"]), "settings": settings}
+        operation = job["operation"]
+        request = {"action": operation, "application": job["application"]}
+        address, version = job["address"], job["version"]
+        if operation == "install":
+            settings = json.loads(job["settings_json"])
+            if job["settings_cipher"]:
+                settings.update(json.loads(decrypt(job["settings_cipher"])))
+            address = "https://" + settings["hostname"].lower()
+            request.update(version=version, facade=json.loads(job["facade_json"]), settings=settings)
+        elif operation == "update":
+            version = request["version"] = job["update_version"]
+        elif operation == "backup":
+            request["backup"] = f'/var/lib/pxe-tools-applications/backups/api-{id}-{job["operation_id"]}.tar'
         session = (remote_session(job["remote_host_id"], job["remote_fingerprint"])
                    if job["remote_host_id"] is not None else application_machine_session(job))
         with session as opened:
@@ -2252,22 +2261,30 @@ def run_application(id: int, bundle: list) -> None:
                         or info.st_uid != uid or info.st_size > 16384):
                     raise RemoteRefused("Résultat privé de l’application invalide.")
                 result = json.loads(result_file.read(16385))
-        if (result["version"] != job["version"]
-                or result["address"] != "https://" + settings["hostname"].lower()):
+        if result["version"] != version or result["address"] != address:
             raise RemoteRefused("L’adresse ou la version retournée diffère de la demande.")
+        if operation == "backup" and result.get("backup") != request["backup"]:
+            raise RemoteRefused("Le chemin de la sauvegarde retournée diffère de la demande.")
         access = result.get("access")
         cipher = None
-        if access is not None:
-            if not all(isinstance(access.get(key), str) and access[key] for key in ("login", "password")):
-                raise RemoteRefused("Le résultat contient un accès initial invalide.")
+        if operation == "reset-access" or (operation == "install" and access is not None):
+            if not isinstance(access, dict) or not all(
+                    isinstance(access.get(key), str) and access[key] for key in ("login", "password")):
+                raise RemoteRefused("Le résultat contient un accès invalide.")
             cipher = encrypt(json.dumps({key: access[key] for key in ("login", "password")}))
+        final_step = "application" if operation == "reset-access" else "controle"
         with db_connect() as db:
             if db.execute(
-                "UPDATE application_installs SET status='success',address=?,access_cipher=?,"
-                "access_expires_at=CASE WHEN ? IS NOT NULL THEN unixepoch()+86400 END,"
-                "ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='running' "
-                "AND step='controle' AND step_status='ok'",
-                (result["address"], cipher, cipher, id),
+                "UPDATE application_installs SET status='success',address=:address,version=:version,"
+                "last_backup=COALESCE(:backup,last_backup),"
+                "access_cipher=COALESCE(:cipher,access_cipher),"
+                "access_expires_at=CASE WHEN :cipher IS NOT NULL THEN unixepoch()+86400 ELSE access_expires_at END,"
+                "access_request_id=CASE WHEN :cipher IS NOT NULL THEN :access_request ELSE access_request_id END,"
+                "ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=:id AND status='running' "
+                "AND operation_id IS :operation_id AND step=:step AND step_status='ok'",
+                {"address": address, "version": version, "backup": request.get("backup"), "cipher": cipher,
+                 "access_request": job["operation_id"] if operation == "reset-access" else None,
+                 "id": id, "operation_id": job["operation_id"], "step": final_step},
             ).rowcount != 1:
                 raise RemoteRefused("Le contrôle de l’application n’a pas été confirmé par le playbook.")
         return
@@ -2277,7 +2294,8 @@ def run_application(id: int, bundle: list) -> None:
         reason = "Impossible de préparer l’exécution ou de lire le résultat privé de l’application."
     with db_connect() as db:
         db.execute("UPDATE application_installs SET status='failed',reason=?,ended_at=CURRENT_TIMESTAMP,"
-                   "updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='running'", (reason, id))
+                   "updated_at=CURRENT_TIMESTAMP WHERE id=? AND operation_id IS ? AND status='running'",
+                   (reason, id, job["operation_id"]))
 
 
 def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: str | None, *, title: str,

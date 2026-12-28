@@ -53,8 +53,6 @@ pub(crate) fn bundle(root: &Path) -> Outcome<Vec<(&'static str, String)>> {
         .collect()
 }
 
-// The API and console will call these entry points in lots 3 and 4.
-#[allow(dead_code)]
 pub(crate) fn catalogue(root: &Path) -> Outcome<Vec<Value>> {
     bundle(root)?
         .into_iter()
@@ -63,13 +61,11 @@ pub(crate) fn catalogue(root: &Path) -> Outcome<Vec<Value>> {
         .collect()
 }
 
-#[allow(dead_code)]
 pub(crate) enum Target {
     Machine { id: i64, action: i64 },
     Remote(i64),
 }
 
-#[allow(dead_code)]
 pub(crate) struct Request<'a> {
     pub(crate) target: Target,
     pub(crate) application: &'a str,
@@ -78,8 +74,18 @@ pub(crate) struct Request<'a> {
     pub(crate) facade: &'a Value,
 }
 
+#[derive(Debug)]
+pub(crate) struct Invalid(pub(crate) &'static str, pub(crate) &'static str);
+
+impl std::fmt::Display for Invalid {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.1)
+    }
+}
+
+impl Error for Invalid {}
+
 /// The caller may queue applications in the same transaction as the OS installation.
-#[allow(dead_code)]
 pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) -> Outcome<i64> {
     if setting(tx, "ansible_enabled")? != "on" {
         return Err("Activez le module Ansible avant de programmer une application.".into());
@@ -87,15 +93,51 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) 
     let manifest = catalogue(root)?
         .into_iter()
         .find(|app| app["id"] == request.application)
-        .ok_or("Choisissez une application du catalogue.")?;
+        .ok_or(Invalid(
+            "application",
+            "Choisissez une application du catalogue.",
+        ))?;
     let version = request
         .version
         .or_else(|| manifest["version"].as_str())
         .filter(|version| manifest["images"]["web"].get(version).is_some())
-        .ok_or("Choisissez une version du catalogue.")?;
+        .ok_or(Invalid("version", "Choisissez une version du catalogue."))?;
     let fields = manifest["fields"]
         .as_array()
         .ok_or("Catalogue illisible.")?;
+    for field in fields {
+        let name = field["name"].as_str().ok_or("Catalogue illisible.")?;
+        let value = request.settings.get(name).unwrap_or(&field["default"]);
+        let valid = match field["type"].as_str() {
+            _ if value.is_null() => field["required"] == false,
+            Some("string" | "hostname" | "email") => {
+                value.as_str().is_some_and(|text| !text.trim().is_empty())
+            }
+            Some("integer") => value.as_i64().is_some_and(|n| {
+                field["min"].as_i64().is_none_or(|min| n >= min)
+                    && field["max"].as_i64().is_none_or(|max| n <= max)
+            }),
+            Some("boolean") => value.is_boolean(),
+            Some("select") => field["choices"]
+                .as_array()
+                .is_some_and(|choices| choices.contains(value)),
+            Some("list") => value.as_array().is_some_and(|items| {
+                field["choices"].as_array().is_some_and(|choices| {
+                    items.iter().enumerate().all(|(index, item)| {
+                        choices.contains(item) && !items[..index].contains(item)
+                    })
+                })
+            }),
+            _ => false,
+        };
+        if !valid {
+            return Err(Invalid(
+                "settings",
+                "Vérifiez les champs obligatoires, les types et les valeurs du catalogue.",
+            )
+            .into());
+        }
+    }
     let facade = request
         .facade
         .as_object()
@@ -104,7 +146,7 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) 
                 .keys()
                 .all(|key| matches!(key.as_str(), "mode" | "bind"))
         })
-        .ok_or("Vérifiez les réglages de la façade.")?;
+        .ok_or(Invalid("facade", "Vérifiez les réglages de la façade."))?;
     let has_bind = facade.get("bind").is_some_and(|bind| !bind.is_null());
     let valid_bind = facade
         .get("bind")
@@ -116,7 +158,7 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) 
         Some("behind") => !has_bind || valid_bind,
         _ => false,
     } {
-        return Err("Vérifiez les réglages de la façade.".into());
+        return Err(Invalid("facade", "Vérifiez les réglages de la façade.").into());
     }
     let mut settings = Map::new();
     let mut secrets = Map::new();
@@ -124,7 +166,10 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) 
         let field = fields
             .iter()
             .find(|field| field["name"] == *name)
-            .ok_or("Les réglages contiennent un champ inconnu.")?;
+            .ok_or(Invalid(
+                "settings",
+                "Les réglages contiennent un champ inconnu.",
+            ))?;
         if field["secret"] == true {
             secrets.insert(name.clone(), value.clone());
         } else {
@@ -158,14 +203,15 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) 
             (None, None, Some(id), Some(fingerprint))
         }
     };
-    Ok(tx.query_row(
+    tx.query_row(
         "INSERT INTO application_installs(machine_id,machine_action_id,remote_host_id,remote_fingerprint,
          application,version,settings_json,settings_cipher,facade_json)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) RETURNING id",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT DO NOTHING RETURNING id",
         params![machine, action, remote, fingerprint, request.application, version, serde_json::to_string(&settings)?,
                 cipher, serde_json::to_string(request.facade)?],
         |row| row.get(0),
-    )?)
+    ).optional()?.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists,
+        "Cette application est déjà programmée pour cette cible.").into())
 }
 
 #[allow(dead_code)]
@@ -173,7 +219,7 @@ pub(crate) fn retry(db: &Connection, id: i64) -> rusqlite::Result<bool> {
     Ok(db.execute(
         "UPDATE application_installs SET status='pending',reason=NULL,step=NULL,step_status=NULL,
          started_at=NULL,ended_at=NULL,updated_at=CURRENT_TIMESTAMP
-         WHERE id=?1 AND status IN ('failed','interrupted')",
+         WHERE id=?1 AND operation='install' AND status IN ('failed','interrupted')",
         [id],
     )? == 1)
 }
@@ -182,13 +228,15 @@ const SUMMARY: &str =
     "SELECT json_object('id',id,'machine_id',machine_id,'machine_action_id',machine_action_id,
          'remote_host_id',remote_host_id,'application',application,'version',version,'address',address,
          'settings',json(settings_json),'facade',json(facade_json),'step',step,'step_status',step_status,
-         'status',status,'reason',reason,'created_at',created_at,'started_at',started_at,
-         'updated_at',updated_at,'ended_at',ended_at,
-         'initial_access_available',json(CASE WHEN status='success' AND access_expires_at>unixepoch()
+         'status',status,'reason',reason,'operation',operation,'last_backup',last_backup,
+         'created_at',strftime('%Y-%m-%dT%H:%M:%SZ',created_at),
+         'started_at',strftime('%Y-%m-%dT%H:%M:%SZ',started_at),
+         'updated_at',strftime('%Y-%m-%dT%H:%M:%SZ',updated_at),
+         'ended_at',strftime('%Y-%m-%dT%H:%M:%SZ',ended_at),
+         'initial_access_available',json(CASE WHEN access_request_id IS NULL AND access_expires_at>unixepoch()
              THEN 'true' ELSE 'false' END))
      FROM application_installs";
 
-#[allow(dead_code)]
 pub(crate) fn get(db: &Connection, id: i64) -> Outcome<Option<Value>> {
     let details = db
         .query_row(&format!("{SUMMARY} WHERE id=?1"), [id], |row| {
@@ -209,20 +257,21 @@ pub(crate) fn list(db: &Connection, target: Target) -> Outcome<Vec<Value>> {
     rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
 }
 
-#[allow(dead_code)]
 pub(crate) struct InitialAccess {
     pub(crate) login: String,
     pub(crate) password: Zeroizing<String>,
 }
 
-#[allow(dead_code)]
-pub(crate) fn take_access(db: &mut Connection, id: i64) -> Outcome<Option<InitialAccess>> {
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+pub(crate) fn take_access(
+    tx: &Transaction<'_>,
+    id: i64,
+    request: Option<i64>,
+) -> Outcome<Option<InitialAccess>> {
     let cipher = tx
         .query_row(
             "SELECT access_cipher FROM application_installs
-         WHERE id=?1 AND status='success' AND access_expires_at>unixepoch()",
-            [id],
+         WHERE id=?1 AND access_request_id IS ?2 AND access_expires_at>unixepoch()",
+            params![id, request],
             |row| row.get::<_, String>(0),
         )
         .optional()?;
@@ -236,10 +285,9 @@ pub(crate) fn take_access(db: &mut Connection, id: i64) -> Outcome<Option<Initia
     }
     let Access { login, password } = serde_json::from_slice(&instance_secrets::open(&cipher)?)?;
     tx.execute(
-        "UPDATE application_installs SET access_cipher=NULL,access_expires_at=NULL WHERE id=?1",
+        "UPDATE application_installs SET access_cipher=NULL,access_expires_at=NULL,access_request_id=NULL WHERE id=?1",
         [id],
     )?;
-    tx.commit()?;
     Ok(Some(InitialAccess {
         login,
         password: Zeroizing::new(password),
@@ -248,7 +296,7 @@ pub(crate) fn take_access(db: &mut Connection, id: i64) -> Outcome<Option<Initia
 
 pub(crate) fn expire(db: &Connection, now: i64) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE application_installs SET access_cipher=NULL,access_expires_at=NULL
+        "UPDATE application_installs SET access_cipher=NULL,access_expires_at=NULL,access_request_id=NULL
          WHERE access_expires_at<=?1",
         [now],
     )?;

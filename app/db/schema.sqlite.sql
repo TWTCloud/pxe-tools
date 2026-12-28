@@ -147,6 +147,11 @@ CREATE TABLE IF NOT EXISTS application_installs (
     reason              TEXT,
     access_cipher       TEXT,
     access_expires_at   INTEGER,
+    access_request_id   INTEGER,
+    operation           TEXT NOT NULL DEFAULT 'install',
+    operation_id        INTEGER,
+    update_version      TEXT,
+    last_backup         TEXT,
     created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at          DATETIME,
     updated_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -316,6 +321,15 @@ CREATE TABLE IF NOT EXISTS api_runs (
     job_id       INTEGER NOT NULL REFERENCES init_jobs(id) ON DELETE CASCADE,
     created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
     PRIMARY KEY (user_id, request_key)
+);
+
+CREATE TABLE IF NOT EXISTS api_application_requests (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_key   TEXT NOT NULL,
+    fingerprint   TEXT NOT NULL,
+    install_id    INTEGER NOT NULL REFERENCES application_installs(id) ON DELETE CASCADE,
+    UNIQUE(user_id, request_key)
 );
 
 -- Identités OpenID Connect liées à un compte local. Le compte est retrouvé

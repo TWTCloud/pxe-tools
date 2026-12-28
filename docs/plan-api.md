@@ -51,8 +51,9 @@ avec un compte réduit aux droits du jeton. Une règle recopiée finirait par di
 - Collections : `{"items": […], "page": 1, "next_page": null}`, 100 entrées par page.
 - Un champ inconnu dans une demande est refusé.
 - Une réponse peut gagner un champ sans changer de version ; un champ existant ne change ni de nom ni de sens.
-- Aucune réponse ne contient de secret : ni mot de passe, ni empreinte de mot de passe, ni variable Ansible, ni
-  journal brut.
+- Les réponses qui contiennent un secret sont limitées aux deux routes de remise d’accès du
+  [plan Applications](plan-applications.md#par-lapi). Chaque remise demande un droit distinct et figure au
+  journal des accès. Les empreintes de mots de passe, les variables Ansible et les journaux bruts restent privés.
 
 Erreurs : `{"error": "code", "message": "phrase", "field": "champ"}`. Le code est stable et se lit par
 programme. La phrase est celle de la console, en français ; `message` et `field` peuvent manquer.

@@ -6,6 +6,7 @@ const LOTS: [string, string[]][] = [
   ["Appareils", ["devices.read", "devices.write", "devices.delete", "devices.power"]],
   ["Installations et disques", ["deployments.write", "disks.diagnose", "disks.wipe", "ansible.run"]],
   ["Serveurs distants", ["remote_hosts.read", "remote_hosts.write"]],
+  ["Applications", ["applications.read", "applications.write", "applications.access"]],
   ["Activité", ["activity.read", "activity.close", "jobs.read", "logs.read"]],
   ["Systèmes et modèles", ["presets.read", "presets.write", "images.read", "images.write"]],
   ["Réglages", ["settings.read", "settings.write"]],

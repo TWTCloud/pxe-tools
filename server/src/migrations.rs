@@ -88,6 +88,16 @@ pub fn upgrade(config: &Path, http: &Path) -> Result<(), Box<dyn Error + Send + 
 // Keep the historical ALTER defaults, including the legacy enabled root
 // login. The current schema supplies the defaults for newly created databases.
 const LEGACY_COLUMNS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "application_installs",
+        &[
+            ("access_request_id", "INTEGER"),
+            ("operation", "TEXT NOT NULL DEFAULT 'install'"),
+            ("operation_id", "INTEGER"),
+            ("update_version", "TEXT"),
+            ("last_backup", "TEXT"),
+        ],
+    ),
     ("init_jobs", &[("updated_at", "DATETIME")]),
     (
         "users",

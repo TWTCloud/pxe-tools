@@ -145,6 +145,68 @@ class Engine(unittest.TestCase):
         steps = [match.groups() for line in run.stdout.splitlines() if (match := worker.APPLICATION_STEP.fullmatch(line))]
         self.assertEqual(steps, [('controle', 'ok')])
 
+    def test_worker_updates_backs_up_and_resets_the_installed_application(self):
+        address = 'https://app.example.test'
+        initial = crypto.encrypt(json.dumps({'login': 'gestion', 'password': 'initial-fictif'}))
+        with worker.db_connect() as db:
+            db.execute("INSERT INTO application_installs(remote_host_id,remote_fingerprint,application,version,"
+                       "address,settings_json,facade_json,status,access_cipher,access_expires_at) "
+                       "VALUES(9,'fixture','nextcloud','1.2.3',?,'{}','{}','success',?,unixepoch()+60)",
+                       (address, initial))
+
+        cases = [
+            ('update', 12, {'version': '2.0.0'}, 'controle'),
+            ('backup', 13, {'backup': '/var/lib/pxe-tools-applications/backups/api-1-13.tar'}, 'controle'),
+            ('reset-access', 14, {}, 'application'),
+        ]
+        for action, identifier, fields, step in cases:
+            with self.subTest(action=action):
+                with worker.db_connect() as db:
+                    db.execute("UPDATE application_installs SET operation=?,operation_id=?,update_version=?,"
+                               "status='running',step=NULL,step_status=NULL",
+                               (action, identifier, fields.get('version')))
+                directory = self.root / str(identifier)
+                directory.mkdir()
+                opened = remote_hosts.Session(
+                    {'name': 'debian', 'address': '192.0.2.9', 'account': 'technique', 'port': 22, 'host_group': None},
+                    str(directory), {})
+                Path(opened.inventory).parent.mkdir()
+
+                def run(command, report, **_):
+                    paths = json.loads(command[-1])
+                    self.assertEqual(json.loads(Path(paths['applications_request']).read_text()),
+                                     {'action': action, 'application': 'nextcloud', **fields})
+                    if action == 'backup':
+                        report('    "msg": "PXE_APPLICATION_STEP base sauvegardee"\n')
+                        with worker.db_connect() as db:
+                            self.assertEqual(db.execute("SELECT step_status FROM application_installs").fetchone()[0],
+                                             'sauvegardee')
+                    report(f'    "msg": "PXE_APPLICATION_STEP {step} ok"\n')
+                    result = Path(paths['applications_result'])
+                    result.write_text(json.dumps({'address': address, 'version': '2.0.0',
+                                                  'access': {'login': 'gestion', 'password': 'renouvele-fictif'},
+                                                  **fields}))
+                    result.chmod(0o600)
+                    return 0
+
+                with patch.object(worker, 'remote_identity', return_value=(os.getuid(), os.getgid(), {})), \
+                        patch.object(worker, 'resolve_ansible_runtime', return_value=('ansible-playbook', os.getuid(), os.getgid(), {})), \
+                        patch.object(worker, 'remote_session', return_value=contextlib.nullcontext(opened)) as session, \
+                        patch.object(remote_hosts.Session, 'transport', return_value=contextlib.nullcontext()), \
+                        patch.object(os, 'chown'), patch.object(worker, 'run_limited_playbook', side_effect=run):
+                    worker.run_application(1, [('applications.yml', '---\n')])
+                session.assert_called_once_with(9, 'fixture')
+                with worker.db_connect() as db:
+                    row = db.execute("SELECT * FROM application_installs").fetchone()
+                self.assertEqual((row['status'], row['version'], row['step']), ('success', '2.0.0', step))
+                if action == 'backup':
+                    self.assertEqual(row['last_backup'], fields['backup'])
+                if action == 'reset-access':
+                    self.assertEqual(row['access_request_id'], identifier)
+                    self.assertEqual(json.loads(crypto.decrypt(row['access_cipher']))['password'], 'renouvele-fictif')
+                else:
+                    self.assertEqual(row['access_cipher'], initial)
+
     def test_only_a_running_application_blocks_a_native_upgrade(self):
         spec = importlib.util.spec_from_file_location('upgrade_lifecycle', NATIVE / 'upgrade-lifecycle.py')
         upgrade_lifecycle = importlib.util.module_from_spec(spec)

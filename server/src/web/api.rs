@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 mod ansible;
+mod applications;
 #[cfg(test)]
 mod tests;
 
@@ -101,6 +102,11 @@ enum Action {
     RemoteRuns,
     RemoteRun,
     DeviceAnsible(device_ansible::Action),
+    Applications,
+    ApplicationInstall,
+    AddApplication,
+    ApplicationOperation(applications::Operation),
+    ApplicationAccess,
 }
 
 struct Route {
@@ -156,6 +162,41 @@ static ROUTES: &[Route] = &[
     get("remote-hosts/{id}/runs", &[Permission::RemoteRead], Action::RemoteRuns),
     post("remote-hosts/{id}/runs", RUN_REMOTE, Action::RunRemoteHost),
     get("remote-hosts/{id}/runs/{run}", &[Permission::RemoteRead], Action::RemoteRun),
+    get(
+        "applications",
+        &[Permission::ApplicationsRead],
+        Action::Applications,
+    ),
+    post(
+        "application-installs",
+        &[Permission::ApplicationsWrite],
+        Action::AddApplication,
+    ),
+    get(
+        "application-installs/{id}",
+        &[Permission::ApplicationsRead],
+        Action::ApplicationInstall,
+    ),
+    post(
+        "application-installs/{id}/update",
+        &[Permission::ApplicationsWrite],
+        Action::ApplicationOperation(applications::Operation::Update),
+    ),
+    post(
+        "application-installs/{id}/backup",
+        &[Permission::ApplicationsWrite],
+        Action::ApplicationOperation(applications::Operation::Backup),
+    ),
+    post(
+        "application-installs/{id}/initial-access",
+        &[Permission::ApplicationsAccess],
+        Action::ApplicationAccess,
+    ),
+    post(
+        "application-installs/{id}/reset-access",
+        &[Permission::ApplicationsAccess],
+        Action::ApplicationOperation(applications::Operation::Reset),
+    ),
     get("openapi.json", &[], Action::Describe),
 ];
 
@@ -367,6 +408,13 @@ fn answer(
         Action::RemoteRuns => ansible::runs(db, id, call.page),
         Action::RemoteRun => ansible::show_run(db, id, call.run),
         Action::DeviceAnsible(action) => ansible::device(path, call, action),
+        Action::Applications => applications::list(call.page),
+        Action::ApplicationInstall => applications::show(db, id),
+        Action::AddApplication => applications::schedule(path, call, None),
+        Action::ApplicationOperation(operation) => {
+            applications::schedule(path, call, Some(*operation))
+        }
+        Action::ApplicationAccess => applications::initial_access(path, call),
         Action::Describe => json_reply(StatusCode::OK, serde_json::from_str::<Value>(DESCRIPTION)?),
         Action::Cancel => {
             if !is_empty_object(&call.body) {

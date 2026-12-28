@@ -747,6 +747,216 @@
         }
       }
     },
+    "/applications": {
+      "get": {
+        "tags": ["Applications"],
+        "summary": "Lister les applications fournies et les champs de leurs manifestes.",
+        "security": [{"jeton": ["applications.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/page"}],
+        "responses": {
+          "200": {
+            "description": "Une page du catalogue fourni.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApplicationsPage"}}}
+          },
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/application-installs": {
+      "post": {
+        "tags": ["Applications"],
+        "summary": "Installer une application sur un appareil installé ou un serveur distant vérifié.",
+        "security": [{"jeton": ["applications.write"]}],
+        "parameters": [{"$ref": "#/components/parameters/key"}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {"$ref": "#/components/schemas/ApplicationRequest"},
+              "example": {
+                "remote_host_id": 3,
+                "application": "nextcloud",
+                "facade": {"mode": "behind"},
+                "settings": {
+                  "hostname": "fichiers.example.test",
+                  "admin_login": "gestion",
+                  "admin_name": "Compte exemple",
+                  "admin_email": "gestion@example.test"
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Installation programmée.",
+            "headers": {"Location": {"description": "Adresse du suivi.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "200": {
+            "description": "Même demande déjà enregistrée.",
+            "headers": {
+              "Location": {"description": "Adresse du suivi.", "schema": {"type": "string"}},
+              "Idempotency-Replayed": {"schema": {"type": "string", "const": "true"}}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/application-installs/{id}": {
+      "get": {
+        "tags": ["Applications"],
+        "summary": "Suivre une application installée ou en cours d’installation.",
+        "security": [{"jeton": ["applications.read"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "responses": {
+          "200": {
+            "description": "État et dernière opération, sans réglages ni journaux bruts.",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApplicationInstall"}}}
+          },
+          "404": {"$ref": "#/components/responses/404"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/application-installs/{id}/update": {
+      "post": {
+        "tags": ["Applications"],
+        "summary": "Programmer une mise à jour de l’application.",
+        "security": [{"jeton": ["applications.write"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}, {"$ref": "#/components/parameters/key"}],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApplicationUpdate"}}}
+        },
+        "responses": {
+          "202": {
+            "description": "Demande programmée. Consultez le suivi.",
+            "headers": {"Location": {"description": "Adresse du suivi.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "200": {
+            "description": "Même demande déjà enregistrée.",
+            "headers": {
+              "Location": {"description": "Adresse du suivi.", "schema": {"type": "string"}},
+              "Idempotency-Replayed": {"schema": {"type": "string", "const": "true"}}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/application-installs/{id}/backup": {
+      "post": {
+        "tags": ["Applications"],
+        "summary": "Sauvegarder l’application dans le dossier du module sur la cible.",
+        "security": [{"jeton": ["applications.write"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}, {"$ref": "#/components/parameters/key"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "202": {
+            "description": "Demande programmée. Consultez le suivi.",
+            "headers": {"Location": {"description": "Adresse du suivi.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "200": {
+            "description": "Même demande déjà enregistrée.",
+            "headers": {
+              "Location": {"description": "Adresse du suivi.", "schema": {"type": "string"}},
+              "Idempotency-Replayed": {"schema": {"type": "string", "const": "true"}}
+            },
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/application-installs/{id}/initial-access": {
+      "post": {
+        "tags": ["Applications"],
+        "summary": "Retirer une seule fois l’accès initial.",
+        "security": [{"jeton": ["applications.access"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "200": {
+            "description": "Accès remis une seule fois, pendant 24 heures au plus.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApplicationAccess"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
+    "/application-installs/{id}/reset-access": {
+      "post": {
+        "tags": ["Applications"],
+        "summary": "Programmer une réinitialisation. Répétez la demande avec la même clé pour retirer le nouvel accès une seule fois.",
+        "security": [{"jeton": ["applications.access"]}],
+        "parameters": [{"$ref": "#/components/parameters/id"}, {"$ref": "#/components/parameters/key"}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
+        "responses": {
+          "202": {
+            "description": "Demande programmée. Consultez le suivi.",
+            "headers": {"Location": {"description": "Adresse du suivi.", "schema": {"type": "string"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Created"}}}
+          },
+          "200": {
+            "description": "Accès remis une seule fois, pendant 24 heures au plus.",
+            "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ApplicationAccess"}}}
+          },
+          "400": {"$ref": "#/components/responses/400"},
+          "401": {"$ref": "#/components/responses/401"},
+          "403": {"$ref": "#/components/responses/403"},
+          "404": {"$ref": "#/components/responses/404"},
+          "409": {"$ref": "#/components/responses/409"},
+          "413": {"$ref": "#/components/responses/413"},
+          "415": {"$ref": "#/components/responses/415"},
+          "422": {"$ref": "#/components/responses/422"},
+          "503": {"$ref": "#/components/responses/503"}
+        }
+      }
+    },
     "/openapi.json": {
       "get": {
         "tags": ["Description"],
@@ -824,6 +1034,107 @@
       }
     },
     "schemas": {
+      "ApplicationsPage": {
+        "type": "object",
+        "properties": {
+          "items": {"type": "array", "items": {"$ref": "#/components/schemas/Application"}},
+          "page": {"type": "integer", "minimum": 1},
+          "next_page": {"type": ["integer", "null"], "minimum": 1}
+        },
+        "required": ["items", "page", "next_page"]
+      },
+      "Application": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "version": {"type": "string"},
+          "previous_version": {"type": "string"},
+          "recommended": {
+            "type": "object",
+            "properties": {"memory_mib": {"type": "integer", "minimum": 1}, "disk_gib": {"type": "integer", "minimum": 1}},
+            "required": ["memory_mib", "disk_gib"]
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"},
+                "type": {"type": "string"},
+                "required": {"type": "boolean"},
+                "secret": {"type": "boolean"},
+                "default": {"type": ["null", "string", "integer", "boolean", "array"], "items": {"type": "string"}},
+                "label": {"type": "object"},
+                "choices": {"type": "array", "items": {"type": "string"}},
+                "choice_labels": {"type": "object"},
+                "min": {"type": "integer"},
+                "max": {"type": "integer"},
+                "pattern": {"type": "string"}
+              },
+              "required": ["name", "type", "required", "secret", "default", "label"]
+            }
+          }
+        },
+        "required": ["id", "name", "version", "previous_version", "recommended", "fields"]
+      },
+      "ApplicationRequest": {
+        "type": "object",
+        "properties": {
+          "device_id": {"type": "integer", "minimum": 1},
+          "remote_host_id": {"type": "integer", "minimum": 1},
+          "application": {"type": "string"},
+          "version": {"type": ["string", "null"]},
+          "settings": {"type": "object", "description": "Champs définis par le manifeste de l’application."},
+          "facade": {
+            "type": "object",
+            "properties": {
+              "mode": {"type": "string", "enum": ["public", "lan", "behind"]},
+              "bind": {"type": ["string", "null"], "format": "ipv4"}
+            },
+            "required": ["mode"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["application", "settings", "facade"],
+        "additionalProperties": false,
+        "oneOf": [{"required": ["device_id"]}, {"required": ["remote_host_id"]}]
+      },
+      "ApplicationUpdate": {
+        "type": "object",
+        "properties": {"version": {"type": ["string", "null"]}},
+        "required": [],
+        "additionalProperties": false
+      },
+      "ApplicationInstall": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "integer", "minimum": 1},
+          "device_id": {"type": ["integer", "null"], "minimum": 1},
+          "deployment_id": {"type": ["integer", "null"], "minimum": 1},
+          "remote_host_id": {"type": ["integer", "null"], "minimum": 1},
+          "application": {"type": "string"},
+          "version": {"type": "string"},
+          "address": {"type": ["string", "null"]},
+          "step": {"type": ["string", "null"]},
+          "step_status": {"type": ["string", "null"]},
+          "status": {"type": "string", "enum": ["pending", "running", "success", "failed", "interrupted"]},
+          "operation": {"type": "string", "enum": ["install", "update", "backup", "reset-access"]},
+          "last_backup": {"type": ["string", "null"]},
+          "reason": {"type": ["string", "null"]},
+          "created_at": {"type": "string", "format": "date-time"},
+          "started_at": {"type": ["string", "null"], "format": "date-time"},
+          "updated_at": {"type": ["string", "null"], "format": "date-time"},
+          "ended_at": {"type": ["string", "null"], "format": "date-time"},
+          "initial_access_available": {"type": "boolean"}
+        },
+        "required": ["id", "device_id", "deployment_id", "remote_host_id", "application", "version", "address", "step", "step_status", "status", "operation", "last_backup", "reason", "created_at", "started_at", "updated_at", "ended_at", "initial_access_available"]
+      },
+      "ApplicationAccess": {
+        "type": "object",
+        "properties": {"login": {"type": "string"}, "password": {"type": "string"}},
+        "required": ["login", "password"]
+      },
       "Error": {
         "type": "object",
         "required": ["error"],
