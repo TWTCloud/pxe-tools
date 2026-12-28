@@ -712,7 +712,7 @@ class BuilderHooksTests(unittest.TestCase):
             lines = trace.read_text().splitlines()
             find = lambda text: next(index for index, line in enumerate(lines) if text in line)
             self.assertLess(find('check-removal'), find('recover-initialization'))
-            self.assertIn('systemd-sysusers --root=/ --inline u pxe-tools-remote - '
+            self.assertIn('systemd-sysusers --inline u pxe-tools-remote - '
                           '"PXE Tools remote SSH" /nonexistent /usr/sbin/nologin', lines)
             self.assertLess(find('check-removal'), find('systemd-sysusers'))
             self.assertLess(find('systemd-sysusers'), find('systemctl start pxe-tools-admin.target'))
