@@ -64,6 +64,7 @@ echo '::group::Debian preseed, signed bootloaders and disk guards'
 python3 tests/unit/test_preseed_install_invariants.py
 php tests/unit/test_ansible_target_user.php
 python3 tests/unit/test_ansible_target_user.py
+python3 tests/unit/test_ansible_vault_source.py
 python3 tests/integration/test_install_callback_authorization.py
 python3 tests/integration/test_install_artifact_phase.py
 python3 tests/integration/test_first_boot_files.py
