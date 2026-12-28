@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{access, admin::escape, sessions, setup::redirect, ui, ErrorBox, Reply};
+use super::{access, admin::escape, groups, sessions, setup::redirect, ui, ErrorBox, Reply};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::Bytes,
@@ -46,9 +46,7 @@ const UNREACHABLE: &str = "Le fournisseur d’identité ne répond pas. Réessay
 
 /// What a sign-in round trip is for.
 pub(super) enum Purpose {
-    SignIn {
-        next: String,
-    },
+    SignIn(SignInFlow),
     /// `session` is the console session that asked for the link: it must still be open when the
     /// provider answers, so that signing out abandons the link.
     Link {
@@ -58,6 +56,87 @@ pub(super) enum Purpose {
         /// Demandée depuis la nouvelle console, qui retrouve son écran « Mon compte ».
         app: bool,
     },
+}
+
+/// Group confirmations belong to one browser sign-in and expire together.
+pub(super) struct SignInFlow {
+    pub(super) next: String,
+    pub(super) origin: String,
+    pub(super) confirmed: Vec<(Identity, Vec<String>)>,
+    started: Instant,
+    account: Option<(i64, i64)>,
+    expected: Option<(String, String)>,
+    retried: bool,
+}
+
+impl SignInFlow {
+    pub(super) fn new(next: String, origin: String) -> Self {
+        Self {
+            next,
+            origin,
+            confirmed: Vec::new(),
+            started: Instant::now(),
+            account: None,
+            expected: None,
+            retried: false,
+        }
+    }
+
+    pub(super) fn accepts(&self, identity: &Identity, groups: bool) -> bool {
+        self.started.elapsed() < PENDING_LIFETIME
+            && self.expected.as_ref().is_none_or(|(issuer, subject)| {
+                groups && *issuer == identity.issuer && *subject == identity.subject
+            })
+    }
+
+    /// The awaited provider answered for another person, whose session was open there. Asks it
+    /// once to identify the person again.
+    pub(super) fn retry(&mut self, identity: &Identity) -> Option<&str> {
+        let (issuer, _) = self.expected.as_ref()?;
+        if self.retried || *issuer != identity.issuer || self.started.elapsed() >= PENDING_LIFETIME
+        {
+            return None;
+        }
+        self.retried = true;
+        Some(issuer)
+    }
+
+    pub(super) fn confirm(
+        &mut self,
+        account: (i64, i64),
+        identity: Identity,
+        groups: Option<Vec<String>>,
+    ) -> bool {
+        if self.account.is_some_and(|previous| previous != account) {
+            return false;
+        }
+        self.account = Some(account);
+        self.retried = false;
+        if let Some(groups) = groups {
+            self.confirmed.push((identity, groups));
+        }
+        true
+    }
+
+    pub(super) fn next_issuer(&mut self, sources: Vec<(String, String)>) -> Option<&str> {
+        self.expected = sources.into_iter().find(|(issuer, subject)| {
+            !self
+                .confirmed
+                .iter()
+                .any(|(identity, _)| identity.issuer == *issuer && identity.subject == *subject)
+        });
+        self.expected.as_ref().map(|(issuer, _)| issuer.as_str())
+    }
+
+    fn reauthenticate(&self) -> Option<String> {
+        let (issuer, subject) = self.expected.as_ref()?;
+        // A provider with another of this person's identities may still have that session open.
+        let shared = self
+            .confirmed
+            .iter()
+            .any(|(identity, _)| identity.issuer == *issuer);
+        (self.retried || shared).then(|| subject.clone())
+    }
 }
 
 /// A round trip that came back verified.
@@ -155,7 +234,7 @@ impl SignIn {
             })
             .collect::<Vec<_>>();
         // Identities and group mappings belong to an issuer: two providers of one issuer must
-        // read groups alike, or a sign-in through the other would leave stale rights in place.
+        // read groups alike so either can confirm the groups of the same identity.
         let readers: Vec<_> = providers
             .iter()
             .zip(&settings.oidc.providers)
@@ -332,10 +411,14 @@ impl SignIn {
             ));
         }
         let callback = format!("{origin}{LOGIN_PREFIX}{provider}/callback");
-        let begin = match oidc
-            .begin(client, provider, &callback, BeginOptions::default())
-            .await
-        {
+        let options = BeginOptions {
+            reauthenticate: match &purpose {
+                Purpose::SignIn(flow) => flow.reauthenticate(),
+                Purpose::Link { .. } => None,
+            },
+            ..BeginOptions::default()
+        };
+        let begin = match oidc.begin(client, provider, &callback, options).await {
             Ok(begin) => begin,
             Err(error) => {
                 eprintln!("OIDC sign-in with {provider} could not start: {error}");
@@ -401,26 +484,7 @@ impl SignIn {
             }),
             Err(error) => {
                 eprintln!("OIDC sign-in with {provider} refused: {error}");
-                Err(match error {
-                    one_auth::Error::Denied { .. } => {
-                        failure("denied", StatusCode::FORBIDDEN, "Le fournisseur d’identité a refusé la connexion.")
-                    }
-                    one_auth::Error::Unreachable { .. }
-                    | one_auth::Error::Status { .. }
-                    | one_auth::Error::Unreadable { .. } => failure("unreachable", StatusCode::BAD_GATEWAY, UNREACHABLE),
-                    // Unreadable groups refuse the sign-in rather than grant none: the rights
-                    // they carry must not lapse or linger because of a broken mapping.
-                    one_auth::Error::InvalidGroups => failure(
-                        "groups",
-                        StatusCode::FORBIDDEN,
-                        "Les groupes transmis par le fournisseur d’identité sont illisibles : la connexion est refusée. Un administrateur doit corriger le fournisseur (liste de noms attendue ; Entra ID n’en transmet plus au-delà de 200).",
-                    ),
-                    _ => failure(
-                        "invalid",
-                        StatusCode::BAD_REQUEST,
-                        "La réponse du fournisseur d’identité est invalide. Recommencez la connexion.",
-                    ),
-                })
+                Err(refused(&error))
             }
         }
     }
@@ -514,6 +578,35 @@ pub(super) enum Outcome {
     Opened(String),
 }
 
+/// The page shown when a provider's answer is not accepted.
+fn refused(error: &one_auth::Error) -> Reply {
+    match error {
+        one_auth::Error::Denied { .. } => {
+            failure("denied", StatusCode::FORBIDDEN, "Le fournisseur d’identité a refusé la connexion.")
+        }
+        one_auth::Error::Unreachable { .. }
+        | one_auth::Error::Status { .. }
+        | one_auth::Error::Unreadable { .. } => failure("unreachable", StatusCode::BAD_GATEWAY, UNREACHABLE),
+        // Unreadable groups refuse the sign-in rather than grant none: the rights
+        // they carry must not lapse or linger because of a broken mapping.
+        one_auth::Error::InvalidGroups => failure(
+            "groups",
+            StatusCode::FORBIDDEN,
+            "Les groupes transmis par le fournisseur d’identité sont illisibles : la connexion est refusée. Un administrateur doit corriger le fournisseur (liste de noms attendue ; Entra ID n’en transmet plus au-delà de 200).",
+        ),
+        one_auth::Error::WrongAccount => failure(
+            "person",
+            StatusCode::BAD_REQUEST,
+            "Une autre personne est connectée chez ce fournisseur d’identité. Déconnectez-la, puis recommencez.",
+        ),
+        _ => failure(
+            "invalid",
+            StatusCode::BAD_REQUEST,
+            "La réponse du fournisseur d’identité est invalide. Recommencez la connexion.",
+        ),
+    }
+}
+
 pub(super) fn failure(cause: &'static str, status: StatusCode, message: &str) -> Reply {
     let mut html = String::from(r#"<p class="notice" role="alert">"#);
     escape(&mut html, message);
@@ -540,6 +633,7 @@ pub(super) fn unknown(code: &str) -> Reply {
 /// The account linked to a verified identity.
 pub(super) enum Linked {
     Active {
+        id: i64,
         username: String,
         hash: String,
         epoch: i64,
@@ -553,15 +647,16 @@ pub(super) enum Linked {
 pub(super) fn linked_account(db: &Connection, identity: &Identity) -> Result<Linked, ErrorBox> {
     let found = db
         .query_row(
-            "SELECT u.username,COALESCE(u.managed_password_hash,u.password_hash),u.session_epoch,u.enabled
+            "SELECT u.id,u.username,COALESCE(u.managed_password_hash,u.password_hash),u.session_epoch,u.enabled
              FROM user_identities i JOIN users u ON u.id=i.user_id
              WHERE i.issuer=?1 AND i.subject=?2 AND u.external=0",
             params![identity.issuer, identity.subject],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, bool>(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get::<_, bool>(4)?)),
         )
         .optional()?;
     Ok(match found {
-        Some((username, hash, epoch, true)) => Linked::Active {
+        Some((id, username, hash, epoch, true)) => Linked::Active {
+            id,
             username,
             hash,
             epoch,
@@ -680,7 +775,9 @@ pub(super) enum ProfileLink {
 /// Links the identity a signed-in person just proved, from Mon profil.
 pub(super) fn link_signed_in(
     db: &mut Connection,
-    identity: &Identity,
+    identity: Identity,
+    confirmed: Option<Vec<String>>,
+    sign_in: &SignIn,
     user_id: i64,
     epoch: i64,
 ) -> Result<ProfileLink, ErrorBox> {
@@ -697,6 +794,9 @@ pub(super) fn link_signed_in(
     };
     let had_break_glass = access::break_glass_exists(&tx)?;
     let outcome = link(&tx, user_id, &identity.issuer, &identity.subject)?;
+    if outcome == Link::LinkedElsewhere {
+        return Ok(ProfileLink::Done(outcome));
+    }
     if outcome == Link::Linked {
         if had_break_glass && !access::break_glass_exists(&tx)? {
             return Ok(ProfileLink::LastBreakGlass);
@@ -707,8 +807,11 @@ pub(super) fn link_signed_in(
             "identity.link",
             &format!("{username} · {}", identity.issuer),
         )?;
-        tx.commit()?;
     }
+    if let Some(confirmed) = confirmed {
+        groups::sync(&tx, user_id, &username, &[(identity, confirmed)], sign_in)?;
+    }
+    tx.commit()?;
     Ok(ProfileLink::Done(outcome))
 }
 

@@ -8,8 +8,8 @@ export function motifDe(parametres: URLSearchParams): Motif | undefined {
   return parametres.get("next")?.startsWith("/init/") ? "inachevee" : undefined;
 }
 
-export type Cause = "absent" | "unreachable" | "busy" | "expired" | "denied" | "groups" | "invalid" | "changed" | "disabled";
-const CAUSES: readonly string[] = ["absent", "unreachable", "busy", "expired", "denied", "groups", "invalid", "changed", "disabled"] satisfies Cause[];
+export type Cause = "absent" | "unreachable" | "busy" | "expired" | "denied" | "groups" | "invalid" | "person" | "changed" | "disabled";
+const CAUSES: readonly string[] = ["absent", "unreachable", "busy", "expired", "denied", "groups", "invalid", "person", "changed", "disabled"] satisfies Cause[];
 
 export type Issue = { genre: "echec"; cause: Cause; annuaire: string | undefined } | { genre: "acces"; code: string } | { genre: "ouverte"; vers: string };
 
