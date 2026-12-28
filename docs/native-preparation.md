@@ -125,6 +125,17 @@ Vérifiez aussi `pxe-tools-pxe-http.service` et `pxe-tools-dnsmasq.service` si
 le réseau PXE doit être réactivé. Ne réactivez ce réseau qu'après contrôle et
 confirmation explicite.
 
+Pour retirer les paquets avec `apt`, attendez la fin des tâches en cours, puis
+arrêtez le worker. Le retrait du module Ansible est refusé tant qu'il tourne :
+
+```bash
+sudo systemctl stop pxe-tools-worker.service
+sudo apt purge pxe-tools-ansible pxe-tools
+```
+
+Pour retirer seulement le module, purgez `pxe-tools-ansible`, puis relancez le
+worker avec `sudo systemctl start pxe-tools-worker.service`.
+
 La suppression et la purge préservent les données sous `/var/lib/pxe-tools`, la
 configuration et les clés sous `/etc/pxe-tools`, ainsi que les journaux. Une
 sauvegarde cohérente doit couvrir ensemble la base, la clé de chiffrement, les
