@@ -1023,7 +1023,8 @@ def verify_preset_editor(client, database, authorization):
     assert b'<a href="/admin/inventaire">Inventaire</a>' in presets_page
     assert client.request(endpoint+'.json')[0] == 401
     initial = request(endpoint+'.json')
-    assert initial[0] == 200 and json.loads(initial[2])['admin_user_pwhash'] == password
+    assert initial[0] == 200 and json.loads(initial[2])['admin_user_login'] == 'fixture'
+    assert password.encode() not in initial[2]
     assert password.encode() not in request(endpoint)[2]
     update = {'_method':'PUT','name':'Fixture Nouveau','login':'fixture_ops',
               'description':'<description>','password':'','confirm':''}
@@ -1042,7 +1043,9 @@ def verify_preset_editor(client, database, authorization):
     assert request(endpoint,form=update)[0] == 303
     assert b'&lt;description&gt;' in request(endpoint)[2]
     snapshot = json.loads(request(endpoint+'.json')[2])
-    assert snapshot['admin_user_pwhash'] == password and snapshot['admin_user_login'] == 'fixture_ops'
+    assert snapshot['admin_user_login'] == 'fixture_ops'
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute('SELECT admin_user_pwhash FROM presets WHERE id=?', (preset,)).fetchone() == (password,)
     job = request(endpoint+'/push-github',form={})
     assert job[0] == 303 and job[1].startswith('/jobs/'), job
     assert request(endpoint+'/push-github',form={})[:2] == job[:2]
