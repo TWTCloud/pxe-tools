@@ -82,4 +82,21 @@ conserve la clé déjà enregistrée.
 `remove` retire la fiche et affiche la commande à lancer sur le serveur pour
 retirer la clé et le droit `sudo`. Sans elle, le serveur accepte toujours la clé.
 La réinitialisation de PXE Tools efface la clé, sans toucher aux serveurs.
+
+Pour remplacer la clé :
+
+```sh
+sudo pxe-tools remote renew-key
+```
+
+La commande crée une nouvelle clé et donne la liste des serveurs à préparer de
+nouveau. Pour chacun, lancez `sudo pxe-tools remote prepare NOM` avec les mêmes
+options `--from`, `--console` ou `--no-console` que la première fois, puis collez le
+résultat sur le serveur : il pose la nouvelle clé et retire les anciennes. Jusque-là,
+le serveur accepte encore l’ancienne clé et ne reçoit plus aucun playbook.
+La commande est refusée tant qu’une tâche de serveur distant est en attente ou en cours.
+
+Les sauvegardes faites avant le remplacement contiennent l’ancienne clé. En restaurer
+une la remet en service : remplacez la clé de nouveau ensuite.
+
 Pour corriger une fiche, retirez-la puis ajoutez-la de nouveau.
