@@ -20,6 +20,7 @@ from urllib.request import urlopen
 KEY = 'apt_console_update'
 CORE = 'pxe-tools'
 MODULE = 'pxe-tools-ansible'
+RENAMED = {CORE: 'twt-deploy', MODULE: 'twt-deploy-ansible'}
 SOURCE = Path('/etc/apt/sources.list.d/pxe-tools.sources')
 KEYRING = Path('/etc/apt/keyrings/pxe-tools-archive-keyring.gpg')
 # The installer's one-line source and the older private layout share this path;
@@ -188,7 +189,7 @@ def system_packages():
         if not match:
             continue  # Newly pulled dependencies have no installed version.
         name, installed, candidate = match.groups()
-        if name.split(':', 1)[0] not in (CORE, MODULE) and all(
+        if name.split(':', 1)[0] not in (*RENAMED, *RENAMED.values()) and all(
                 VERSION.fullmatch(version) for version in (installed, candidate)):
             packages.append({'name': name, 'installed': installed, 'candidate': candidate})
     return sorted(packages, key=lambda package: package['name'])
@@ -265,9 +266,9 @@ class Apt:
             self.environment = {**ENVIRONMENT, 'APT_CONFIG': str(config)}
 
     @staticmethod
-    def installed():
+    def installed(*, include_transitions=False):
         versions = {}
-        for package in (CORE, MODULE):
+        for package in (*RENAMED, *RENAMED.values()):
             query = subprocess.run(
                 ['/usr/bin/dpkg-query', '-W', '-f=${db:Status-Status}\t${Version}', package],
                 env=ENVIRONMENT, text=True, capture_output=True, check=False,
@@ -275,6 +276,10 @@ class Apt:
             status, _, version = query.stdout.strip().partition('\t')
             if query.returncode == 0 and status == 'installed' and VERSION.fullmatch(version):
                 versions[package] = version
+        if not include_transitions:
+            for old, new in RENAMED.items():
+                if new in versions:
+                    versions.pop(old, None)
         return versions
 
     def refresh(self, *, timeout=None):
@@ -295,10 +300,10 @@ class Apt:
         return next((line.split(':', 1)[1].strip() for line in policy.splitlines()
                      if line.startswith('  Candidate:')), '')
 
-    def module_candidate(self):
-        if MODULE in self.refresh():
+    def module_candidate(self, package=MODULE):
+        if package in self.refresh():
             return None
-        version = self.candidate(MODULE)
+        version = self.candidate(package)
         return version if VERSION.fullmatch(version) else None
 
     def candidates(self, installed, *, timeout=None):
@@ -315,7 +320,7 @@ class Apt:
                 result[package] = candidate
         return result
 
-    def install(self, candidates, report, *, module_core_version=None):
+    def install(self, candidates, report, *, module_core_version=None, module_core_package=CORE):
         # Authenticate the selected PXE Tools packages against the dedicated
         # signed repository, then resolve system dependencies with normal APT sources.
         with tempfile.TemporaryDirectory(prefix='packages-', dir=self.work) as directory:
@@ -341,10 +346,12 @@ class Apt:
                 policy = ['--only-upgrade']
                 pins = []
             else:
-                if set(candidates) != {MODULE} or not VERSION.fullmatch(module_core_version):
+                module = RENAMED[MODULE] if module_core_package == RENAMED[CORE] else MODULE
+                if (module_core_package not in (CORE, RENAMED[CORE])
+                        or set(candidates) != {module} or not VERSION.fullmatch(module_core_version)):
                     raise RuntimeError('Invalid optional module installation plan')
                 policy = []
-                pins = [f'{CORE}={module_core_version}']
+                pins = [f'{module_core_package}={module_core_version}']
             apt_progress(
                 ['/usr/bin/apt-get', *APT_SECURITY, '-o', 'DPkg::Lock::Timeout=60',
                  '-o', 'DPkg::Options::=--force-confdef', '-o', 'DPkg::Options::=--force-confold',
@@ -379,7 +386,8 @@ def follow_source(db, state):
 
 
 def installation_complete(db, state, installed, **values):
-    if state.get('install_module') is True and state.get('activate_module') is True and MODULE in installed:
+    if (state.get('install_module') is True and state.get('activate_module') is True
+            and (MODULE in installed or RENAMED[MODULE] in installed)):
         db.execute(
             "INSERT INTO settings(key,value) VALUES('ansible_enabled','on') "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP"
@@ -418,7 +426,7 @@ def process(db, select_apt, blockers, *, recover=False):
         reboot(db, state, blockers)
         return
     if phase in ('checking', 'installing'):
-        installed = Apt.installed()
+        installed = Apt.installed(include_transitions=True)
         candidates = state.get('candidates', {})
         finished = phase == 'installing' and candidates and all(
             installed.get(package) == version for package, version in candidates.items()
@@ -446,7 +454,8 @@ def process(db, select_apt, blockers, *, recover=False):
             flags = dict(db.execute(
                 "SELECT key,value FROM settings WHERE key IN "
                 "('rust_setup_pending','admin_created','wizard_completed','pxe_enabled')"))
-            if (not installing or install_module or set(approved) != {CORE}
+            if (not installing or install_module or len(approved) != 1
+                    or not set(approved) <= {CORE, RENAMED[CORE]}
                     or channel != state.get('source_channel', 'stable')
                     or flags != {'rust_setup_pending': '1', 'admin_created': '0',
                                  'wizard_completed': '0', 'pxe_enabled': 'off'}
@@ -459,23 +468,25 @@ def process(db, select_apt, blockers, *, recover=False):
         if not installing:
             set_state(db, state, system=system_updates())
         installed = apt.installed() if apt else Apt.installed()
-        if CORE not in installed or apt is None:
+        core = RENAMED[CORE] if RENAMED[CORE] in installed else CORE
+        if core not in installed or apt is None:
             set_state(db, state, phase='unavailable', installed=installed, candidates={},
                       checked_at=int(time.time()))
             return
-        core_version = installed[CORE]
+        core_version = installed[core]
         if install_module:
-            if MODULE in installed:
+            if MODULE in installed or RENAMED[MODULE] in installed:
                 installation_complete(db, state, installed, checked_at=int(time.time()))
                 return
-            version = apt.module_candidate()
+            module = RENAMED[MODULE] if core == RENAMED[CORE] else MODULE
+            version = apt.module_candidate(module)
             if version is None:
                 set_state(db, state, phase='unavailable', installed=installed, candidates={},
                           checked_at=int(time.time()))
                 return
-            candidates = {MODULE: version}
+            candidates = {module: version}
         else:
-            candidates = apt.candidates({CORE: installed[CORE]} if initial_setup else installed)
+            candidates = apt.candidates({core: core_version} if initial_setup else installed)
         set_state(db, state, installed=installed, candidates=candidates, candidate_channel=channel,
                   checked_at=int(time.time()))
         if not installing:
@@ -502,12 +513,13 @@ def process(db, select_apt, blockers, *, recover=False):
                 db.rollback()
                 print(f'PXE Tools APT progress: {error}', file=sys.stderr)
 
-        apt.install(candidates, report, module_core_version=core_version if install_module else None)
-        installed = apt.installed()
+        apt.install(candidates, report, module_core_version=core_version if install_module else None,
+                    module_core_package=core)
+        installed = apt.installed(include_transitions=True)
         if any(installed.get(package) != version for package, version in candidates.items()):
             raise RuntimeError('APT did not configure the requested package versions')
         if install_module:
-            if installed.get(CORE) != core_version:
+            if installed.get(core) != core_version:
                 raise RuntimeError('PXE Tools changed version while installing the optional module')
             subprocess.run(
                 ['/usr/bin/systemctl', 'try-restart', '--no-block', 'pxe-tools-worker.service'],
@@ -520,7 +532,9 @@ def process(db, select_apt, blockers, *, recover=False):
 
 
 def probe_available():
-    installed = Apt.installed().get(CORE)
+    versions = Apt.installed()
+    core = RENAMED[CORE] if RENAMED[CORE] in versions else CORE
+    installed = versions.get(core)
     if installed is None:
         raise ValueError('Source APT officielle indisponible')
     with tempfile.TemporaryDirectory(prefix='pxe-apt-startup-') as work:
@@ -528,8 +542,11 @@ def probe_available():
         apt = configured_apt(channel, Path(work), standalone=True) if channel else None
         if apt is None:
             raise ValueError('Source APT officielle indisponible')
-        candidate = apt.candidates({CORE: installed}, timeout=18).get(CORE)
-    print(json.dumps({'installed': installed, 'candidate': candidate, 'channel': channel}))
+        candidate = apt.candidates({core: installed}, timeout=18).get(core)
+    result = {'installed': installed, 'candidate': candidate, 'channel': channel}
+    if core != CORE:
+        result['package'] = core
+    print(json.dumps(result))
 
 
 def main():

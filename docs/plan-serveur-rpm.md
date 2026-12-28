@@ -147,7 +147,7 @@ et doivent devenir neutres.
 
 Elle est entièrement écrite pour APT (`apt_updates.rs`, `apt-console-update.py`,
 écrans de mise à jour et de démarrage, liste des paquets système). Première
-version : désactivée sur RPM, la console affiche `sudo dnf upgrade pxe-tools` et ne
+version : désactivée sur RPM, la console affiche `sudo dnf upgrade twt-deploy` et ne
 montre plus la liste APT. Un équivalent DNF est un chantier distinct, d'une taille
 comparable à l'assistant APT actuel (environ 500 lignes).
 
@@ -253,7 +253,7 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 - [x] Scriptlets : initialisation d'une instance neuve, instantané avant mise à
   niveau, données conservées à la suppression.
 - [x] `pxe-tools setup` affiche les commandes `firewalld` sans rien ouvrir.
-- [x] Console : `sudo dnf upgrade pxe-tools`, messages sans « dans Debian », `ip`
+- [x] Console : `sudo dnf upgrade twt-deploy`, messages sans « dans Debian », `ip`
   sous `/usr/sbin`.
 - [x] Entrée iPXE du menu BIOS masquée (pas d'`ipxe.lkrn`).
 - [x] CI : construction dans AlmaLinux 10, installation, mise à niveau et
@@ -341,7 +341,7 @@ ensuite à la main, par William, sur `main`.
 3. **Ouvrir la publication :**
 
    ```bash
-   gh variable set RPM_CHANNEL --body true --repo TWTCloud/pxe-tools
+   gh variable set RPM_CHANNEL --body true --repo TWTCloud/twt-deploy
    ```
 
 4. **Publier dans Test** une version qu'APT Test sert encore (les huit dernières). Le
@@ -349,7 +349,7 @@ ensuite à la main, par William, sur `main`.
    la CI EL10, signe puis déploie :
 
    ```bash
-   gh workflow run rpm-channel.yml --repo TWTCloud/pxe-tools -f channel=test -f version=VERSION
+   gh workflow run rpm-channel.yml --repo TWTCloud/twt-deploy -f channel=test -f version=VERSION
    ```
 
 5. **Essayer** sur une machine AlmaLinux ou Rocky 10 neuve. À l'import de la clé, DNF
@@ -358,7 +358,7 @@ ensuite à la main, par William, sur `main`.
    ```bash
    sudo dnf install epel-release
    sudo curl -fsSLo /etc/yum.repos.d/pxe-tools-test.repo https://packages.pxetools.com/rpm/el10/pxe-tools-test.repo
-   sudo dnf install pxe-tools
+   sudo dnf install twt-deploy
    ```
 
 6. **Promouvoir dans Stable** avec `-f channel=stable`. Stable n'accepte qu'une version

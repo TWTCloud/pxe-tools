@@ -140,7 +140,7 @@ case "$variant" in
         docker exec -i -e DEBIAN_FRONTEND=noninteractive "$container" bash -es -- "${PXE_TEST_APT_VERSION:-0.1.0~guided1}" <<'APT_GUEST'
             apt-get update -qq
             apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb
-            test "$(dpkg-query -W -f='${Version}' pxe-tools)" = "$1"
+            test "$(dpkg-query -W -f='${Version}' twt-deploy)" = "$1"
             systemctl is-active --quiet pxe-tools-admin.target
             systemctl is-active --quiet pxe-tools-worker.service
             if systemctl is-active --quiet pxe-tools-dnsmasq.service; then exit 1; fi
@@ -328,7 +328,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     css=$(curl -kfsS --max-time 5 "$origin/console-assets/style.css")
     [[ "$css" == *".setup-command-row"* ]]
     if [[ "$variant" == apt ]]; then
-        test "$(dpkg-query -S /usr/bin/pxe-tools)" = "pxe-tools: /usr/bin/pxe-tools"
+        test "$(dpkg-query -S /usr/bin/pxe-tools)" = "twt-deploy: /usr/bin/pxe-tools"
         [[ "$page" == *"<code id=\"setup-command\">sudo pxe-tools setup</code>"* ]]
         output=$(pxe-tools setup)
         [[ "$output" == *"https://$address/init/welcome#code=$code"* ]]
@@ -1145,9 +1145,9 @@ if [[ "$variant" == apt ]]; then
             test -L "$wants/$unit"
         done
         ln -s /var/tmp/other-test.service "$wants/other-test.service"
-        packages=(pxe-tools)
+        packages=(twt-deploy)
         if [[ -f /var/tmp/pxe-tools-ansible.deb ]]; then
-            packages+=(pxe-tools-ansible)
+            packages+=(twt-deploy-ansible)
         fi
         # The optional module requires the worker to be stopped before dpkg removes it.
         systemctl stop pxe-tools-worker.service

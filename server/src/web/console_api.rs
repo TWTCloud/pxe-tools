@@ -615,7 +615,7 @@ mod tests {
                             "providers": ["Fournisseur de test"]},
                 "sections": ["devices", "activity", "images", "profile"],
                 "version": "0.1.0 bêta 71",
-                "source": "https://github.com/TWTCloud/pxe-tools",
+                "source": "https://github.com/TWTCloud/twt-deploy",
             })
         );
         let root = bench.me("racine").await;

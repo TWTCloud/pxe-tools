@@ -21,8 +21,8 @@ import { aller, lien, useRoute } from "./route.ts";
 import { quand } from "./temps.ts";
 import { appliquerTheme, choisirTheme, useChoixTheme, type ChoixTheme } from "./theme.ts";
 
-const DOCUMENTATION = "https://github.com/TWTCloud/pxe-tools/blob/main/README.fr.md";
-const PROBLEMES = "https://github.com/TWTCloud/pxe-tools/issues";
+const DOCUMENTATION = "https://github.com/TWTCloud/twt-deploy/blob/main/README.fr.md";
+const PROBLEMES = "https://github.com/TWTCloud/twt-deploy/issues";
 const NOUVEL_ONGLET = { target: "_blank", rel: "noopener noreferrer" } as const;
 
 /* ------------------------------------------------------------------ Menu latéral */

@@ -36,23 +36,28 @@ def validate_keyring(keyring: Path, primary: str, signing: str) -> None:
         raise ValueError('Keyring must contain only the expected public primary and signing subkey')
 
 
+def package_stanzas(index: bytes):
+    for stanza in re.split(r'\n[ \t]*\n', index.decode('utf-8').strip()):
+        fields = {}
+        for line in stanza.splitlines():
+            if line and not line[0].isspace():
+                key, colon, value = line.partition(':')
+                if not colon or key in fields:
+                    raise ValueError('Malformed or duplicate package field')
+                fields[key] = value.strip()
+        yield fields
+
+
 def package_identity(snapshot: dict[str, bytes], module: tuple[str, str] | None = None,
                      architecture: str = 'amd64') -> tuple[str, str]:
     if architecture not in ('amd64', 'arm64'):
         raise ValueError('Unsupported APT architecture')
     path = f'dists/stable/main/binary-{architecture}/Packages'
-    paragraphs = snapshot[path].decode('utf-8').strip().split('\n\n')
     expected = {'pxe-tools': architecture}
     if module is not None:
         expected['pxe-tools-ansible'] = 'all'
     packages = {}
-    for paragraph in paragraphs:
-        fields = {}
-        for line in paragraph.splitlines():
-            if line and not line[0].isspace() and ': ' in line:
-                key, value = line.split(': ', 1)
-                if key in fields: raise ValueError('Duplicate package field')
-                fields[key] = value
+    for fields in package_stanzas(snapshot[path]):
         name = fields.get('Package', '')
         if name not in expected or name in packages or fields.get('Architecture') != expected[name]:
             raise ValueError('Unexpected or duplicate package identity')

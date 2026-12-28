@@ -16,8 +16,8 @@ pub(super) const STATUS: &str = "/settings/updates/status";
 const AUTO_CHECK: &str = "apt_console_auto_check";
 const LOGIN_CHECK_INTERVAL: i64 = 60;
 const PERIODIC_CHECK_INTERVAL: i64 = 6 * 3600;
-const REPOSITORY: &str = "https://github.com/TWTCloud/pxe-tools";
-const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases";
+const REPOSITORY: &str = "https://github.com/TWTCloud/twt-deploy";
+const RELEASES: &str = "https://github.com/TWTCloud/twt-deploy/releases";
 const PACKAGES: [(&str, &str); 2] = [
     ("pxe-tools", "PXE Tools"),
     (apt_updates::ANSIBLE, "Module Ansible"),
@@ -29,7 +29,7 @@ fn dnf_page() -> Reply {
         ui::ConsoleSection::Updates,
         "Mises à jour",
         r#"<section class="panel"><p>Sur ce serveur, PXE Tools se met à jour avec le gestionnaire de paquets :</p>
-<pre><code>sudo dnf upgrade pxe-tools</code></pre></section>"#,
+<pre><code>sudo dnf upgrade twt-deploy</code></pre></section>"#,
     )
 }
 
@@ -235,6 +235,14 @@ fn queue_check(db: &Connection, state: &mut State) -> Result<(), ErrorBox> {
 
 fn installed_versions(state: &State) -> BTreeMap<String, String> {
     let mut versions = state.installed.clone();
+    for (old, new) in [
+        (apt_updates::CORE, apt_updates::RENAMED_CORE),
+        (apt_updates::ANSIBLE, apt_updates::RENAMED_ANSIBLE),
+    ] {
+        if let Some(version) = versions.remove(new) {
+            versions.insert(old.into(), version);
+        }
+    }
     if let Ok(version) = env::var("PXE_APT_PACKAGE_VERSION") {
         versions.insert("pxe-tools".into(), version);
     }
@@ -275,11 +283,9 @@ fn release_notes(state: &State, installed: &BTreeMap<String, String>) -> String 
     if state.channel == Channel::Test {
         return RELEASES.to_owned();
     }
-    state
-        .candidates
-        .get("pxe-tools")
-        .or_else(|| state.candidates.get("pxe-tools-ansible"))
-        .or_else(|| installed.get("pxe-tools"))
+    apt_updates::version(&state.candidates, apt_updates::CORE)
+        .or_else(|| apt_updates::version(&state.candidates, apt_updates::ANSIBLE))
+        .or_else(|| installed.get(apt_updates::CORE))
         .filter(|version| !version.contains("+git."))
         .map(|version| format!("{RELEASES}/tag/v{}", version.replace('~', "-")))
         .unwrap_or_else(|| RELEASES.to_owned())
@@ -475,6 +481,9 @@ fn blocking_activities(db: &Connection, state: &State) -> Result<Vec<BlockingAct
 
 fn status(code: StatusCode, db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     let installed = installed_versions(state);
+    let candidates: BTreeMap<_, _> = PACKAGES.into_iter()
+        .filter_map(|(name, _)| apt_updates::version(&state.candidates, name).map(|version| (name, version)))
+        .collect();
     json_reply(
         code,
         json!({
@@ -489,7 +498,7 @@ fn status(code: StatusCode, db: &Connection, state: &State) -> Result<Reply, Err
             "installed": installed,
             "install_module": state.install_module,
             "system": state.system,
-            "candidates": state.candidates,
+            "candidates": candidates,
             "plan": install_plan(state)?,
             "channel": state.channel,
             "checked_at": state.checked_at,
@@ -614,7 +623,7 @@ fn page(db: &Connection, state: &State) -> Result<Reply, ErrorBox> {
     html.push_str(r#"</ul></section><dl class="update-packages">"#);
     for (package, label) in PACKAGES {
         let installed = installed.get(package);
-        let available = state.candidates.get(package);
+        let available = apt_updates::version(&state.candidates, package);
         let hidden = if package == apt_updates::ANSIBLE
             && !state.install_module
             && installed.is_none()
@@ -720,9 +729,13 @@ fn review(
     automatic: bool,
 ) -> Result<(), ErrorBox> {
     let changes: Vec<_> = PACKAGES.into_iter()
-        .filter(|(package, _)| available && state.candidates.contains_key(*package))
+        .filter_map(|(package, label)| {
+            apt_updates::version(&state.candidates, package)
+                .filter(|_| available)
+                .map(|version| (package, label, version.as_str()))
+        })
         .collect();
-    let (primary, _) = changes.first().copied().unwrap_or(PACKAGES[0]);
+    let (primary, _, candidate) = changes.first().copied().unwrap_or((PACKAGES[0].0, PACKAGES[0].1, "—"));
     let title = if primary == apt_updates::ANSIBLE {
         "Mise à jour du module Ansible"
     } else {
@@ -744,18 +757,18 @@ fn review(
         ui::icon("M6 6l12 12M18 6L6 18"),
         ui::icon("M12 3v12m-5-5 5 5 5-5 M4 16v4h16v-4"),
     )?;
-    escape(html, state.candidates.get(primary).map_or("—", String::as_str));
+    escape(html, candidate);
     write!(html, r#"</strong></div>
 <div class="update-review-summary">
 <p>La console peut être momentanément indisponible pendant l’installation.</p>
 <dl class="update-review-versions" data-update-review-list{}>"#,
         if changes.len() > 1 { "" } else { " hidden" },
     )?;
-    for (package, label) in changes.into_iter().skip(1) {
+    for (package, label, version) in changes.into_iter().skip(1) {
         write!(html, "<div><dt>{label}</dt><dd><span>Installée</span><strong>")?;
         escape(html, installed.get(package).map_or("—", String::as_str));
         html.push_str("</strong></dd><dd><span>Disponible</span><strong>");
-        escape(html, &state.candidates[package]);
+        escape(html, version);
         html.push_str("</strong></dd></div>");
     }
     write!(html, r#"</dl></div><div class="update-review-info">{}<p>Avant l’installation, consultez les <a data-update-notes href=""#,
@@ -826,6 +839,23 @@ fn system_section(html: &mut String, system: &SystemUpdates) -> std::fmt::Result
 mod tests {
     use super::*;
     use crate::apt_updates::BlockerRef;
+
+    #[test]
+    fn both_package_names_keep_the_console_labels_and_release_notes() {
+        let state: State = serde_json::from_str(
+            r#"{"installed":{"pxe-tools-ansible":"1.0","twt-deploy-ansible":"1.1"},
+                 "candidates":{"twt-deploy-ansible":"1.2"}}"#,
+        )
+        .unwrap();
+        let installed = installed_versions(&state);
+        assert_eq!(installed[apt_updates::ANSIBLE], "1.1");
+        assert!(!installed.contains_key(apt_updates::RENAMED_ANSIBLE));
+        assert_eq!(release_notes(&state, &installed), format!("{RELEASES}/tag/v1.2"));
+        let mut html = String::new();
+        review(&mut html, &state, &installed, true, "", false).unwrap();
+        assert!(html.contains("Mise à jour du module Ansible"));
+        assert!(html.contains(">1.2</strong>"));
+    }
 
     #[test]
     fn the_source_link_follows_the_running_commit() {

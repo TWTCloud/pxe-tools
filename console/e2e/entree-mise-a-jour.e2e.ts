@@ -98,9 +98,9 @@ test("une version remplacée entre-temps n’est pas installée", async ({ accep
 });
 
 test("avec Docker, la page donne l’image et la commande", async ({ accepte }) => {
-  await repondre(accepte, { ...PROPOSEE, installed: "0.1.0-beta.49", candidate: "0.1.0-beta.50", image: "ghcr.io/twtcloud/pxe-tools:0.1.0-beta.50" });
+  await repondre(accepte, { ...PROPOSEE, installed: "0.1.0-beta.49", candidate: "0.1.0-beta.50", image: "ghcr.io/twtcloud/twt-deploy:0.1.0-beta.50" });
   await verifierOuverture(accepte, "/init/update", "PXE Tools 0.1.0-beta.50 est disponible", ouvrirEntree);
-  await expect(accepte.getByText("PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:0.1.0-beta.50")).toBeVisible();
+  await expect(accepte.getByText("PXE_TOOLS_IMAGE=ghcr.io/twtcloud/twt-deploy:0.1.0-beta.50")).toBeVisible();
   await expect(accepte.getByRole("button", { name: "Mettre à jour" })).toHaveCount(0);
 });
 

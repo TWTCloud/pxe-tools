@@ -3,6 +3,8 @@
 """Build the optional native Ansible package for local testing or release."""
 import argparse
 import importlib.util
+import hashlib
+import json
 from pathlib import Path
 import re
 import shutil
@@ -16,6 +18,7 @@ if _inventory_spec is None or _inventory_spec.loader is None:
     raise RuntimeError('Package source inventory unavailable')
 source_inventory = importlib.util.module_from_spec(_inventory_spec)
 _inventory_spec.loader.exec_module(source_inventory)
+DROP_IN = '/usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf'
 CONTROL = '''Package: {package_name}
 Version: {version}
 Architecture: all
@@ -71,11 +74,14 @@ if [ "$1" = purge ]; then echo 'Ansible workspace, home and account were kept.' 
 
 
 def build(destination: Path, version: str = '0.0.1~local1', *, package_name: str = 'pxe-tools-ansible-local-test') -> None:
-    if package_name not in ('pxe-tools-ansible-local-test', 'pxe-tools-ansible'):
+    if package_name not in ('pxe-tools-ansible-local-test', 'pxe-tools-ansible', 'twt-deploy-ansible'):
         raise ValueError('Unsupported package name')
-    production = package_name == 'pxe-tools-ansible'
-    base_package = 'pxe-tools' if production else 'pxe-tools-local-test'
+    exchange = package_name == 'twt-deploy-ansible'
+    production = package_name != 'pxe-tools-ansible-local-test'
+    base_package = 'twt-deploy' if exchange else 'pxe-tools' if production else 'pxe-tools-local-test'
     minimum_base, maximum_base = ('0.1.0~beta1', '0.2~') if production else ('0.0.1~local2', '0.1~')
+    if exchange:
+        minimum_base = version
     maintainer = 'PXE Tools <security@pxetools.com>' if production else 'PXE Tools local test <maintainers@example.invalid>'
     if not destination.is_absolute() or not destination.parent.is_dir():
         raise ValueError('Use a new absolute path in an existing directory')
@@ -83,6 +89,10 @@ def build(destination: Path, version: str = '0.0.1~local1', *, package_name: str
         raise FileExistsError('Refusing to overwrite an existing package')
     if not re.fullmatch(r'[0-9][A-Za-z0-9.+~\-]{0,40}', version):
         raise ValueError('Invalid package version')
+    if exchange:
+        cutoff = (ROOT/'packaging/ci/apt-exchange-version.txt').read_text().strip()
+        subprocess.run(['dpkg', '--compare-versions', version, 'ge', cutoff], check=True)
+        subprocess.run(['dpkg', '--compare-versions', version, 'lt', maximum_base], check=True)
     tracked = source_inventory.tracked_files(ROOT)
     dropin=source_inventory.checked_file(ROOT, ROOT/'packaging/native/ansible-worker.conf', tracked)
     ownership=source_inventory.checked_file(ROOT, ROOT/'packaging/native/ownership-provenance.py', tracked)
@@ -90,19 +100,45 @@ def build(destination: Path, version: str = '0.0.1~local1', *, package_name: str
     with tempfile.TemporaryDirectory(prefix='pxe-native-ansible-package-') as temporary:
         root=Path(temporary)/'root'; control=root/'DEBIAN'; control.mkdir(parents=True)
         (control/'control').write_text(CONTROL.format(version=version, package_name=package_name, maintainer=maintainer, base_package=base_package, minimum_base=minimum_base, maximum_base=maximum_base))
-        for name,text in [('preinst',PREINST),('postinst',POSTINST),('prerm',PRERM),('postrm',POSTRM)]:
-            path=control/name; path.write_text(text.replace('@@PXE_UPGRADE_LIFECYCLE@@', lifecycle)); path.chmod(0o755)
+        preinst = PREINST
+        if exchange:
+            with (control/'control').open('a') as fields:
+                fields.write(f'Pre-Depends: python3 (>= 3.11)\n'
+                             f'Breaks: pxe-tools-ansible (<< {cutoff})\n'
+                             f'Replaces: pxe-tools-ansible (<< {cutoff})\n')
+            preinst = '#!/bin/sh\nset -eu\n' + PREINST[PREINST.index('if getent'):PREINST.index('if [ "$1" = install ] && {')] + '''
+if [ "$1" = install ] || [ "$1" = upgrade ]; then
+    identical=
+    if [ ! -L '@@DROP_IN@@' ] && printf '%s  %s\\n' '@@DROP_IN_HASH@@' '@@DROP_IN@@' | sha256sum --check --status; then
+        identical=yes
+    fi
+    python3 - check-package twt-deploy-ansible pxe-tools-ansible '@@EXCHANGE_VERSION@@' "$identical" <<'PXE_UPGRADE_LIFECYCLE'
+PACKAGE_PAYLOAD = @@PAYLOAD@@
+@@PXE_UPGRADE_LIFECYCLE@@
+PXE_UPGRADE_LIFECYCLE
+fi
+''' + PREINST[PREINST.index('if [ "$1" = upgrade ]'):].replace('[ "$1" = upgrade ]', '[ "$1" = upgrade ] && [ -z "${identical:-}" ]', 1)
         helper=root/'usr/lib/pxe-tools-ansible/ownership-provenance.py'
         helper.parent.mkdir(parents=True); shutil.copyfile(ownership,helper)
-        target=root/'usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf'
+        target=root/DROP_IN.lstrip('/')
         target.parent.mkdir(parents=True); shutil.copyfile(dropin,target)
         doc = root / 'usr/share/doc' / package_name
         doc.mkdir(parents=True)
         (doc / 'copyright').write_text('Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
                                        'Upstream-Name: PXE Tools\n'
-                                       'Source: https://github.com/TWTCloud/pxe-tools\n\n'
+                                       'Source: https://github.com/TWTCloud/twt-deploy\n\n'
                                        'Files: *\nCopyright: 2026 TWT Cloud\nLicense: AGPL-3.0-only\n'
                                        f' See LICENSE and LICENSE_ADDITIONAL_TERMS in /usr/share/doc/{base_package}.\n')
+        paths = [('/' + path.relative_to(root).as_posix(),
+                  None if path.is_dir() else hashlib.sha256(path.read_bytes()).hexdigest())
+                 for path in sorted(root.rglob('*')) if not path.is_relative_to(control)]
+        for name, script in [('preinst', preinst), ('postinst', POSTINST), ('prerm', PRERM), ('postrm', POSTRM)]:
+            script = (script.replace('@@PXE_UPGRADE_LIFECYCLE@@', lifecycle)
+                      .replace('@@EXCHANGE_VERSION@@', version).replace('@@PAYLOAD@@', repr(json.dumps(paths)))
+                      .replace('@@DROP_IN@@', DROP_IN).replace('@@DROP_IN_HASH@@', hashlib.sha256(dropin.read_bytes()).hexdigest()))
+            path = control/name
+            path.write_text(script)
+            path.chmod(0o755)
         # Staging may inherit the caller's umask; never alter the checkout.
         for path in (root, *root.rglob('*')):
             if path.is_symlink() or not (path.is_dir() or path.is_file()):
@@ -118,6 +154,12 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('destination',type=Path)
     parser.add_argument('--version',default='0.0.1~local1')
-    parser.add_argument('--release', action='store_true', help='build the pxe-tools-ansible release package')
-    args=parser.parse_args(); build(args.destination,args.version,package_name='pxe-tools-ansible' if args.release else 'pxe-tools-ansible-local-test')
+    names = parser.add_mutually_exclusive_group()
+    names.add_argument('--release', action='store_const', dest='package', const='twt-deploy-ansible',
+                       help='build the twt-deploy-ansible release package')
+    names.add_argument('--legacy-fixture', action='store_const', dest='package', const='pxe-tools-ansible',
+                       help='build the module for a legacy core test fixture')
+    parser.set_defaults(package='pxe-tools-ansible-local-test')
+    args = parser.parse_args()
+    build(args.destination, args.version, package_name=args.package)
     print('Optional package built:',args.destination)

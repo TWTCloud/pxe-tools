@@ -173,7 +173,7 @@ class ResidualPurge(unittest.TestCase):
 
         def runner(command, **kwargs):
             if command[0] == 'dpkg-query':
-                return SimpleNamespace(returncode=0, stdout='dpkg\tinstalled\tok\n')
+                return SimpleNamespace(returncode=0, stdout='dpkg\tinstalled\tok\t1.0\tadmin\t\n')
             state = self.docker_state if command[-1] == 'docker.service' else 'inactive'
             return SimpleNamespace(returncode=0, stdout=state)
 

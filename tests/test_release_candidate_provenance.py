@@ -12,7 +12,7 @@ from verify_candidate import WORKFLOWS, verify_candidate
 
 
 class CandidateProvenanceTest(unittest.TestCase):
-    repository = 'TWTCloud/pxe-tools'
+    repository = 'TWTCloud/twt-deploy'
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

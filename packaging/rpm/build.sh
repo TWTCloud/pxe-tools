@@ -20,7 +20,7 @@ esac
 helper=()
 if [[ -n "${PXE_WINDOWS_HELPER:-}" ]]; then helper=(--windows-helper "$PXE_WINDOWS_HELPER"); fi
 for version; do
-    python3 packaging/rpm/build-package.py "$output/pxe-tools-$version.$(uname -m).rpm" \
+    python3 packaging/rpm/build-package.py "$output/twt-deploy-$version.$(uname -m).rpm" \
         --version "$version" --architecture "$architecture" --rust-binary "$binary" \
         --rust-notices /tmp/rust-notices "${helper[@]}"
 done

@@ -680,7 +680,7 @@ class BuilderHooksTests(unittest.TestCase):
 
     def test_base_hook_checks_removal_before_nginx_and_records_around_first_start(self):
         postinst = self.builder('build-local-package.py').POSTINST
-        self.assertLess(postinst.index('check-removal'), postinst.index('reconcile-stock.py'))
+        self.assertLess(postinst.index('begin-configure'), postinst.index('reconcile-stock.py'))
         self.assertLess(postinst.index('check-base'), postinst.index('reconcile-stock.py'))
         self.assertLess(postinst.index('recover-initialization'), postinst.index('reconcile-stock.py'))
         self.assertLess(postinst.index('reconcile-stock.py'), postinst.index('finish-base'))
@@ -711,10 +711,10 @@ class BuilderHooksTests(unittest.TestCase):
                            check=True, capture_output=True, text=True)
             lines = trace.read_text().splitlines()
             find = lambda text: next(index for index, line in enumerate(lines) if text in line)
-            self.assertLess(find('check-removal'), find('recover-initialization'))
+            self.assertLess(find('begin-configure'), find('recover-initialization'))
             self.assertIn('systemd-sysusers --inline u pxe-tools-remote - '
                           '"PXE Tools remote SSH" /nonexistent /usr/sbin/nologin', lines)
-            self.assertLess(find('check-removal'), find('systemd-sysusers'))
+            self.assertLess(find('begin-configure'), find('systemd-sysusers'))
             self.assertLess(find('systemd-sysusers'), find('systemctl start pxe-tools-admin.target'))
             self.assertLess(find('recover-initialization'), find('reconcile-stock.py'))
             self.assertLess(find('reconcile-stock.py'), find('systemctl start pxe-tools-admin.target'))

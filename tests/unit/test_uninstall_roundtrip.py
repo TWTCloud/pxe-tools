@@ -349,7 +349,7 @@ class SyntheticRoundTrip(unittest.TestCase):
                 (self.root / 'usr/lib/systemd/system' / unit).unlink(missing_ok=True)
             return SimpleNamespace(returncode=0, stdout='', stderr='')
         if executable == 'dpkg-query':
-            lines = ['bash\tinstalled\tok'] + [name + '\t' + state + '\tok'
+            lines = ['bash\tinstalled\tok\t1.0\tutils\t'] + [name + '\t' + state + '\tok\t1.0\tadmin\t'
                                              for name, state in self.package_states.items()]
             return SimpleNamespace(returncode=0, stdout='\n'.join(lines) + '\n', stderr='')
         if executable in ('userdel', 'groupdel'):

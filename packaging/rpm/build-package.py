@@ -96,7 +96,7 @@ def main():
     if '-' in args.version:
         parser.error('an RPM version cannot contain "-"')
     os.umask(0o022)
-    native.build(args.destination, args.version, package_name='pxe-tools', architecture=args.architecture,
+    native.build(args.destination, args.version, package_name='twt-deploy', architecture=args.architecture,
                  rust_binary=args.rust_binary, rust_guided=True, rust_notices=args.rust_notices,
                  windows_helper=args.windows_helper, pack=rpm_packer(args.version, args.architecture))
     print('Experimental RPM built:', args.destination)

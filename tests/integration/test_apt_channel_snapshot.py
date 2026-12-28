@@ -16,6 +16,7 @@ SPEC = importlib.util.spec_from_file_location('apt_test_snapshot', NATIVE / 'apt
 snapshot = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(snapshot)
 SIGN_FIXTURE = os.getenv('PXE_APT_CHANNEL_SIGN_FIXTURE') == '1'
+EXCHANGE_VERSION = (NATIVE.parent / 'ci/apt-exchange-version.txt').read_text().strip()
 
 
 def run(*arguments, **kwargs):
@@ -25,22 +26,31 @@ def run(*arguments, **kwargs):
     return result.stdout
 
 
-def build_packages(destination, version, sequence):
+def build_packages(destination, version, sequence, *, exchange=False):
     destination.mkdir()
     assets = {}
     with tempfile.TemporaryDirectory() as temporary:
-        for arch, name in snapshot.PACKAGES.items():
-            directory = Path(temporary) / arch
+        names = snapshot.EXCHANGE_NAMES if exchange else snapshot.PACKAGES
+        for key, name in names.items():
+            arch = key.removeprefix('transition-')
+            directory = Path(temporary) / key
             (directory / 'DEBIAN').mkdir(parents=True)
             control = (f'Package: {name}\nVersion: {version}\nArchitecture: {arch}\n'
                        'Maintainer: Fixture <fixture@example.invalid>\nDescription: Synthetic APT data\n')
-            if arch == 'all':
+            if exchange and key.startswith('transition-'):
+                control += f'Section: oldlibs\nPre-Depends: {name.replace("pxe-tools", "twt-deploy")} (>= {version})\n'
+            elif exchange:
+                replaced = name.replace('twt-deploy', 'pxe-tools')
+                control += f'Breaks: {replaced} (<< {EXCHANGE_VERSION})\nReplaces: {replaced} (<< {EXCHANGE_VERSION})\n'
+                if arch == 'all':
+                    control += f'Depends: twt-deploy (>= {version}), twt-deploy (<< 0.2~), ansible-core\n'
+            elif arch == 'all':
                 control += 'Depends: pxe-tools (>= 0.1.0~beta1), pxe-tools (<< 0.2~), ansible-core\n'
             (directory / 'DEBIAN/control').write_text(control)
             asset = destination / f'{name}_{version.replace("~", "-")}_{arch}.deb'
             run('dpkg-deb', '--build', '--root-owner-group', directory, asset)
-            assets[arch] = {'asset': asset.name, 'sha256': snapshot.static.digest(asset), 'size': asset.stat().st_size}
-    return {'schema': 1, 'repository': 'example/fixture', 'source_commit': f'{sequence:040x}',
+            assets[key] = {'asset': asset.name, 'sha256': snapshot.static.digest(asset), 'size': asset.stat().st_size}
+    return {'schema': 2 if exchange else 1, 'repository': 'example/fixture', 'source_commit': f'{sequence:040x}',
             'sequence': sequence, 'application_run_id': sequence + 10, 'build_run_id': sequence + 20,
             'version': version, 'stable_version': '0.1.0~beta1', 'numbered': '+git.' not in version,
             'packages': assets}
@@ -65,21 +75,47 @@ class TestSnapshot(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def candidate(self, sequence, version, previous=None):
+    def candidate(self, sequence, version, previous=None, *, exchange=False):
         packages = self.root / f'packages-{sequence}'
-        manifest = build_packages(packages, version, sequence)
+        manifest = build_packages(packages, version, sequence, exchange=exchange)
         proof = self.root / f'{sequence}.json'
         proof.write_text(json.dumps(manifest))
         notes = None
         if manifest['numbered']:
             notes = self.root / 'notes'
             notes.mkdir(exist_ok=True)
-            for name in set(snapshot.PACKAGES.values()):
+            names = snapshot.EXCHANGE_NAMES if exchange else snapshot.PACKAGES
+            for name in set(names.values()):
                 (notes / f'{name}_{version}_changelog').write_text(
                     f'{name} ({version}) stable; urgency=medium\n\n  * Synthetic note.\n')
         output = self.root / f'snapshot-{sequence}'
         snapshot.stage_snapshot(output, previous, proof, packages, notes)
         return output, manifest, proof
+
+    def test_promoted_exchange_keeps_all_six_artifacts_and_prior_test_indexes(self):
+        previous, _, _ = self.candidate(1, '0.1.0~beta72')
+        version = EXCHANGE_VERSION
+        test, manifest, proof = self.candidate(2, version, previous, exchange=True)
+        stable = self.root / 'stable-exchange'
+        package, arguments = stable_arguments(manifest, test, proof)
+        transition = []
+        for key in ('transition-amd64', 'transition-arm64', 'transition-all'):
+            digest = manifest['packages'][key]['sha256']
+            transition.extend(('--transition-package', test / snapshot.POOL / f'pxe-tools-{digest}.deb', digest))
+        run('python3', NATIVE / 'build-apt-release-candidate.py', package, stable, '--unsigned',
+            *arguments, *transition, '--channel-changelogs', self.root / 'notes')
+        files = snapshot.static.inventory(stable, 'stable')
+        snapshot.static.validate_release(stable, files, 'stable')
+        self.assertEqual(len([path for path in files if path.endswith('.deb')]), 6)
+        for arch in ('amd64', 'arm64'):
+            test_index = snapshot.DIST / 'main' / f'binary-{arch}' / 'Packages'
+            previous_digest = snapshot.static.digest(previous / test_index, 'sha512')
+            self.assertTrue((test / test_index.parent / 'by-hash/SHA512' / previous_digest).is_file())
+            stable_index = stable / 'dists/stable/main' / f'binary-{arch}' / 'Packages'
+            indexed = {fields['Package']: fields['Architecture']
+                       for _, fields in snapshot.paragraphs(stable_index.read_bytes())}
+            self.assertEqual(indexed, {'pxe-tools': arch, 'twt-deploy': arch,
+                                       'pxe-tools-ansible': 'all', 'twt-deploy-ansible': 'all'})
 
     def test_retention_uses_commit_order_and_keeps_referenced_previous_index(self):
         previous = None

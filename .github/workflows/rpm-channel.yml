@@ -22,7 +22,7 @@ permissions:
 jobs:
   plan:
     if: >-
-      github.repository == 'TWTCloud/pxe-tools' && github.ref == 'refs/heads/main' &&
+      github.repository == 'TWTCloud/twt-deploy' && github.ref == 'refs/heads/main' &&
       github.ref_protected && vars.RPM_CHANNEL == 'true' &&
       github.actor == 'williamboglietti' && github.triggering_actor == 'williamboglietti'
     runs-on: ubuntu-24.04
@@ -84,7 +84,7 @@ jobs:
           python3 packaging/ci/rpm_channel.py prepare "$RUNNER_TEMP/rpm" "$CHANNEL" "$VERSION"
           mkdir "$RUNNER_TEMP/rpm/new"
           if [[ "$CHANNEL" == test ]]; then
-            cp -- "$RUNNER_TEMP/built/pxe-tools-$VERSION."{x86_64,aarch64}.rpm "$RUNNER_TEMP/rpm/new/"
+            cp -- "$RUNNER_TEMP/built/twt-deploy-$VERSION."{x86_64,aarch64}.rpm "$RUNNER_TEMP/rpm/new/"
           fi
           python3 packaging/ci/apt_channel_publish.py recover-stable "$RUNNER_TEMP/apt-stable"
           python3 packaging/ci/apt_channel_publish.py recover-test "$RUNNER_TEMP/apt-test"

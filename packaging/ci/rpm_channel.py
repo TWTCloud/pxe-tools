@@ -67,7 +67,7 @@ def packages(root, files):
     check_file(root / href, checksum)
     with gzip.open(root / href) as stream:
         for package in ElementTree.parse(stream).iter(COMMON + 'package'):
-            href, checksum = described(package, COMMON, r'Packages/pxe-tools-{}\.rpm')
+            href, checksum = described(package, COMMON, r'Packages/twt-deploy-{}\.rpm')
             yield checksum, Package(root / href, package.find(COMMON + 'version').get('ver'),
                                     package.findtext(COMMON + 'arch'), int(package.find(COMMON + 'time').get('build')))
 

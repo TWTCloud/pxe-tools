@@ -20,9 +20,9 @@ import apt_stable_channel as stable_channel
 class PromotionTest(unittest.TestCase):
     source = '1' * 40
     tip = '2' * 40
-    previous = '0.1.0~beta72'
-    version = '0.1.0~beta73'
-    tag = 'v0.1.0-beta73'
+    previous = '0.1.0~beta71'
+    version = '0.1.0~beta72'
+    tag = 'v0.1.0-beta72'
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

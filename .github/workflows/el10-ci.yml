@@ -98,7 +98,7 @@ jobs:
         run: |
           arch=$(uname -m)
           bash tests/integration/test_el10_package.sh \
-            "$RUNNER_TEMP/rpms/pxe-tools-0.0.1~ci1.$arch.rpm" "$RUNNER_TEMP/rpms/pxe-tools-0.0.1~ci2.$arch.rpm"
+            "$RUNNER_TEMP/rpms/twt-deploy-0.0.1~ci1.$arch.rpm" "$RUNNER_TEMP/rpms/twt-deploy-0.0.1~ci2.$arch.rpm"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pxe-el10-${{ matrix.arch }}
@@ -145,7 +145,7 @@ jobs:
         run: |
           arch=$(uname -m)
           bash tests/integration/test_el10_package.sh \
-            "$RUNNER_TEMP/rpms/pxe-tools-0.0.1~ci1.$arch.rpm" "$RUNNER_TEMP/rpms/pxe-tools-0.0.1~ci2.$arch.rpm" "$IMAGE"
+            "$RUNNER_TEMP/rpms/twt-deploy-0.0.1~ci1.$arch.rpm" "$RUNNER_TEMP/rpms/twt-deploy-0.0.1~ci2.$arch.rpm" "$IMAGE"
 
   repository:
     name: Signed DNF repository (${{ matrix.arch }})

@@ -16,6 +16,10 @@ INITIAL_RUNTIME_TREES = frozenset({
     '/var/lib/pxe-tools-native', '/var/lib/pxe-tools-http', '/var/lib/pxe-tools-tftp',
 })
 
+OLD_CORE, CORE = 'pxe-tools', 'twt-deploy'
+OLD_MODULE, MODULE = 'pxe-tools-ansible', 'twt-deploy-ansible'
+PURGE_ORDER = (OLD_MODULE, MODULE, OLD_CORE, CORE)
+
 
 def _openat2_no_mount(parent, name):
     """Open a child directory without following symlinks or crossing mounts."""
@@ -458,39 +462,21 @@ def clean_dpkg_environment():
     return environment
 
 
-def purge_packages(runner, *, frontend_locked):
+def purge_packages(runner, *, frontend_locked, packages=(OLD_MODULE, OLD_CORE)):
     """Run dpkg only while the caller owns the real frontend lock."""
     if not frontend_locked:
         raise RuntimeError('dpkg frontend lock is required')
     environment = clean_dpkg_environment()
     environment['DPKG_FRONTEND_LOCKED'] = '1'
-    result = runner(['dpkg', '--purge', 'pxe-tools-ansible', 'pxe-tools'],
+    result = runner(['dpkg', '--purge', *packages],
                     check=False, env=environment)
     if result.returncode:
         raise RuntimeError('package purge failed; packages may be partial; data and APT source were preserved')
 
 
-def packages_absent(runner):
-    """Require a successful exhaustive dpkg status query and fully absent packages."""
-    result = runner(['dpkg-query', '-W', '-f=${binary:Package}\t${db:Status-Status}\t${db:Status-Eflag}\n'],
-                    check=False, text=True, stdout=-1, stderr=-1, timeout=30,
-                    env=clean_dpkg_environment())
-    if result.returncode or not result.stdout.strip():
-        raise RuntimeError('Cannot establish the dpkg package state')
-    for line in result.stdout.splitlines():
-        fields = line.split('\t')
-        if len(fields) != 3 or not all(fields):
-            raise RuntimeError('Incomplete dpkg package state')
-        name, status, flag = fields
-        if name.partition(':')[0] in ('pxe-tools', 'pxe-tools-ansible'):
-            if status != 'not-installed' or flag != 'ok':
-                return False
-    return True
-
-
-def packages_intact(runner):
-    """Establish that a pre-purge retry still has complete installed packages."""
-    result = runner(['dpkg-query', '-W', '-f=${binary:Package}\t${db:Status-Status}\t${db:Status-Eflag}\n'],
+def package_states(runner):
+    result = runner(['dpkg-query', '-W', '-f=${binary:Package}\t${db:Status-Status}\t'
+                     '${db:Status-Eflag}\t${Version}\t${Section}\t${Pre-Depends}\n'],
                     check=False, text=True, stdout=-1, stderr=-1, timeout=30,
                     env=clean_dpkg_environment())
     if result.returncode or not result.stdout.strip():
@@ -498,15 +484,120 @@ def packages_intact(runner):
     found = {}
     for line in result.stdout.splitlines():
         fields = line.split('\t')
-        if len(fields) != 3 or not all(fields):
+        if len(fields) != 6 or not all(fields[:3]):
             raise RuntimeError('Incomplete dpkg package state')
-        name, status, flag = fields
+        name, *state = fields
         name = name.partition(':')[0]
-        if name in ('pxe-tools', 'pxe-tools-ansible'):
-            if name in found or flag != 'ok' or status not in ('installed', 'not-installed'):
-                return False
-            found[name] = status
-    return found.get('pxe-tools') == 'installed'
+        if name in PURGE_ORDER:
+            if name in found:
+                raise RuntimeError('Plusieurs architectures déclarent un même paquet de PXE Tools.')
+            found[name] = tuple(state)
+    return found
+
+
+def packages_absent(runner):
+    """Require a successful exhaustive dpkg status query and fully absent packages."""
+    return all(state[:2] == ('not-installed', 'ok') for state in package_states(runner).values())
+
+
+def packages_intact(runner, *, root=Path('/')):
+    """Establish that a pre-purge retry still has complete installed packages."""
+    found = package_states(runner)
+    if any(flag != 'ok' or status not in ('installed', 'not-installed', 'config-files')
+           for status, flag, *_ in found.values()):
+        return False
+    return any(package in (OLD_CORE, CORE) and found[package][0] == 'installed'
+               for package in packages_for_removal(root, runner, found=found))
+
+
+def packages_for_removal(root, runner, *, initial=False, found=None):
+    import re
+    if found is None:
+        found = package_states(runner)
+    present = {name: state for name, state in found.items() if state[:2] != ('not-installed', 'ok')}
+    active = {name: state for name, state in present.items() if state[0] != 'config-files'}
+    renamed = CORE in active or MODULE in active or any(state[3] == 'oldlibs' for state in active.values())
+    options = dict(check=False, text=True, stdout=-1, stderr=-1, timeout=30, env=clean_dpkg_environment())
+    refused = ('L’état ou les propriétaires des paquets de PXE Tools sont ambigus. '
+               'Vérifiez la transaction avec sudo dpkg --audit. Aucune suppression n’a été effectuée.')
+    for status, flag, version, _, _ in present.values():
+        if (flag != 'ok' or not re.fullmatch(r'[0-9][A-Za-z0-9.+:~\-]*', version)
+                or ((renamed or not initial) and status not in ('installed', 'config-files'))):
+            raise RuntimeError(refused)
+    if renamed and CORE not in active:
+        raise RuntimeError(refused)
+    if renamed or present.keys() != active.keys():
+        transitions = {OLD_CORE: CORE, OLD_MODULE: MODULE}
+        claimed = {}
+        required = {CORE: '/usr/lib/pxe-tools/native/ownership-provenance.py',
+                    MODULE: '/usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf'}
+        conffiles = {CORE: '/etc/apt/apt.conf.d/01twt-deploy',
+                     MODULE: '/etc/apt/apt.conf.d/01twt-deploy-ansible'}
+        for package, (status, _, _, section, dependencies) in present.items():
+            documentation = None
+            config_name = conffiles.get(package)
+            if status == 'config-files':
+                result = runner(['dpkg-query', '-W', '-f=${Conffiles}', package], **options)
+                paths = [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
+                if result.returncode or len(paths) > 1 or any(path != config_name for path in paths):
+                    raise RuntimeError(refused)
+            elif renamed:
+                if (section == 'oldlibs') != (transitions.get(package) in active):
+                    raise RuntimeError(refused)
+                result = runner(['dpkg-query', '-L', package], **options)
+                if result.returncode or not result.stdout.strip():
+                    raise RuntimeError(refused)
+                paths = result.stdout.splitlines()
+                if package in required:
+                    marker = root / required[package].lstrip('/')
+                    if required[package] not in paths or not marker.is_file() or marker.is_symlink():
+                        raise RuntimeError(refused)
+                if section == 'oldlibs':
+                    replacement = transitions[package]
+                    match = re.fullmatch(rf'{replacement} \(>= ([0-9][A-Za-z0-9.+:~\-]*)\)', dependencies)
+                    if not match or runner(['dpkg', '--compare-versions', active[replacement][2],
+                                            'ge', match[1]], **options).returncode:
+                        raise RuntimeError(refused)
+                    controls = runner(['dpkg-query', '--control-list', package], **options)
+                    if controls.returncode or set(controls.stdout.splitlines()) - {'list', 'md5sums'}:
+                        raise RuntimeError(refused)
+                    documentation = Path('/usr/share/doc') / package
+            else:
+                continue
+            if config_name is not None:
+                config = root / config_name.lstrip('/')
+                if config.is_symlink() or (config.exists() and
+                                           (not config.is_file() or config_name not in paths)):
+                    raise RuntimeError(refused)
+            for path in paths:
+                relative = Path(path)
+                if not relative.is_absolute() or '..' in relative.parts:
+                    raise RuntimeError(refused)
+                if documentation is not None and not (relative in documentation.parents
+                                                       or relative.is_relative_to(documentation)):
+                    raise RuntimeError(refused)
+                entry = root / path.lstrip('/')
+                if entry.is_dir() and not entry.is_symlink():
+                    continue
+                if relative in claimed:
+                    raise RuntimeError(refused)
+                claimed[relative] = package
+        if claimed:
+            if any(any(char in str(path) for char in '*?[]') for path in claimed):
+                raise RuntimeError(refused)
+            result = runner(['dpkg-query', '-S', *map(str, claimed)], **options)
+            if result.returncode:
+                raise RuntimeError(refused)
+            owners = {}
+            for line in result.stdout.splitlines():
+                package, _, path = line.partition(': ')
+                location = Path(path)
+                if location in owners or ',' in package:
+                    raise RuntimeError(refused)
+                owners[location] = package.partition(':')[0]
+            if owners != claimed:
+                raise RuntimeError(refused)
+    return tuple(name for name in PURGE_ORDER if name in present)
 
 
 def dpkg_frontend_lock(path, *, owner=0):
@@ -1445,9 +1536,9 @@ def nginx_journal_guard(root, reconciler, *, owner=0, mounts=()):
             expected = {'source', 'start', 'end', 'core', 'initial_packages', 'nginx_previously_absent'}
             if (not isinstance(provenance, dict) or set(provenance) != expected or
                     provenance['source'] != 'apt-and-dpkg' or provenance['nginx_previously_absent'] is not True or
-                    provenance['core'] != 'pxe-tools' or not isinstance(provenance['start'], str) or
+                    provenance['core'] not in (OLD_CORE, CORE) or not isinstance(provenance['start'], str) or
                     not isinstance(provenance['initial_packages'], dict) or
-                    set(provenance['initial_packages']) != {'nginx', 'nginx-common', 'pxe-tools'} or
+                    set(provenance['initial_packages']) != {'nginx', 'nginx-common', provenance['core']} or
                     not all(isinstance(v, str) and v for v in provenance['initial_packages'].values())):
                 raise ValueError('nginx origin or administrator intent is ambiguous; preserved')
             if reconciler is None:
@@ -1700,6 +1791,7 @@ def run_uninstall(root, runner, lifecycle, units, mounts_provider, *, owner=0, a
         raise RuntimeError(blocked_reason)
     with dpkg_frontend_lock(root / 'var/lib/dpkg/lock-frontend', owner=owner), \
             installer_lock(root / 'run/lock/pxe-tools-uninstall.lock', owner=owner):
+        packages = packages_for_removal(root, runner, initial=initial)
         from contextlib import nullcontext
         if lifecycle is not None and ownership is None:
             raise RuntimeError('Ownership lock is unavailable; no package was removed')
@@ -1774,7 +1866,8 @@ def run_uninstall(root, runner, lifecycle, units, mounts_provider, *, owner=0, a
                             # a reason to remove an unrecognised directory.
                             print('Package caches preserved for review: ' + str(error))
                         transaction.begin_purge()
-                        purge_packages(runner, frontend_locked=True)
+                        purge_packages(runner, frontend_locked=True, packages=(
+                            packages if CORE in packages else (OLD_MODULE, OLD_CORE)))
                         if not packages_absent(runner):
                             raise RuntimeError('Package purge did not leave both packages absent; data preserved')
                         journal.state['phase'] = 'packages_absent'
@@ -2085,7 +2178,7 @@ def resume_uninstall(root, runner, units, mounts_provider, *, owner=0,
                 raise RuntimeError('Packages were installed after removal; completion receipt preserved')
             recovery_masks(root, runner, journal, units, owner=owner, mounts=mounts_provider(), dry_run=True)
         elif state['phase'] == 'aborted':
-            if not packages_intact(runner):
+            if not packages_intact(runner, root=root):
                 raise RuntimeError('Package state changed after interrupted removal; receipt preserved')
             for unit, expected in state['initial_units'].items():
                 active = runner(['systemctl', 'show', '--property=ActiveState', '--value', unit],
@@ -2144,7 +2237,7 @@ def resume_uninstall(root, runner, units, mounts_provider, *, owner=0,
                     if names:
                         raise ValueError('completion receipt state is missing')
                     if completed_name.endswith('-aborted'):
-                        if not packages_intact(runner):
+                        if not packages_intact(runner, root=root):
                             raise RuntimeError('Empty aborted receipt requires inspection of package state')
                     elif not packages_absent(runner):
                         raise RuntimeError('Empty completion receipt requires inspection while packages are present')
@@ -2170,7 +2263,7 @@ def resume_uninstall(root, runner, units, mounts_provider, *, owner=0,
             journal.finish(aborted=state['phase'] == 'aborted')
             return
         if state['phase'] == 'preparing':
-            if not packages_intact(runner):
+            if not packages_intact(runner, root=root):
                 raise RuntimeError('Packages changed before purge; inspect dpkg before retrying removal')
             lifecycle = lifecycle or load_lifecycle(root, owner=owner)
             ownership = ownership or load_ownership(root, owner=owner)
@@ -2226,7 +2319,9 @@ def resume_uninstall(root, runner, units, mounts_provider, *, owner=0,
                 remove_legacy()
                 journal.finish(aborted=True)
             return 'retry-legacy' if legacy or original_ownership_record(state['record']) != state['record'] else 'retry'
-        if not packages_absent(runner):
+        found = package_states(runner)
+        remaining = [name for name in PURGE_ORDER if name in found and found[name][:2] != ('not-installed', 'ok')]
+        if remaining:
             recovery_masks(root, runner, journal, units, owner=owner, mounts=mounts_provider(), dry_run=True)
             for unit in dict.fromkeys((*units, *state['masks'])):
                 status = runner(['systemctl', 'show', '--property=LoadState', '--value', unit],
@@ -2236,9 +2331,11 @@ def resume_uninstall(root, runner, units, mounts_provider, *, owner=0,
                 load_state = status.stdout.strip()
                 if status.returncode or (load_state != 'masked' and not (optional_missing and load_state == 'not-found')):
                     raise RuntimeError('Package purge is incomplete and a service mask is missing; inspect before any package operation')
-            raise RuntimeError('Package purge is incomplete. Inspect sudo dpkg --audit; after resolving errors, '
-                               'run sudo dpkg --purge pxe-tools-ansible pxe-tools, then retry --resume. '
-                               'Keep the PXE Tools services masked until recovery finishes.')
+            command = 'sudo dpkg --purge ' + ' '.join(remaining)
+            raise RuntimeError(f'La purge des paquets est incomplète. Consultez sudo dpkg --audit, puis exécutez '
+                               f'{command}. Relancez ensuite --resume et gardez les services masqués jusque-là. '
+                               f'/ Package purge is incomplete. Check sudo dpkg --audit, then run {command}. '
+                               f'Run --resume again and keep the services masked until then.')
         record = state['record']
         generation_matches = generation_matches or (legacy_identity_matches if record is not None and record.get('format') == 3 else recorded_generation_matches)
         paths = state['paths']
@@ -3273,7 +3370,9 @@ def remaining_apt_resources(root, *, source_removed=False, key_removed=False):
     root = Path(root)
     removed = installer_source_name(root) if source_removed else None
     candidates = [name for name in ('/etc/apt/sources.list.d/pxe-tools.sources',
-                                    '/etc/apt/sources.list.d/pxe-tools.list') if name != removed]
+                                    '/etc/apt/sources.list.d/pxe-tools.list',
+                                    '/etc/apt/apt.conf.d/01twt-deploy',
+                                    '/etc/apt/apt.conf.d/01twt-deploy-ansible') if name != removed]
     if not key_removed:
         candidates.append('/etc/apt/keyrings/pxe-tools-archive-keyring.gpg')
     return tuple(path for path in candidates
@@ -4133,6 +4232,7 @@ def main(argv):
     preview = run_uninstall(Path('/'), subprocess.run, lifecycle, UNITS, mounts, apply=False, record=record, ownership=ownership, reconciler=reconciler, account_lookup=account_lookup, allow_legacy=args.allow_legacy)
     if args.purge_residuals and os.path.lexists(Path('/var/lib') / RESIDUAL_JOURNAL):
         raise RuntimeError('An interrupted residual purge requires --resume')
+    packages_for_removal(Path('/'), subprocess.run, initial=preview['initial_incomplete'])
     orphan = {}
     if args.purge_residuals and lifecycle is None and ownership is None and record is None:
         orphan = orphan_plan(Path('/'), subprocess.run, mounts())
@@ -4156,7 +4256,8 @@ def main(argv):
     residual = residual_plan(Path('/'), preview, mounts(), orphan=orphan) if args.purge_residuals else None
     print('WARNING: removal destroys the PXE Tools database, configuration, local keys, certificates,')
     print('boot files and local upgrade snapshots in recognised paths. Keep a verified external backup.')
-    print('Package removal: pxe-tools-ansible and pxe-tools; dependencies are retained.')
+    print('Sauvegardes locales supprimées avec l’instance si elles sont présentes dans /var/lib/pxe-tools-native/upgrade/.')
+    print('Les paquets de PXE Tools seront purgés et leurs dépendances conservées.')
     print('The pxe-tools-remote system account is retained.')
     if preview['legacy']:
         print('LEGACY INSTALLATION: listed paths have no creation proof; explicit operator approval is required.')

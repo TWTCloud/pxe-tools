@@ -1,0 +1,15 @@
+pxe-tools (0.1.0~beta74) stable; urgency=medium
+
+  * L’échange des paquets conserve les données du serveur. Utilisez le bouton
+    de mise à jour ou exécutez sudo apt update && sudo apt full-upgrade dans
+    un terminal si la console refuse votre ancienne source APT en une ligne.
+    En cas d’échec, relancez la commande affichée dans le journal après avoir
+    corrigé l’erreur. La sauvegarde reste dans /var/lib/pxe-tools-native/upgrade/.
+    Un paquet gelé peut rester en place. Une installation directe de twt-deploy
+    peut conserver pxe-tools-ansible.
+  * The package exchange preserves server data. Use the update button or run
+    sudo apt update && sudo apt full-upgrade in a terminal if the console rejects
+    your older one-line APT source. If the exchange fails, correct the error and
+    run the command shown in the log. The backup remains in
+    /var/lib/pxe-tools-native/upgrade/. Held packages may stay installed.
+    Installing twt-deploy directly may keep pxe-tools-ansible.

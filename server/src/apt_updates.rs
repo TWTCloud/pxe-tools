@@ -8,7 +8,21 @@ use std::{collections::BTreeMap, env, error::Error, fs, path::Path, process::Com
 pub(crate) const KEY: &str = "apt_console_update";
 pub(crate) const CORE: &str = "pxe-tools";
 pub(crate) const ANSIBLE: &str = "pxe-tools-ansible";
+pub(crate) const RENAMED_CORE: &str = "twt-deploy";
+pub(crate) const RENAMED_ANSIBLE: &str = "twt-deploy-ansible";
 type ErrorBox = Box<dyn Error + Send + Sync>;
+
+pub(crate) fn version<'a>(
+    versions: &'a BTreeMap<String, String>,
+    package: &str,
+) -> Option<&'a String> {
+    let renamed = match package {
+        CORE => RENAMED_CORE,
+        ANSIBLE => RENAMED_ANSIBLE,
+        _ => package,
+    };
+    versions.get(renamed).or_else(|| versions.get(package))
+}
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]

@@ -45,7 +45,7 @@ def allowed(relative: str, suite: str = 'stable') -> bool:
             or re.fullmatch(rf'{index}/Packages(?:\.gz)?', relative) is not None
             or re.fullmatch(rf'{index}/by-hash/SHA256/{HEX}', relative) is not None
             or re.fullmatch(rf'{index}/by-hash/SHA512/{HEX512}', relative) is not None
-            or re.fullmatch(rf'{prefix}changelogs/main/p/(pxe-tools(?:-ansible)?)/\1_[0-9][A-Za-z0-9.+~\-]{{0,100}}_changelog', relative) is not None
+            or re.fullmatch(rf'{prefix}changelogs/main/(?:p/(pxe-tools(?:-ansible)?)/\1|t/(twt-deploy(?:-ansible)?)/\2)_[0-9][A-Za-z0-9.+~\-]{{0,100}}_changelog', relative) is not None
             or re.fullmatch(rf'{prefix}pool/main/p/pxe-tools/pxe-tools-{HEX}\.(?:deb|changelog)', relative) is not None)
 
 

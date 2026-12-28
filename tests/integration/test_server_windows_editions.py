@@ -1585,7 +1585,7 @@ def check_startup_update(binary, root, tls, env):
             for _ in range(60):
                 try:
                     status, _, page = request(endpoint, **secure)
-                    if status == 200 and b'ghcr.io/twtcloud/pxe-tools:v0.1.0-beta57' in page:
+                    if status == 200 and b'ghcr.io/twtcloud/twt-deploy:v0.1.0-beta57' in page:
                         break
                 except OSError:
                     pass

@@ -8,7 +8,7 @@ import { adresseValide, enCours, resultat, suivre, versSsh, type Resultat } from
 import { garderOptions, Refus, verifierDepot, type Configuration, type Sonde } from "./serveur.ts";
 
 const RECAPITULATIF = "/init/done";
-const DOCUMENTATION = "https://github.com/TWTCloud/pxe-tools/blob/main/docs/git-private-access.md";
+const DOCUMENTATION = "https://github.com/TWTCloud/twt-deploy/blob/main/docs/git-private-access.md";
 
 /** Ce qui empêche de continuer, et ce qu’il faut faire. Les autres résultats ont leur propre affichage. */
 const ARRETS: Partial<Record<Resultat, { titre: string; texte: string }>> = {

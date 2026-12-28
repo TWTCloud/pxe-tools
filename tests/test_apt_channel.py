@@ -85,9 +85,19 @@ class VersionAndBuild(unittest.TestCase):
         ):
             with self.subTest(altered=altered), self.assertRaises(ValueError):
                 channel.check_run(dict(build, **altered), 124, channel.BUILD, SOURCE)
+        legacy = {'full_name': 'TWTCloud/pxe-tools', 'id': 42}
+        with patch.dict(os.environ, {'GITHUB_REPOSITORY_ID': '42'}):
+            channel.check_run(dict(build, repository=legacy, head_repository=legacy),
+                              124, channel.BUILD, SOURCE)
+            with self.assertRaises(ValueError):
+                channel.check_run(dict(build, head_repository=dict(legacy, id=43)),
+                                  124, channel.BUILD, SOURCE)
 
-    def test_numbered_and_ordinary_manifests_are_not_interchangeable(self):
+    def test_manifest_repository_and_version_are_validated(self):
         channel.validate_plan(plan())
+        channel.validate_plan(dict(plan(), repository='TWTCloud/pxe-tools'))
+        with self.assertRaisesRegex(ValueError, 'unexpected APT channel build manifest fields'):
+            channel.validate_plan(dict(plan(), repository='fixture/pxe-tools'))
         with self.assertRaisesRegex(ValueError, 'ordinary'):
             channel.validate_plan(dict(plan(), numbered=False))
         ordinary = dict(plan(), numbered=False, version=channel.test_version(STABLE, 319, SOURCE))
@@ -115,10 +125,12 @@ class VersionAndBuild(unittest.TestCase):
                 channel.extract_artifact(archive, root / 'bad')
 
     @unittest.skipUnless(os.environ.get('PXE_APT_DRY_BUILD'), 'requires the PR build bundle')
-    def test_pr_build_bundle_contains_exactly_three_checked_packages(self):
+    def test_pr_build_bundle_contains_all_six_checked_packages(self):
         directory = Path(os.environ['PXE_APT_DRY_BUILD'])
         manifest = json.loads((directory / 'manifest.json').read_text())
         channel.validate_manifest(manifest, directory)
+        self.assertEqual(manifest["schema"], 2)
+        self.assertEqual(len(manifest["packages"]), 6)
         self.assertEqual({path.name for path in directory.iterdir()},
                          {'manifest.json'} | {item['asset'] for item in manifest['packages'].values()})
 

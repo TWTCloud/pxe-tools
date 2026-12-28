@@ -64,11 +64,11 @@ class DnfChannels(unittest.TestCase):
             entries = ''
             for built, version in enumerate(versions, 1):
                 data = f'{version} {architecture}'.encode()
-                (base / f'Packages/pxe-tools-{sha256(data)}.rpm').write_bytes(data)
-                entries += (f'<package><name>pxe-tools</name><arch>{architecture}</arch>'
+                (base / f'Packages/twt-deploy-{sha256(data)}.rpm').write_bytes(data)
+                entries += (f'<package><name>twt-deploy</name><arch>{architecture}</arch>'
                             f'<version epoch="0" ver="{version}" rel="1.el10"/>'
                             f'<checksum type="sha256" pkgid="YES">{sha256(data)}</checksum><time build="{built}"/>'
-                            f'<location href="Packages/pxe-tools-{sha256(data)}.rpm"/></package>')
+                            f'<location href="Packages/twt-deploy-{sha256(data)}.rpm"/></package>')
             primary = gzip.compress(
                 f'<metadata xmlns="http://linux.duke.edu/metadata/common">{entries}</metadata>'.encode())
             (base / f'repodata/{sha256(primary)}-primary.xml.gz').write_bytes(primary)

@@ -18,12 +18,16 @@ import time
 import zipfile
 
 
-REPOSITORY = 'TWTCloud/pxe-tools'
+REPOSITORY = 'TWTCloud/twt-deploy'
+LEGACY_REPOSITORY = 'TWTCloud/pxe-tools'
 APPLICATION = 'application-ci.yml'
 BUILD = 'apt-channel-build.yml'
 ARTIFACT = 'pxe-apt-channel-build'
 VERSION_FILE = 'packaging/ci/release-version.txt'
+EXCHANGE_VERSION = (Path(__file__).resolve().parent / 'apt-exchange-version.txt').read_text().strip()
 PACKAGE_NAMES = {'amd64': 'pxe-tools', 'arm64': 'pxe-tools', 'all': 'pxe-tools-ansible'}
+EXCHANGE_NAMES = {'amd64': 'twt-deploy', 'arm64': 'twt-deploy', 'all': 'twt-deploy-ansible',
+                  **{'transition-' + key: name for key, name in PACKAGE_NAMES.items()}}
 KEYRING = Path('packaging/ci/pxe-tools-next-public.gpg').resolve()
 PRIMARY = '17410C3B457E574257281551CFC35C536A61C3CF'
 SIGNING = 'A807812C7D83085301C630CD1DC963B9AF9C6908'
@@ -78,8 +82,9 @@ def test_version(stable, sequence, source):
     return validate_version(f'{stable}+git.{sequence}.{source[:12]}')
 
 
-def asset_name(version, arch):
-    return f"{PACKAGE_NAMES[arch]}_{version.replace('~', '-')}_{arch}.deb"
+def asset_name(version, key, schema=1):
+    names = EXCHANGE_NAMES if schema == 2 else PACKAGE_NAMES
+    return f"{names[key]}_{version.replace('~', '-')}_{key.removeprefix('transition-')}.deb"
 
 
 def pool_path(suite, checksum):
@@ -92,19 +97,21 @@ def file_hash(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def check_package(path, version, arch, metadata):
+def check_package(path, version, arch, metadata, schema=1):
+    names = EXCHANGE_NAMES if schema == 2 else PACKAGE_NAMES
     if (path.is_symlink() or not path.is_file() or path.stat().st_size != metadata['size']
             or file_hash(path) != metadata['sha256']):
         raise ValueError(f'{arch} package bytes differ from the build manifest')
-    for field, expected in (('Package', PACKAGE_NAMES[arch]), ('Version', version), ('Architecture', arch)):
+    for field, expected in (('Package', names[arch]), ('Version', version), ('Architecture', arch.removeprefix('transition-'))):
         if command('dpkg-deb', '--field', str(path), field).decode().strip() != expected:
             raise ValueError(f'{arch} package {field} differs from the build manifest')
 
 
 def validate_plan(plan):
+    # Signed Test and Stable snapshots retain the repository name of their build.
     if (not isinstance(plan, dict) or set(plan) != PLAN_FIELDS
-            or type(plan['schema']) is not int or plan['schema'] != 1
-            or plan['repository'] != REPOSITORY
+            or type(plan['schema']) is not int or plan['schema'] not in (1, 2)
+            or plan['repository'] not in (REPOSITORY, LEGACY_REPOSITORY)
             or not matches(COMMIT, plan['source_commit'])
             or not all(integer(plan[key]) for key in ('sequence', 'application_run_id', 'build_run_id'))
             or type(plan['numbered']) is not bool):
@@ -125,25 +132,29 @@ def validate_manifest(manifest, packages=None):
         raise ValueError('unexpected APT channel build manifest fields')
     validate_plan({key: manifest[key] for key in PLAN_FIELDS})
     members = manifest['packages']
-    if not isinstance(members, dict) or set(members) != set(PACKAGE_NAMES):
-        raise ValueError('build manifest must describe all three packages')
+    schema = manifest['schema']
+    names = EXCHANGE_NAMES if schema == 2 else PACKAGE_NAMES
+    if not isinstance(members, dict) or set(members) != set(names):
+        raise ValueError('build manifest must describe the complete package set')
     for arch, metadata in members.items():
         if (not isinstance(metadata, dict) or set(metadata) != {'asset', 'sha256', 'size'}
-                or metadata['asset'] != asset_name(manifest['version'], arch)
+                or metadata['asset'] != asset_name(manifest['version'], arch, schema)
                 or not matches(DIGEST, metadata['sha256'])
                 or not integer(metadata['size']) or metadata['size'] > DEB_LIMIT):
             raise ValueError(f'invalid {arch} package manifest')
         if packages is not None:
-            check_package(packages / metadata['asset'], manifest['version'], arch, metadata)
+            check_package(packages / metadata['asset'], manifest['version'], arch, metadata, schema)
 
 
 def write_manifest(plan, packages):
     validate_plan(plan)
-    if {path.name for path in packages.iterdir()} != {asset_name(plan['version'], arch) for arch in PACKAGE_NAMES}:
+    schema = plan['schema']
+    names = EXCHANGE_NAMES if schema == 2 else PACKAGE_NAMES
+    if {path.name for path in packages.iterdir()} != {asset_name(plan['version'], arch, schema) for arch in names}:
         raise ValueError('unexpected build output file set')
     members = {}
-    for arch in PACKAGE_NAMES:
-        name = asset_name(plan['version'], arch)
+    for arch in names:
+        name = asset_name(plan['version'], arch, schema)
         path = packages / name
         if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= DEB_LIMIT:
             raise ValueError(f'invalid {arch} build output')
@@ -155,10 +166,13 @@ def write_manifest(plan, packages):
 
 
 def check_run(record, run_id, workflow, source, *, completed=True):
+    repositories = (record.get('repository') or {}, record.get('head_repository') or {})
+    repository_id = os.environ.get('GITHUB_REPOSITORY_ID')
     if (not integer(run_id) or not matches(COMMIT, source)
             or record.get('id') != run_id or record.get('path') != f'.github/workflows/{workflow}'
-            or (record.get('repository') or {}).get('full_name') != REPOSITORY
-            or (record.get('head_repository') or {}).get('full_name') != REPOSITORY
+            or any(repo.get('full_name') != REPOSITORY
+                   and (repo.get('full_name') != LEGACY_REPOSITORY or str(repo.get('id')) != repository_id)
+                   for repo in repositories)
             or record.get('event') != 'push' or record.get('head_branch') != 'main'
             or record.get('head_sha') != source or record.get('run_attempt') != 1
             or (completed and (record.get('status') != 'completed'
@@ -243,7 +257,8 @@ def tracked_version(source):
 def release_notes(source, version):
     validate_version(version)
     notes = {}
-    for name in ('pxe-tools', 'pxe-tools-ansible'):
+    names = EXCHANGE_NAMES if compare(version, 'ge', EXCHANGE_VERSION) else PACKAGE_NAMES
+    for name in sorted(set(names.values())):
         filename = f'{name}_{version}_changelog'
         data = command('git', 'show', f'{source}:packaging/changelogs/{filename}')
         if len(data) > METADATA_LIMIT or not data.startswith(f'{name} ({version}) '.encode()):
@@ -279,7 +294,7 @@ def make_plan(source, pr_base=None):
         stable = validate_version(field(public_release('stable'), 'X-PXE-Package-Version'))
     version, numbered = version_for_commit(source, stable, sequence, base=pr_base)
     plan = {
-        'schema': 1, 'repository': REPOSITORY, 'source_commit': source, 'sequence': sequence,
+        'schema': 2, 'repository': REPOSITORY, 'source_commit': source, 'sequence': sequence,
         'application_run_id': int(os.environ['GITHUB_RUN_ID']) if pr_base else application_run(source),
         'build_run_id': int(os.environ['GITHUB_RUN_ID']),
         'version': version, 'stable_version': stable, 'numbered': numbered,
@@ -303,13 +318,15 @@ def extract_artifact(archive, directory):
     with zipfile.ZipFile(archive) as zipped:
         entries = zipped.infolist()
         names = [entry.filename for entry in entries]
-        if (len(names) != 4 or len(set(names)) != 4 or 'manifest.json' not in names
+        if (len(names) not in (4, 7) or len(set(names)) != len(names) or 'manifest.json' not in names
                 or any(stat.S_ISLNK(entry.external_attr >> 16) for entry in entries)
                 or zipped.getinfo('manifest.json').file_size > METADATA_LIMIT):
             raise ValueError('unexpected APT build artifact contents')
         data = zipped.read('manifest.json')
         manifest = json.loads(data)
         validate_manifest(manifest)
+        if set(names) != {'manifest.json'} | {item['asset'] for item in manifest['packages'].values()}:
+            raise ValueError('unexpected APT build artifact contents')
         directory.mkdir()
         for metadata in manifest['packages'].values():
             name = metadata['asset']
@@ -346,7 +363,7 @@ def download_build(run_id, directory, protected_tip, *, expected_source=None):
         with archive.open('xb') as output:
             subprocess.run(['gh', 'api', f'repos/{REPOSITORY}/actions/artifacts/{artifact["id"]}/zip'],
                            stdout=output, check=True, timeout=300)
-        if (archive.stat().st_size > 3 * DEB_LIMIT + METADATA_LIMIT
+        if (archive.stat().st_size > len(EXCHANGE_NAMES) * DEB_LIMIT + METADATA_LIMIT
                 or f'sha256:{file_hash(archive)}' != artifact['digest']):
             raise ValueError('downloaded build artifact differs from GitHub digest')
         manifest = extract_artifact(archive, directory)

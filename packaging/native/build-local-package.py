@@ -6,7 +6,9 @@ administration but keeps PXE inactive until the network is confirmed; removal
 and purge preserve instance data.
 """
 import argparse
+import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -167,7 +169,11 @@ set -eu
 ''' + MONITOR_MAINTENANCE + '''
 if [ "$1" = configure ]; then
     # An interrupted removal must be resolved before nginx or services change.
-    python3 /usr/lib/pxe-tools/native/upgrade-lifecycle.py check-removal
+    python3 /usr/lib/pxe-tools/native/upgrade-lifecycle.py begin-configure
+    trap 'status=$?; if [ "$status" -ne 0 ] && [ -f /var/lib/pxe-tools-native/upgrade/state.json ]; then
+        echo "Certains services peuvent être arrêtés. Après correction, exécutez sudo dpkg --configure -a, puis sudo apt-get --fix-broken install." >&2
+        echo "Some services may be stopped. After correcting the error, run sudo dpkg --configure -a, then sudo apt-get --fix-broken install." >&2
+    fi' 0
     systemd-sysusers ${DPKG_ROOT:+--root="$DPKG_ROOT"} --inline \\
         'u pxe-tools-remote - "PXE Tools remote SSH" /nonexistent /usr/sbin/nologin'
 fi
@@ -254,7 +260,7 @@ fi
 if [ "${DPKG_ROOT:-/}" = / ] && [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi
-if [ "$1" = abort-upgrade ] && [ -d /run/systemd/system ]; then
+if { [ "$1" = abort-upgrade ] || [ "$1" = abort-install ]; } && [ -d /run/systemd/system ]; then
     python3 - abort <<'PXE_UPGRADE_LIFECYCLE'
 @@PXE_UPGRADE_LIFECYCLE@@
 PXE_UPGRADE_LIFECYCLE
@@ -306,8 +312,9 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
           rust_notices: Path | None = None, windows_helper: Path | None = None,
           upgrade_fixture: bool = False, pack=None) -> None:
     """Stage the payload and write it as a Debian package, or hand it to pack(root, temporary)."""
-    if package_name not in ('pxe-tools-local-test', 'pxe-tools'):
+    if package_name not in ('pxe-tools-local-test', 'pxe-tools', 'twt-deploy'):
         raise ValueError('unsupported package name')
+    exchange = package_name == 'twt-deploy' and pack is None
     if architecture not in GRUB_DEPENDENCIES:
         raise ValueError('supported package architectures are amd64 and arm64')
     if rust_guided and rust_binary is None:
@@ -317,7 +324,7 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
     if upgrade_fixture and (package_name != 'pxe-tools' or not rust_guided or version != '0.1.0~rust1'):
         raise ValueError('Use the dedicated Rust upgrade fixture version and package name')
     if rust_binary is not None:
-        if package_name == 'pxe-tools' and not rust_guided:
+        if package_name in ('pxe-tools', 'twt-deploy') and not rust_guided:
             raise ValueError('The named Rust candidate must serve PXE directly without PHP or Nginx')
         if rust_binary.is_symlink() or not rust_binary.is_file():
             raise ValueError('Use a regular file for the Rust binary')
@@ -345,13 +352,17 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         raise FileExistsError('Refusing to overwrite an existing package')
     if not re.fullmatch(r'[0-9][A-Za-z0-9.+~\-]{0,40}', version):
         raise ValueError('Invalid package version')
+    if exchange:
+        cutoff = (ROOT/'packaging/ci/apt-exchange-version.txt').read_text().strip()
+        subprocess.run(['dpkg', '--compare-versions', version, 'ge', cutoff], check=True)
+        subprocess.run(['dpkg', '--compare-versions', version, 'lt', '0.2~'], check=True)
     tracked = source_inventory.tracked_files(ROOT)
     checked = lambda path: source_inventory.checked_file(ROOT, path, tracked)
     with tempfile.TemporaryDirectory(prefix='pxe-native-package-') as temporary:
         root = Path(temporary)/'root'; control = root/'DEBIAN'; control.mkdir(parents=True)
         description, details = (('PXE network installation management',
                                  'Web administration and PXE services for Debian installations.')
-                                if package_name == 'pxe-tools' and not upgrade_fixture else
+                                if package_name in ('pxe-tools', 'twt-deploy') and not upgrade_fixture else
                                 ('experimental local test of PXE Tools',
                                  'This package is intended for isolated test environments.'))
         (control/'control').write_text(CONTROL.format(
@@ -364,10 +375,31 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
             startup=('The Rust variant starts its initial administration on the loopback interface.'
                      if rust_guided else 'On a fresh system the administration interface starts without enabling PXE.'),
             maintainer=maintainer, description=description, details=details))
+        if exchange:
+            with (control/'control').open('a') as fields:
+                fields.write(f'Breaks: pxe-tools (<< {cutoff})\n'
+                             f'Replaces: pxe-tools (<< {cutoff})\n')
+            protection = root/'etc/apt/apt.conf.d/01twt-deploy'
+            protection.parent.mkdir(parents=True)
+            protection.write_text('APT::NeverAutoRemove { "^twt-deploy$"; "^twt-deploy-ansible$"; };\n')
+            (control/'conffiles').write_text('/etc/apt/apt.conf.d/01twt-deploy\n')
         cleanup = checked(ROOT/'packaging/native/prune-package-cache.py').read_text()
         lifecycle = checked(ROOT/'packaging/native/upgrade-lifecycle.py').read_text()
         preinst = PREINST.replace('@@PXE_CACHE_CLEANUP@@', cleanup)
         postinst = POSTINST
+        if exchange:
+            preinst = '''#!/bin/sh
+set -eu
+case "$1" in install|upgrade)
+    python3 - check-package twt-deploy pxe-tools '@@PXE_PACKAGE_VERSION@@' "$1" <<'PXE_UPGRADE_LIFECYCLE'
+PACKAGE_PAYLOAD = @@PAYLOAD@@
+@@PXE_UPGRADE_LIFECYCLE@@
+PXE_UPGRADE_LIFECYCLE
+esac
+'''
+            # On the exchange dpkg does not pass an old version to postinst.
+            postinst = postinst.replace('[ -n "${2:-}" ]',
+                                       '{ [ -n "${2:-}" ] || [ -f /var/lib/pxe-tools-native/upgrade/state.json ]; }', 1)
         if rust_guided:
             postinst = replace_exact(postinst, '    python3 /usr/lib/pxe-tools/native/reconcile-stock.py --configure\n', '')
         for name, text in [('preinst',preinst),('postinst',postinst),('prerm',PRERM),('postrm',POSTRM)]:
@@ -506,6 +538,23 @@ def build(destination: Path, version: str, *, package_name: str = 'pxe-tools-loc
         if rust_binary is not None:
             # The only intentional symlink in the payload. Keep it relative for dpkg roots.
             binary.with_name('pxe-tools-rust').symlink_to(binary.name)
+        if package_name == 'twt-deploy':
+            (root/'usr/bin/twt-deploy').symlink_to('pxe-tools')
+        if exchange:
+            paths = []
+            for path in sorted(root.rglob('*')):
+                if path.is_relative_to(control):
+                    continue
+                if path.is_symlink():
+                    metadata = 'link:' + os.readlink(path)
+                elif path.is_dir():
+                    metadata = None
+                else:
+                    with path.open('rb') as stream:
+                        metadata = hashlib.file_digest(stream, 'sha256').hexdigest()
+                paths.append(('/' + path.relative_to(root).as_posix(), metadata))
+            preinst_path = control/'preinst'
+            preinst_path.write_text(preinst_path.read_text().replace('@@PAYLOAD@@', repr(json.dumps(paths))))
         if pack is None:
             archive=Path(temporary)/'package.deb'
             subprocess.run(['dpkg-deb','--build','--root-owner-group',str(root),str(archive)],check=True,stdout=subprocess.DEVNULL)

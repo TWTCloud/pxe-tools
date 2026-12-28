@@ -17,8 +17,8 @@ use std::{
 pub(super) const STATUS: &str = "/init/update-status";
 pub(super) const RETRY: &str = "/init/update-retry";
 pub(super) const INSTALL: &str = "/init/update-install";
-const DOCKER_IMAGE: &str = "ghcr.io/twtcloud/pxe-tools";
-const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases/tag/";
+const DOCKER_IMAGE: &str = "ghcr.io/twtcloud/twt-deploy";
+const RELEASES: &str = "https://github.com/TWTCloud/twt-deploy/releases/tag/";
 const RESULT_LIFETIME: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +31,7 @@ enum Channel {
 struct Versions {
     installed: String,
     candidate: Option<String>,
+    package: Option<String>,
     #[serde(default)]
     channel: apt_updates::Channel,
 }
@@ -172,14 +173,19 @@ pub(super) fn approved_apt_offer(candidate: &str) -> Option<State> {
 }
 
 fn initial_state(release: &Versions, candidate: &str) -> Option<State> {
+    let package = match release.package.as_deref() {
+        None | Some(apt_updates::CORE) => apt_updates::CORE,
+        Some(apt_updates::RENAMED_CORE) => apt_updates::RENAMED_CORE,
+        _ => return None,
+    };
     (release.candidate.as_deref() == Some(candidate)).then(|| State {
         phase: Phase::InstallQueued,
         channel: release.channel,
         candidate_channel: release.channel,
         source_channel: release.channel,
         initial_setup: true,
-        installed: [(apt_updates::CORE.to_owned(), release.installed.clone())].into(),
-        candidates: [(apt_updates::CORE.to_owned(), candidate.to_owned())].into(),
+        installed: [(package.to_owned(), release.installed.clone())].into(),
+        candidates: [(package.to_owned(), candidate.to_owned())].into(),
         ..State::default()
     })
 }
@@ -288,7 +294,7 @@ fn welcome_result(channel: Channel, check: &Check) -> String {
 }
 
 fn install_result(state: &State, running_version: Option<&str>) -> (bool, String) {
-    if state.phase == Phase::Installed && state.installed.get(apt_updates::CORE).map(String::as_str) == running_version
+    if state.phase == Phase::Installed && apt_updates::version(&state.installed, apt_updates::CORE).map(String::as_str) == running_version
         && running_version.is_some()
     {
         let mut installed = String::new();
@@ -401,7 +407,7 @@ pub(super) async fn view(config: &Path) -> Value {
 
 fn describe(channel: Channel, update: Option<&State>, check: &Check, running: Option<&str>) -> Value {
     if let Some(update) = update {
-        let version = |versions: &std::collections::BTreeMap<String, String>| versions.get(apt_updates::CORE).cloned();
+        let version = |versions: &std::collections::BTreeMap<String, String>| apt_updates::version(versions, apt_updates::CORE).cloned();
         let state = match update.phase {
             Phase::Installed if running.is_some() && version(&update.installed).as_deref() == running => "installed",
             Phase::Installed => "restarting",
@@ -480,13 +486,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn both_saved_package_names_report_a_completed_installation() {
+        for package in ["pxe-tools", "twt-deploy"] {
+            let update: State = serde_json::from_str(&format!(
+                r#"{{"phase":"installed","installed":{{"{package}":"1.1"}}}}"#
+            )).unwrap();
+            assert_eq!(describe(Channel::Apt, Some(&update), &Check::Idle, Some("1.1"))["state"], "installed");
+            assert!(!install_result(&update, Some("1.1")).0);
+        }
+    }
+
+    #[test]
     fn each_answer_names_one_screen() {
-        let offer = Check::Finished(Versions { installed: "1.0".into(), candidate: Some("1.1".into()), channel: apt_updates::Channel::default() });
+        let offer = Check::Finished(Versions { installed: "1.0".into(), candidate: Some("1.1".into()), package: None, channel: apt_updates::Channel::default() });
         let state = |channel, update: Option<&State>, check: &Check| describe(channel, update, check, Some("1.1"));
         assert_eq!(state(Channel::Apt, None, &Check::Idle)["state"], "checking");
         assert_eq!(state(Channel::Apt, None, &Check::Unavailable)["state"], "unavailable");
         assert_eq!(state(Channel::Apt, None, &offer), json!({"state": "available", "installed": "1.0", "candidate": "1.1", "image": null}));
-        assert_eq!(state(Channel::Docker, None, &offer)["image"], "ghcr.io/twtcloud/pxe-tools:1.1");
+        assert_eq!(state(Channel::Docker, None, &offer)["image"], "ghcr.io/twtcloud/twt-deploy:1.1");
 
         // An installation in progress hides the offer it came from.
         let mut update = State {
@@ -515,7 +532,7 @@ mod tests {
             (r#"{"installed":"0.1.0~beta71","candidate":"0.1.0~beta72","channel":"stable"}"#, "stable"),
         ] {
             let release: Versions = serde_json::from_str(probe).unwrap();
-            assert!(initial_state(&release, "0.1.0~beta73").is_none());
+            assert!(initial_state(&release, "0.1.0~beta74").is_none());
             let queued = serde_json::to_value(initial_state(&release, "0.1.0~beta72").unwrap()).unwrap();
             assert_eq!(queued["phase"], "install_queued");
             assert_eq!(queued["initial_setup"], true);

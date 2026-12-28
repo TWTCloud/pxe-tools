@@ -24,7 +24,7 @@ permissions:
 jobs:
   stable-renewal-readiness:
     if: >-
-      github.repository == 'TWTCloud/pxe-tools' && github.event_name == 'push' &&
+      github.repository == 'TWTCloud/twt-deploy' && github.event_name == 'push' &&
       github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -42,7 +42,7 @@ jobs:
   plan:
     if: >-
       github.event_name == 'pull_request' ||
-      (github.repository == 'TWTCloud/pxe-tools' && github.event_name == 'push' &&
+      (github.repository == 'TWTCloud/twt-deploy' && github.event_name == 'push' &&
        github.ref == 'refs/heads/main' && github.ref_protected &&
        github.run_attempt == 1 && vars.APT_TEST_CHANNEL == 'true')
     runs-on: ubuntu-24.04

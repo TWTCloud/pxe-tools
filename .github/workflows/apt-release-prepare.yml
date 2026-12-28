@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.repository == 'TWTCloud/pxe-tools' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: github.repository == 'TWTCloud/twt-deploy' && github.ref == 'refs/heads/main' && github.ref_protected
     environment: prod
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -119,6 +119,10 @@ jobs:
           [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]]
           [[ "$source" =~ ^[0-9a-f]{40}$ && "$run_id" =~ ^[1-9][0-9]{0,19}$ ]]
           [[ "$asset" =~ ^pxe-tools_[A-Za-z0-9._-]+_amd64\.deb$ ]]
+          if dpkg --compare-versions "$version" ge "$(cat packaging/ci/apt-exchange-version.txt)"; then
+            echo 'Publish the renamed package set through the APT channel promotion workflow.' >&2
+            exit 1
+          fi
           if [[ -f "$previous/stable-provenance.json" ]]; then
             active=$(jq -er .version "$previous/stable-provenance.json")
             if ! dpkg --compare-versions "$version" gt "$active"; then

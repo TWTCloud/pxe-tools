@@ -54,8 +54,8 @@ PYTHON
 
 echo '== Test : première version, puis la suivante ; Stable : la même, promue'
 mkdir "$work/new-1" "$work/new-2" "$work/keep-test" "$work/keep-stable"
-cp "$packages"/pxe-tools-0.0.1~ci1.*.rpm "$work/new-1/"
-cp "$packages"/pxe-tools-0.0.1~ci2.*.rpm "$work/new-2/"
+cp "$packages"/twt-deploy-0.0.1~ci1.*.rpm "$work/new-1/"
+cp "$packages"/twt-deploy-0.0.1~ci2.*.rpm "$work/new-2/"
 build test-1 --channel test --sign /work/new-1
 cp "$work"/test-1/*/Packages/*.rpm "$work/keep-test/"
 build test-2 --channel test --sign /work/new-2 --keep /work/keep-test
@@ -83,7 +83,7 @@ docker run -d --name "$name-server" --network "$name" --network-alias packages.p
 docker run -d --name "$name-client" --network "$name" "$name-client" sleep infinity >/dev/null
 guest() { docker exec "$name-client" bash -euo pipefail -c "$1"; }
 serve() { rm -rf "$work/served/rpm"; cp -r "$1/rpm" "$work/served/rpm"; }
-installed() { [[ "$(guest 'rpm -q --qf "%{VERSION}" pxe-tools')" == "$1" ]]; }
+installed() { [[ "$(guest 'rpm -q --qf "%{VERSION}" twt-deploy')" == "$1" ]]; }
 
 echo '== Installation depuis le dépôt signé'
 serve "$work/first"
@@ -93,18 +93,18 @@ add='curl -fsS "http://packages.pxetools.com/rpm/el10/$1.repo" | sed "s|https://
 guest "set -- pxe-tools-test; $add; cat /etc/yum.repos.d/pxe-tools-test.repo"
 # EPEL mirrors lag behind the announced index for some minutes after each push.
 guest 'for _ in {1..10}; do if dnf -y -q makecache >/dev/null 2>&1; then break; fi; sleep 30; done'
-output=$(guest 'dnf -y install pxe-tools' 2>&1) || { printf '%s\n' "$output" >&2; exit 1; }
+output=$(guest 'dnf -y install twt-deploy' 2>&1) || { printf '%s\n' "$output" >&2; exit 1; }
 # The administrator compares this fingerprint before accepting the key.
 grep -E 'Userid|Fingerprint' <<<"$output"
 [[ "${output// /}" == *"Fingerprint:$primary"* ]]
 installed '0.0.1~ci1'
-signature=$(guest 'rpm -q --qf "%{RSAHEADER:pgpsig}" pxe-tools')
+signature=$(guest 'rpm -q --qf "%{RSAHEADER:pgpsig}" twt-deploy')
 echo "$signature"
 [[ "${signature^^}" == *"${signing: -16}" ]]
 
 # Every altered copy must fail for its own reason and leave the installed version.
 # The cache goes first: an index verified earlier would otherwise be reused.
-upgrade='dnf -q clean all; dnf -y --disablerepo="*" --enablerepo=pxe-tools-test upgrade pxe-tools'
+upgrade='dnf -q clean all; dnf -y --disablerepo="*" --enablerepo=pxe-tools-test upgrade twt-deploy'
 refused() {
     local output
     serve "$work/altered"
@@ -166,5 +166,5 @@ installed '0.0.1~ci2'
 
 echo '== Stable'
 guest "set -- pxe-tools; $add"
-[[ "$(guest 'dnf -y -q --disablerepo="*" --enablerepo=pxe-tools repoquery --qf "%{version}\n" pxe-tools')" == '0.0.1~ci2' ]]
+[[ "$(guest 'dnf -y -q --disablerepo="*" --enablerepo=pxe-tools repoquery --qf "%{version}\n" twt-deploy')" == '0.0.1~ci2' ]]
 echo 'Dépôt DNF : installation et mise à niveau signées, copies altérées refusées.'

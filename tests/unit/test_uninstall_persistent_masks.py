@@ -235,7 +235,7 @@ class PersistentMaskFixtures(unittest.TestCase):
 
         def runner(command, **kwargs):
             if command[0] == 'dpkg-query':  # The packages are purged.
-                return subprocess.CompletedProcess(command, 0, stdout='bash\tinstalled\tok\n', stderr='')
+                return subprocess.CompletedProcess(command, 0, stdout='bash\tinstalled\tok\t1.0\tutils\t\n', stderr='')
             return systemd(command, **kwargs)
 
         def record_mask(unit, temporary, dev, ino, phase):

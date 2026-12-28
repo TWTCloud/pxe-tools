@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -29,6 +30,36 @@ apt = load("apt_console_update", "packaging/native/apt-console-update.py")
 
 
 class StartupUpdates(unittest.TestCase):
+    def test_prefers_renamed_payloads_over_installed_transition_packages(self):
+        names = {"pxe-tools": "1.0", "twt-deploy": "1.1",
+                 "pxe-tools-ansible": "1.0", "twt-deploy-ansible": "1.1"}
+        def query(command, **_):
+            return subprocess.CompletedProcess(command, 0, "installed\t" + names[command[-1]])
+        with patch.object(apt.subprocess, "run", side_effect=query):
+            self.assertEqual(apt.Apt.installed(), {"twt-deploy": "1.1", "twt-deploy-ansible": "1.1"})
+
+    def test_recovers_beta71_exchange_from_saved_plan(self):
+        for complete in (False, True):
+            with self.subTest(complete=complete), closing(sqlite3.connect(":memory:")) as db:
+                approved = {"pxe-tools": "1.0", "pxe-tools-ansible": "1.0"}
+                installed = {"twt-deploy": "1.0", "twt-deploy-ansible": "1.0"}
+                if complete:
+                    installed.update(approved)
+                def query(command, **_):
+                    version = installed.get(command[-1])
+                    return subprocess.CompletedProcess(command, 0 if version else 1,
+                                                       "installed\t" + version if version else "")
+                db.execute("CREATE TABLE settings(key,value)")
+                db.execute("INSERT INTO settings VALUES(?, ?)", (apt.KEY, json.dumps({
+                    "phase": "installing", "candidates": approved
+                })))
+                db.commit()
+                with patch.object(apt.subprocess, "run", side_effect=query):
+                    apt.process(db, None, None, recover=True)
+                state = apt.get_state(db)
+                self.assertEqual(state["phase"], "installed" if complete else "failed")
+                self.assertEqual(state["installed"], installed)
+
     def test_docker_offers_published_index_for_this_architecture(self):
         requests = []
 
@@ -139,6 +170,7 @@ class SourceChannel(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.queried = []
+        self.installed = {apt.CORE: CORE}
         self.offers = {"stable": {}, "test": {apt.CORE: NEWER}}
         self.installs = []
 
@@ -153,13 +185,13 @@ class SourceChannel(unittest.TestCase):
             def __init__(self, channel):
                 self.channel = channel
 
-            def installed(self):
-                return {apt.CORE: CORE}
+            def installed(self, **_):
+                return test.installed
 
             def candidates(self, installed, **_):
                 return test.offers[self.channel]
 
-            def module_candidate(self):
+            def module_candidate(self, package):
                 return None
 
             def install(self, candidates, report, **_):
@@ -171,7 +203,7 @@ class SourceChannel(unittest.TestCase):
             with tempfile.TemporaryDirectory() as work:
                 return FakeApt(channel) if apt.configured_apt(channel, Path(work)) else None
 
-        with closing(sqlite3.connect(":memory:")) as db, patch.object(apt.Apt, "installed", return_value={apt.CORE: CORE}):
+        with closing(sqlite3.connect(":memory:")) as db, patch.object(apt.Apt, "installed", return_value=self.installed):
             db.executescript("CREATE TABLE settings(key,value); CREATE TABLE users(id);")
             db.executemany("INSERT INTO settings VALUES(?, ?)", [(apt.KEY, json.dumps(state)), *dict(settings).items()])
             db.commit()
@@ -244,6 +276,16 @@ class SourceChannel(unittest.TestCase):
         self.write("test")
         self.process({"phase": "install_queued", "install_module": True})
         self.assertEqual(self.queried, ["test"])
+
+    def test_button_checks_and_uses_the_approved_renamed_packages(self):
+        self.write("stable")
+        self.installed = {"twt-deploy": CORE, "twt-deploy-ansible": CORE}
+        self.offers["stable"] = {name: NEWER for name in self.installed}
+        offer = self.process({"phase": "queued"})
+        self.assertEqual(offer["phase"], "available")
+        self.assertEqual(offer["candidates"], self.offers["stable"])
+        self.process(dict(offer, phase="install_queued"))
+        self.assertEqual(self.installs, [self.offers["stable"]])
 
     def test_first_update_offered_from_test_is_installed_from_test(self):
         self.write("test")

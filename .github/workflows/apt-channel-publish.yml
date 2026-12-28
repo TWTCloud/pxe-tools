@@ -18,7 +18,7 @@ concurrency:
 jobs:
   publish:
     if: >-
-      github.repository == 'TWTCloud/pxe-tools' &&
+      github.repository == 'TWTCloud/twt-deploy' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       vars.APT_TEST_CHANNEL == 'true' &&
       (github.event_name == 'schedule' ||

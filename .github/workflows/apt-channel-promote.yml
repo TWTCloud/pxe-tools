@@ -41,7 +41,7 @@ jobs:
 
   promote:
     if: >-
-      github.event_name == 'workflow_dispatch' && github.repository == 'TWTCloud/pxe-tools' &&
+      github.event_name == 'workflow_dispatch' && github.repository == 'TWTCloud/twt-deploy' &&
       github.ref == 'refs/heads/main' && github.ref_protected && vars.APT_TEST_CHANNEL == 'true' &&
       github.actor == 'williamboglietti' && github.triggering_actor == 'williamboglietti'
     environment: prod
@@ -116,7 +116,7 @@ jobs:
           STABLE: ${{ steps.plan.outputs.stable }}
           TEST: ${{ steps.plan.outputs.test }}
         run: python3 packaging/ci/apt_channel_publish.py confirm "$STABLE" --test "$TEST"
-      - name: Complete the tag and highlight the release with the three tested packages
+      - name: Complete the tag and highlight the release with the tested packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 packaging/ci/apt_stable_channel.py finish "$RUNNER_TEMP/apt-promotion"

@@ -37,7 +37,7 @@ let misesAJour: EtatMisesAJour = {
   blockers: [],
   progress: null,
   reboot_required: false,
-  release_notes: "https://github.com/TWTCloud/pxe-tools/releases",
+  release_notes: "https://github.com/TWTCloud/twt-deploy/releases",
   installed: { "pxe-tools": "0.1.0~beta" },
   candidates: {},
   plan: "",

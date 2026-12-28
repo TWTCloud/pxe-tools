@@ -1137,7 +1137,7 @@ mod tests {
         let html = page.into_body().collect().await.unwrap().to_bytes();
         let html = std::str::from_utf8(&html).unwrap();
         assert_eq!(html.matches(">Code source</a>").count(), 1);
-        assert!(html.contains(r#"<a href="https://github.com/TWTCloud/pxe-tools" target="_blank""#));
+        assert!(html.contains(r#"<a href="https://github.com/TWTCloud/twt-deploy" target="_blank""#));
     }
 
     #[test]

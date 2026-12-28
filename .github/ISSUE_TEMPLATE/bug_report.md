@@ -3,8 +3,8 @@ name: Bug report / Rapport de bug
 about: Report a reproducible problem / Signaler un problème reproductible
 ---
 
-For a vulnerability, use [private reporting](https://github.com/TWTCloud/pxe-tools/security/advisories/new).
-Pour une vulnérabilité, utilisez le [signalement privé](https://github.com/TWTCloud/pxe-tools/security/advisories/new).
+For a vulnerability, use [private reporting](https://github.com/TWTCloud/twt-deploy/security/advisories/new).
+Pour une vulnérabilité, utilisez le [signalement privé](https://github.com/TWTCloud/twt-deploy/security/advisories/new).
 
 ## Environment / Environnement
 

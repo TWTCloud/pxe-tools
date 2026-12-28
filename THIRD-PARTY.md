@@ -88,13 +88,13 @@ API.
 
 ## Sources des versions distribuées
 
-La [version 0.1.0 bêta 42](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta42)
+La [version 0.1.0 bêta 42](https://github.com/TWTCloud/twt-deploy/releases/tag/v0.1.0-beta42)
 fournit pour chaque image Docker un inventaire `docker-sources-<architecture>.json`
 avec la révision de PXE Tools, l’empreinte de configuration de l’image, les
 sources identifiées de Debian, des crates Rust et de s6-overlay, ainsi qu’un
 lien vers les utilitaires statiques. Les deux inventaires correspondent aux
 empreintes amd64 et arm64 de l’index GHCR de cette version.
 
-Les [sources et matériaux de reliage des utilitaires statiques](https://github.com/TWTCloud/pxe-tools/releases/tag/sources-2026-11-12)
+Les [sources et matériaux de reliage des utilitaires statiques](https://github.com/TWTCloud/twt-deploy/releases/tag/sources-2026-11-12)
 sont publiés avec leurs empreintes. Les paquets APT et les images Docker
 contiennent les textes et notices de licence sous `/usr/share/doc/pxe-tools/`.

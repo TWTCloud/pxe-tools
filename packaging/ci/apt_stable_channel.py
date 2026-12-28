@@ -56,7 +56,7 @@ def renew_inputs(snapshot, work, protected_tip):
     packages.mkdir()
     for arch, asset in manifest['packages'].items():
         original = snapshot / channel.pool_path('stable', asset['sha256'])
-        channel.check_package(original, manifest['version'], arch, asset)
+        channel.check_package(original, manifest['version'], arch, asset, manifest['schema'])
         shutil.copyfile(original, packages / asset['asset'])
     notes = work / 'changelogs'
     notes.mkdir()
@@ -169,6 +169,8 @@ def stable_args(work, destination):
         '--approved-arm64-sha256', assets['arm64']['sha256'],
         '--approved-ansible-sha256', assets['all']['sha256'],
         '--channel-manifest', manifest_path, '--channel-changelogs', work / 'changelogs',
+        *(argument for key in ('transition-amd64', 'transition-arm64', 'transition-all') if key in assets
+          for argument in ('--transition-package', packages / assets[key]['asset'], assets[key]['sha256'])),
     ]
 
 

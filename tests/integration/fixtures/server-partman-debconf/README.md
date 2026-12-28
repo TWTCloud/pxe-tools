@@ -7,8 +7,8 @@ Le candidat applicatif est la tête de la PR #246 retenue pour l’essai. Sur le
 Le workflow manuel `Partman Hyper-V fixture binary` (`.github/workflows/partman-hyperv-fixture-binary.yml`) compile nativement en amd64 le binaire `pxe-tools-server` à partir de `server/Cargo.toml`. Vérifier sur `main` que `PXE_SOURCE` correspond au SHA complet du candidat avant de lancer le workflow depuis `main`. L’artefact `pxe-hyperv-rust-amd64`, conservé un jour, contient le binaire, `SHA256SUMS`, `source-commit.txt` et `PROVENANCE.txt`. Renseigner `EXPECTED_SOURCE_COMMIT` avec le SHA du candidat et utiliser un dossier privé hors dépôt.
 
 ```bash
-gh workflow run partman-hyperv-fixture-binary.yml --repo TWTCloud/pxe-tools --ref main
-gh run download "$RUN_ID" --repo TWTCloud/pxe-tools --name pxe-hyperv-rust-amd64 --dir "$PRIVATE_BINARY_DIR"
+gh workflow run partman-hyperv-fixture-binary.yml --repo TWTCloud/twt-deploy --ref main
+gh run download "$RUN_ID" --repo TWTCloud/twt-deploy --name pxe-hyperv-rust-amd64 --dir "$PRIVATE_BINARY_DIR"
 (cd "$PRIVATE_BINARY_DIR" &&
   sha256sum --check SHA256SUMS &&
   printf '%s\n' "$EXPECTED_SOURCE_COMMIT" | cmp - source-commit.txt)

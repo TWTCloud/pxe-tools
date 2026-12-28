@@ -20,11 +20,14 @@ from urllib.parse import urlencode
 ORIGIN = 'https://127.0.0.1'
 ROUTE = '/settings/updates'
 MODULE = '/settings/ansible'
+CORE_PACKAGE = subprocess.check_output(
+    ['dpkg-deb', '-f', '/var/tmp/pxe-tools.deb', 'Package'], text=True).strip() if __name__ == '__main__' else 'pxe-tools'
+MODULE_PACKAGE = CORE_PACKAGE + '-ansible'
 MODULE_DEB = Path('/var/tmp/pxe-tools-ansible.deb')
 MODULE_ACTION = {'action': 'install-ansible'}
 ACTIVATE_MODULE = {'ansible_enabled': 'on'}
 NOTIFICATIONS = '/admin/notifications'
-RELEASES = 'https://github.com/TWTCloud/pxe-tools/releases'
+RELEASES = 'https://github.com/TWTCloud/twt-deploy/releases'
 WORK = Path('/var/tmp/apt-update-fixture')
 UPDATER = '/usr/lib/pxe-tools/native/apt-console-update.py'
 AUTH = 'Basic ' + base64.b64encode(b'setup-fixture:fixture-only-password').decode()
@@ -135,7 +138,7 @@ def signed_fixture(current, target, *, stable_target=None):
         command('dpkg-deb', '-R', '/var/tmp/pxe-tools.deb', str(unpack))
         for name, before, after in (
             ('DEBIAN/control', f'Version: {current}\n', f'Version: {version}\n'),
-            ('DEBIAN/preinst', f"prepare '{current}'", f"prepare '{version}'"),
+            ('DEBIAN/preinst', f"'{current}'", f"'{version}'"),
             ('usr/lib/pxe-tools/native/default.env', f'PXE_APT_PACKAGE_VERSION={current}\n',
              f'PXE_APT_PACKAGE_VERSION={version}\n'),
         ):
@@ -294,7 +297,7 @@ def welcome_install(current):
     with sqlite3.connect(db_path) as db:
         state = json.loads(db.execute("SELECT value FROM settings WHERE key='apt_console_update'").fetchone()[0])
         assert state['phase'] == 'install_queued' and state['initial_setup'] is True
-        assert state['candidates'] == {'pxe-tools': target}
+        assert state['candidates'] == {CORE_PACKAGE: target}
         assert db.execute('SELECT COUNT(*) FROM users').fetchone() == (0,)
     tls = Path('/var/lib/pxe-tools-native/tls/cert.pem')
     certificate = sha256(tls.read_bytes()).digest()
@@ -303,9 +306,9 @@ def welcome_install(current):
     assert target.encode() in completed and b'Commencer' in completed
     assert command(*console, capture_output=True, text=True).stdout != pid
     assert sha256(tls.read_bytes()).digest() == certificate
-    assert command('dpkg-query', '-W', '-f=${Version}', 'pxe-tools',
+    assert command('dpkg-query', '-W', '-f=${Version}', CORE_PACKAGE,
                    capture_output=True, text=True).stdout == target
-    assert subprocess.run(['dpkg-query', '-W', 'pxe-tools-ansible'],
+    assert subprocess.run(['dpkg-query', '-W', MODULE_PACKAGE],
                           capture_output=True, check=False).returncode != 0
     status, code_page = page('/init/code')
     assert status == 200 and b'name="code"' in code_page
@@ -389,7 +392,7 @@ def main():
     system = json.loads(response)['system']
     assert system['name'].startswith('Debian ')
     assert isinstance(system['packages'], list)
-    assert all(row['name'].split(':')[0] not in ('pxe-tools', 'pxe-tools-ansible') for row in system['packages'])
+    assert all(row['name'].split(':')[0] not in ('pxe-tools', 'pxe-tools-ansible', 'twt-deploy', 'twt-deploy-ansible') for row in system['packages'])
     command('systemctl', 'is-active', '--quiet', 'dbus.socket')
 
     code, page = request(MODULE)
@@ -431,7 +434,10 @@ probe()
 """, UPDATER, source, WORK / 'archive.gpg', f'file:{WORK / "repo"}'], capture_output=True, text=True,
     )
     assert probe.returncode == 0, probe.stderr
-    assert json.loads(probe.stdout) == {'installed': current, 'candidate': stable_target, 'channel': 'stable'}
+    expected_probe = {'installed': current, 'candidate': stable_target, 'channel': 'stable'}
+    if CORE_PACKAGE != 'pxe-tools':
+        expected_probe['package'] = CORE_PACKAGE
+    assert json.loads(probe.stdout) == expected_probe
 
     def forget_checks():
         command('systemctl', 'stop', 'pxe-tools-worker.service')
@@ -514,7 +520,7 @@ probe()
     assert queued['blockers'] == []
     assert queued['message'] == 'Préparation de l’installation…'
     wait_for('installed', timeout=220)
-    assert command('dpkg-query', '-W', '-f=${Version}', 'pxe-tools',
+    assert command('dpkg-query', '-W', '-f=${Version}', CORE_PACKAGE,
                    capture_output=True, text=True).stdout == target
     assert command('dpkg-query', '-W', '-f=${db:Status-Status}', 'hello',
                    capture_output=True, text=True).stdout == 'installed'
@@ -529,7 +535,7 @@ probe()
     assert status['channel'] == 'stable' and status['installed']['pxe-tools'] == target
     assert not status['available'] and not status['candidates']
     assert request(ROUTE, install, as_json=True)[0] == 409
-    assert command('dpkg-query', '-W', '-f=${Version}', 'pxe-tools',
+    assert command('dpkg-query', '-W', '-f=${Version}', CORE_PACKAGE,
                    capture_output=True, text=True).stdout == target
     assert source.read_text().splitlines()[2] == 'Suites: stable'
     code, page = request(ROUTE)

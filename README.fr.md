@@ -92,14 +92,14 @@ distribue actuellement des bêtas.
 sudo install -m 0644 pxe-tools-archive-keyring.gpg /usr/share/keyrings/pxe-tools-archive-keyring.gpg
 echo 'deb [signed-by=/usr/share/keyrings/pxe-tools-archive-keyring.gpg] https://packages.pxetools.com/apt/ stable main' | sudo tee /etc/apt/sources.list.d/pxe-tools.list >/dev/null
 sudo apt update
-sudo apt install --no-install-recommends pxe-tools
-sudo pxe-tools setup
+sudo apt install --no-install-recommends twt-deploy
+sudo twt-deploy setup
 ```
 
 Ouvrez le lien HTTPS affiché par `setup` et saisissez le code de
 configuration. Après l’installation du socle, vous pouvez ajouter le
 [module Ansible facultatif](modules/ansible/NATIVE.md) avec
-`sudo apt install --no-install-recommends pxe-tools-ansible`.
+`sudo apt install --no-install-recommends twt-deploy-ansible`.
 
 ### Canal APT Test
 
@@ -115,20 +115,19 @@ qu’une version Stable plus récente soit disponible.
 
 ### Docker Compose sur Linux
 
-L’image Docker n’est pas publiée à chaque version. La dernière image est
-v0.1.0-beta59. Elle ne contient pas le serveur DHCP, la connexion OpenID Connect
-ni l’installation de Windows Server décrits plus haut. Utilisez APT pour les
-obtenir.
+L’image Docker est publiée pour certaines versions. L’image v0.1.0-beta59 ne
+contient ni le serveur DHCP, ni la connexion OpenID Connect, ni l’installation
+de Windows Server décrits plus haut. Utilisez APT pour les obtenir.
 
-Utilisez le fichier Compose et l’image de la même version. Vérifiez dans les
-[images publiées](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools)
-s’il en existe une plus récente, et changez la version sur la première ligne
-seulement.
+Utilisez le fichier Compose et l’image de la même version. Utilisez
+[l’image historique](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools)
+pour la bêta 59. Pour une [image TWT Deploy](https://github.com/orgs/TWTCloud/packages/container/package/twt-deploy)
+plus récente, adaptez la version et le nom de l’image dans les commandes ci-dessous.
 
 ```sh
 export PXE_TOOLS_VERSION=v0.1.0-beta59
-git clone --branch "$PXE_TOOLS_VERSION" --depth 1 https://github.com/TWTCloud/pxe-tools.git
-cd pxe-tools
+git clone --branch "$PXE_TOOLS_VERSION" --depth 1 https://github.com/TWTCloud/twt-deploy.git
+cd twt-deploy
 export PXE_TOOLS_IMAGE="ghcr.io/twtcloud/pxe-tools:$PXE_TOOLS_VERSION"
 docker pull "$PXE_TOOLS_IMAGE"
 docker compose -f compose/docker-compose.yml up -d
@@ -145,6 +144,10 @@ configuration.
 
 ### Mises à jour et sauvegardes
 
+Pour le changement de nom des paquets, utilisez `apt upgrade` ou `apt full-upgrade`.
+`apt-get upgrade` garde les anciens paquets à leur version installée.
+[Échange des paquets et reprise](docs/apt-upgrade-lifecycle.md#échange-des-paquets)
+
 PXE Tools recherche les mises à jour au démarrage. Avec APT, un administrateur
 peut les installer depuis la console, ou avec `sudo apt update` et
 `sudo apt upgrade`. Avec Docker, la console indique comment mettre à jour le
@@ -155,10 +158,10 @@ persistants. [Guide de sauvegarde et de restauration](docs/backup-restore.md)
 
 ## Versions et sources
 
-- [Dernière version APT](https://github.com/TWTCloud/pxe-tools/releases/latest) avec notes de version, paquets et empreintes.
-- [Toutes les versions](https://github.com/TWTCloud/pxe-tools/releases). La version de même numéro qu’une image Docker contient les offres de sources de cette image.
-- [GitHub Container Registry](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools) avec les images publiées.
-- [Sources et matériaux de reliage des utilitaires embarqués](https://github.com/TWTCloud/pxe-tools/releases/tag/sources-2026-11-12) pour les outils statiques inclus dans les distributions.
+- [Dernière version APT](https://github.com/TWTCloud/twt-deploy/releases/latest) avec notes de version, paquets et empreintes.
+- [Toutes les versions](https://github.com/TWTCloud/twt-deploy/releases). La version de même numéro qu’une image Docker contient les offres de sources de cette image.
+- GitHub Container Registry avec les [images TWT Deploy](https://github.com/orgs/TWTCloud/packages/container/package/twt-deploy) et les [images historiques](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools).
+- [Sources et matériaux de reliage des utilitaires embarqués](https://github.com/TWTCloud/twt-deploy/releases/tag/sources-2026-11-12) pour les outils statiques inclus dans les distributions.
 
 ## Documentation et assistance
 
@@ -168,7 +171,7 @@ La plupart des guides sont en français.
 - [Guide d’exploitation](docs/operations.md) pour la configuration initiale, le réseau, les mises à jour, le stockage des médias et le secours.
 - [Guide des accès et de l’API](docs/access-api.md) pour les comptes, les droits et les jetons d’API.
 - [Guide de connexion OpenID Connect](docs/connexion-oidc.md) pour la connexion par Keycloak, Authentik, Authelia ou Cloudflare Access, et le compte de secours.
-- [Issues](https://github.com/TWTCloud/pxe-tools/issues) pour les bugs reproductibles et les retours sur le projet.
+- [Issues](https://github.com/TWTCloud/twt-deploy/issues) pour les bugs reproductibles et les retours sur le projet.
 - [Politique de sécurité](SECURITY.md) pour signaler une vulnérabilité en privé.
 - [Contribution](CONTRIBUTING.md) pour proposer et tester un changement.
 

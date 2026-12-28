@@ -52,7 +52,7 @@ class RpmPackage(unittest.TestCase):
                                      side_effect=lambda root, path, tracked: path), \
                         patch.object(builder.native.source_inventory, 'source_commit', return_value='c' * 40), \
                         patch.object(builder.subprocess, 'run', side_effect=rpmbuild):
-                    builder.native.build(package, '0.1.0~fixture', package_name='pxe-tools', rust_binary=binary,
+                    builder.native.build(package, '0.1.0~fixture', package_name='twt-deploy', rust_binary=binary,
                                          rust_guided=True, pack=builder.rpm_packer('0.1.0~fixture', 'amd64'))
             finally:
                 os.umask(previous)

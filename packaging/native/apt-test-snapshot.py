@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import tempfile
 
@@ -32,9 +33,11 @@ KEEP_HASHES = 16  # Per architecture and algorithm, including the two current in
 MAX_SNAPSHOT = 1024 * 1024 * 1024
 MANIFEST = Path('test/provenance.json')
 POOL = Path('test/pool/main/p/pxe-tools')
-CHANGELOGS = Path('test/changelogs/main/p')
+CHANGELOGS = Path('test/changelogs/main')
 DIST = Path('dists/test')
-PACKAGES = {'amd64': 'pxe-tools', 'arm64': 'pxe-tools', 'all': 'pxe-tools-ansible'}
+channel = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/apt_channel.py'))
+PACKAGES = channel['PACKAGE_NAMES']
+EXCHANGE_NAMES = channel['EXCHANGE_NAMES']
 VERSION = r'[0-9][A-Za-z0-9.+~\-]{0,40}'
 
 
@@ -45,11 +48,11 @@ def read_json(path: Path):
 
 
 def validate_manifest(manifest: dict) -> None:
-    if (not isinstance(manifest, dict) or type(manifest.get('schema')) is not int or manifest['schema'] != 1
+    if (not isinstance(manifest, dict) or type(manifest.get('schema')) is not int or manifest['schema'] not in (1, 2)
             or not isinstance(manifest.get('version'), str) or not re.fullmatch(VERSION, manifest['version'])
             or type(manifest.get('sequence')) is not int or manifest['sequence'] < 1
             or type(manifest.get('numbered')) is not bool
-            or not isinstance(manifest.get('packages'), dict) or set(manifest['packages']) != set(PACKAGES)):
+            or not isinstance(manifest.get('packages'), dict) or set(manifest['packages']) != set(EXCHANGE_NAMES if manifest['schema'] == 2 else PACKAGES)):
         raise ValueError('invalid Test package manifest')
     for architecture, package in manifest['packages'].items():
         if (not isinstance(package, dict)
@@ -108,14 +111,16 @@ def copy_package(stage: Path, previous: Path | None, source: Path | None, manife
     shutil.copyfile(origin, target)
     if target.stat().st_size != asset['size'] or static.digest(target) != checksum:
         raise ValueError('Test package differs from manifest')
-    return (PACKAGES[architecture], manifest['version'], architecture, str(relative), checksum, str(asset['size']))
+    names = EXCHANGE_NAMES if manifest['schema'] == 2 else PACKAGES
+    return (names[architecture], manifest['version'], architecture.removeprefix('transition-'),
+            str(relative), checksum, str(asset['size']))
 
 
 def copy_changelog(stage: Path, previous: Path | None, source: Path | None,
                    identity: tuple) -> None:
     package, version, _, filename, _, _ = identity
     basename = f'{package}_{version}_changelog'
-    relative = CHANGELOGS / package / basename
+    relative = CHANGELOGS / package[0] / package / basename
     note = source / basename if source is not None else previous / relative
     if note.is_symlink() or not note.is_file() or not 1 <= note.stat().st_size <= static.LIMIT:
         raise ValueError('numbered Test version is missing a changelog')
@@ -218,7 +223,7 @@ def stage_snapshot(output: Path, previous: Path | None = None, manifest: Path | 
         expected = set()
         for proof in versions:
             selected = proof is incoming
-            for architecture in PACKAGES:
+            for architecture in proof['packages']:
                 identity = copy_package(stage, previous, packages if selected else None, proof, architecture)
                 expected.add(identity)
                 if proof['numbered']:

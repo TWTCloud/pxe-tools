@@ -16,7 +16,7 @@ devient une PR de version, sa validation dans Test et une décision de William.
 ## Construction et ordre des versions
 
 1. Une CI sans secrets vérifie le run **Application behavior** du push sur
-   `main` du dépôt `TWTCloud/pxe-tools`, puis construit les deux paquets
+   `main` du dépôt `TWTCloud/twt-deploy`, puis construit les deux paquets
    `pxe-tools` (amd64 et arm64) et le paquet `pxe-tools-ansible` (all).
    Elle vérifie le checkout propre, le SHA exact, les métadonnées des trois
    paquets et leur installation sur les architectures correspondantes. Les

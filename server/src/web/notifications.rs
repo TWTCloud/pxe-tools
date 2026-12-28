@@ -120,14 +120,12 @@ fn update(state: &State) -> Option<Notice> {
         return None;
     }
     let versions = [
-        ("pxe-tools", "PXE Tools"),
-        ("pxe-tools-ansible", "Module Ansible"),
+        (apt_updates::CORE, "PXE Tools"),
+        (apt_updates::ANSIBLE, "Module Ansible"),
     ]
     .into_iter()
     .filter_map(|(package, label)| {
-        state
-            .candidates
-            .get(package)
+        apt_updates::version(&state.candidates, package)
             .map(|version| format!("{label} {version}"))
     })
     .collect::<Vec<_>>()
@@ -220,6 +218,18 @@ fn recent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renamed_packages_keep_the_same_notice_content_and_key() {
+        let mut state: State = serde_json::from_str(
+            r#"{"candidates":{"pxe-tools":"1.0","pxe-tools-ansible":"1.0"}}"#,
+        ).unwrap();
+        let previous = update(&state).unwrap();
+        state.candidates = [("twt-deploy".into(), "1.0".into()), ("twt-deploy-ansible".into(), "1.0".into())].into();
+        let renamed = update(&state).unwrap();
+        assert_eq!(renamed.detail, previous.detail);
+        assert_eq!(renamed.key, previous.key);
+    }
 
     #[test]
     fn previously_available_update_remains_visible_during_a_check() {

@@ -301,7 +301,7 @@ def stable_nginx_lock(root=Path('/'), *, owner=0):
         self.assertTrue(self.receipt.is_file())
         self.assert_barrier_held()
         before = len([c for c in self.fixture.calls if Path(c[0]).name == 'dpkg'])
-        with self.assertRaises((RuntimeError, ValueError)):
+        with self.assertRaisesRegex(RuntimeError, r'sudo dpkg --purge pxe-tools-ansible pxe-tools\.'):
             self.resume()
         after = len([c for c in self.fixture.calls if Path(c[0]).name == 'dpkg'])
         self.assertEqual(after, before, 'resume must not silently retry a partial purge')

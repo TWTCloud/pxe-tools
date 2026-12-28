@@ -217,11 +217,11 @@ tag approuvé pour construire et tester avant publication. Les archives de
 sources et de reliage des outils statiques font l’objet du même contrôle
 que pour APT.
 
-Le registre prévu pour la version publique est
-`ghcr.io/twtcloud/pxe-tools`. Une publication crée un index
-pour les deux plateformes sous le tag de la release. Vérifier le
-téléchargement anonyme des deux images après le réglage de visibilité du
-nouveau paquet.
+Le workflow publie les mêmes images amd64 et arm64 sous
+`ghcr.io/twtcloud/twt-deploy` et `ghcr.io/twtcloud/pxe-tools`, que la bêta 71
+consulte encore. Il vérifie que les deux noms servent le même index sous le
+tag de la version. Rendez le paquet TWT Deploy public après sa création, puis
+vérifiez le téléchargement anonyme sous les deux noms avant l’annonce.
 
 Le test de mise à niveau Docker prend comme départ l’image publique épinglée dans
 `docker-upgrade-from.json`, indépendante de la version approuvée pour APT.

@@ -47,7 +47,7 @@ download() {
 
 case "$variant" in
     apt)
-        # Pin the last release before the rename even when the release manifest advances.
+        # Keep the published release used to exercise the monitor migration.
         previous=0.1.0~beta70
         arch=$(dpkg-deb -f "${PXE_GUIDED_DEB:?}" Architecture)
         case "$arch" in
@@ -61,6 +61,8 @@ case "$variant" in
         download "$old_module" 3b23ebbf0c39bb0ed30a4f1ad60445e2efd495b78e41ed44e214fb5ac86ca28e
         cp -- "$PXE_GUIDED_DEB" "$work/server.deb"
         cp -- "${PXE_GUIDED_ANSIBLE_DEB:?}" "$work/server-ansible.deb"
+        cp -- "${PXE_CORE_TRANSITION_DEB:?}" "$work/core-transition.deb"
+        cp -- "${PXE_ANSIBLE_TRANSITION_DEB:?}" "$work/module-transition.deb"
         chmod 0755 "$work"
         docker run -d --name "$name" --privileged --cgroupns private "${hostname_args[@]}" \
             --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
@@ -174,8 +176,8 @@ if [ "$variant" = apt ]; then
         set -o pipefail
         # Pull requests can build the same version string as the released package.
         # Reinstall so this fixture always runs the candidate binary.
-        apt-get install -y --reinstall --no-install-recommends /mnt/pxe-fixture/server.deb /mnt/pxe-fixture/server-ansible.deb
-        for package in pxe-tools pxe-tools-ansible; do
+        apt-get install -y --no-remove --no-install-recommends /mnt/pxe-fixture/{server,server-ansible,core-transition,module-transition}.deb
+        for package in pxe-tools pxe-tools-ansible twt-deploy twt-deploy-ansible; do
             test "$(dpkg-query -W -f='${Version}' "$package")" = "$1"
         done
         candidate_sha=$(dpkg-deb --fsys-tarfile /mnt/pxe-fixture/server.deb \
@@ -299,7 +301,7 @@ if [[ "$variant" == apt ]]; then
         # In CI, retain the exception chain behind the public CLI's concise error.
         python3 -c 'import runpy, sys; sys.exit(runpy.run_path(sys.argv[1])["main"](sys.argv[2:]))' \
             ./pxe-uninstall-test.py "${args[@]}"
-        for package in pxe-tools pxe-tools-ansible; do
+        for package in pxe-tools pxe-tools-ansible twt-deploy twt-deploy-ansible; do
             if dpkg-query -W "$package" >/dev/null 2>&1; then exit 1; fi
         done
         for path in /etc/pxe-tools /var/lib/pxe-tools /var/lib/pxe-tools-native /opt/pxe-tools; do

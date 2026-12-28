@@ -55,6 +55,8 @@ def sign_stable(args, home: Path, signing: str, password_file: Path) -> Path:
             ('--channel-changelogs', args.channel_changelogs)):
         if value is not None:
             build_args += [option, str(value)]
+    for path, digest in args.transition_package or ():
+        build_args += ['--transition-package', path, digest]
     if (args.ansible_package is None) != (args.approved_ansible_sha256 is None):
         raise ValueError('the module and its approved SHA256 must be supplied together')
     if args.ansible_package is not None:
@@ -152,6 +154,8 @@ def main() -> None:
     parser.add_argument('--approved-arm64-sha256')
     parser.add_argument('--ansible-package', type=Path)
     parser.add_argument('--approved-ansible-sha256')
+    parser.add_argument('--transition-package', nargs=2, action='append', metavar=('DEB', 'SHA256'),
+                        help='approved transition package, in amd64, arm64, all order')
     parser.add_argument('--channel-manifest', type=Path)
     parser.add_argument('--channel-changelogs', type=Path)
     args = parser.parse_args()
@@ -163,7 +167,7 @@ def main() -> None:
             args.previous_primary_fingerprint, args.previous_signing_fingerprint,
             args.source_commit, args.build_run_id, args.approved_package_sha256,
             args.arm64_package, args.approved_arm64_sha256, args.ansible_package,
-            args.approved_ansible_sha256, args.channel_manifest, args.channel_changelogs)):
+            args.approved_ansible_sha256, args.channel_manifest, args.channel_changelogs, args.transition_package)):
         parser.error('Test signing takes an unsigned Test snapshot instead of Stable arguments')
     primary = args.primary_fingerprint.upper()
     signing = args.signing_fingerprint.upper()

@@ -34,7 +34,7 @@ def architectures(packages: list[Path]) -> dict[Path, str]:
     found = {}
     for package in packages:
         name, found[package] = run('rpm', '-qp', '--nosignature', '--qf', '%{NAME} %{ARCH}', package).split()
-        if name != 'pxe-tools' or found[package] not in ARCHITECTURES:
+        if name != 'twt-deploy' or found[package] not in ARCHITECTURES:
             raise ValueError(f'unexpected package: {package.name}')
     return found
 
@@ -64,7 +64,7 @@ def build(output: Path, channel: str, new: list[Path], kept: list[Path], primary
                 raise ValueError(f'package is not signed by the expected key: {package.name}')
             with package.open('rb') as stream:
                 checksum = hashlib.file_digest(stream, 'sha256').hexdigest()
-            target = stage/architecture/'Packages'/f'pxe-tools-{checksum}.rpm'
+            target = stage/architecture/'Packages'/f'twt-deploy-{checksum}.rpm'
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(package, target)
 
