@@ -420,8 +420,7 @@ fn handle(
             let mut db = connect(path_to_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             // Ces demandes viennent de l’appareil, sur son réseau de démarrage.
             if matches!(path, "/api/discovery" | "/api/discovery-action" | "/api/machine-ready")
-                && !(ip.is_some_and(|ip| ip.is_loopback() || is_mapped_loopback(ip))
-                    || in_subnet(ip, &request.subnet(&db)?))
+                && !in_subnet(ip, &request.subnet(&db)?)
             {
                 return json_response(failure(403, "forbidden"));
             }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use crate::pxe::{
-    log_event, menu_label, neighbor, normalize_mac, owners_of_mac, parse_subnet, set_machine_status,
-    SHARED_CARD,
+    log_event, menu_label, neighbor, normalize_mac, owners_of_mac, parse_subnet, room_for_device,
+    set_machine_status, SHARED_CARD,
 };
 use crate::{header, linux_install, response, setting, HttpResponse, TEXT};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -102,7 +102,8 @@ pub fn serve(
             }),
         )?)
         } else {
-            if let Some(mac) = mac.as_deref().filter(|_| !shared) {
+            let room = !shared && room_for_device(&tx)?;
+            if let Some(mac) = mac.as_deref().filter(|_| room) {
                 tx.execute(
                     "INSERT INTO machines (mac,status,last_seen_at,boot_arch)
                  VALUES (?,'inventorying',CURRENT_TIMESTAMP,?)",
