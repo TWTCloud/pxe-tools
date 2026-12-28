@@ -531,7 +531,7 @@ static int report_first_boot(const wchar_t *url)
     if (status != ERROR_FILE_NOT_FOUND)
         return 1;
     for (unsigned int attempt = 0; attempt < 12; ++attempt) {
-        if (transfer(url, 0, NULL, NULL, 1, NULL, NULL, 0) == 0)
+        if (transfer(url, 0, NULL, NULL, 1, NULL, NULL, 0, NULL) == 0)
             return 0;
         Sleep(5000);
     }
