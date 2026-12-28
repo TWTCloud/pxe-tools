@@ -338,6 +338,8 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
         client.write_text(f'''#!{sys.executable} -I
 import os, pathlib, sys, time
 if sys.argv[1] == '-M':
+    # A server may show a long banner.
+    sys.stderr.write('x' * 200000)
     with open({str(self.home / 'openings')!r}, 'a') as openings:
         print(os.getpid(), file=openings)
     pathlib.Path(sys.argv[4]).touch()
@@ -384,12 +386,40 @@ if sys.argv[1] == '-M':
         client.write_text('#!/bin/sh\necho "deploy@192.0.2.10: Permission denied" >&2\nexit 255\n')
         client.chmod(0o700)
         connection = remote_hosts.SharedConnection([str(client)], str(self.home / 'control'))
+        self.addCleanup(connection.close)
         self.assertEqual(self.ask(connection, 'true'), (255, 'deploy@192.0.2.10: Permission denied\n'))
-        connection.close()
         with patch.object(remote_hosts, 'COMMAND_LIMIT', 64):
             code, said = self.ask(connection, 'x' * 64)
         self.assertEqual(code, 255)
         self.assertIn('trop longue', said)
+
+    def test_a_killed_relay_leaves_no_connection(self):
+        client = self.shared('').ssh[0]
+        with patch.object(remote_hosts, 'session_root', lambda: str(self.sessions)), \
+                patch.object(remote_hosts, 'SSH', client), \
+                remote_hosts.session(self.row(), KEPT, 'key\n', os.getuid(), os.getgid(), {}) as opened:
+            opened.prepare_ansible(os.getgid())
+            launched = []
+            popen = subprocess.Popen
+
+            def keep(*args, **options):
+                launched.append(popen(*args, **options))
+                return launched[-1]
+
+            with patch.object(remote_hosts.subprocess, 'Popen', keep), opened.transport(os.getgid()):
+                arguments = shlex.split(opened.ansible_ssh['ansible_ssh_args'])
+                answered = subprocess.run([sys.executable, '-I', remote_hosts.CLIENT, *arguments, '192.0.2.10', 'true'],
+                                          timeout=20, check=False)
+                self.assertEqual(answered.returncode, 0)
+                launched[0].kill()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(self.openings()[0], 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        self.fail('the shared connection outlived the relay')
 
     def test_a_stopped_session_closes_the_shared_connection(self):
         connection = self.shared('')

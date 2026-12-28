@@ -230,12 +230,12 @@ class Session:
             yield
         finally:
             process.stdin.close()
-            try:
+            with suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+            # A relay that was killed leaves its SSH behind.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
 
 
 def _write(path: str, content: str, gid: int, *, uid: int = 0, mode: int = 0o440) -> None:
@@ -275,7 +275,7 @@ class SharedConnection:
 
     def __init__(self, ssh: list[str], control: str):
         self.ssh, self.control = ssh, control
-        self.process = None
+        self.process = self.errors = None
 
     def command(self, remote: str) -> list[str]:
         return [self.ssh[0], '-S', self.control, *self.ssh[1:], remote]
@@ -285,12 +285,15 @@ class SharedConnection:
         if self.process and self.process.poll() is None and os.path.exists(self.control):
             return None
         self.close()
+        # A pipe nobody reads would fill up and stop SSH.
+        self.errors = tempfile.TemporaryFile(dir=os.path.dirname(self.control))
         # ControlPersist would detach SSH from the process group that the worker stops.
         self.process = subprocess.Popen([self.ssh[0], '-M', '-N', '-S', self.control, *self.ssh[1:]],
-                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=self.errors)
         while not os.path.exists(self.control):
             if self.process.poll() is not None:
-                return self.process.stderr.read()
+                self.errors.seek(0)
+                return self.errors.read(PROBE_MAX_BYTES)
             if abandoned(0.05):
                 return b''
         return None
@@ -299,7 +302,7 @@ class SharedConnection:
         if self.process:
             self.process.kill()
             self.process.wait()
-            self.process.stderr.close()
+            self.errors.close()
             self.process = None
         with suppress(FileNotFoundError):
             os.unlink(self.control)
@@ -368,7 +371,7 @@ def _serve(descriptor: str, control: str, *ssh: str) -> None:
                 if 0 in readable:
                     return
                 channel, _ = listener.accept()
-                with channel, suppress(OSError):
+                with channel, suppress(OSError, ValueError):
                     _serve_connection(channel, connection)
     finally:
         connection.close()
