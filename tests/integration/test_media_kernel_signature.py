@@ -282,7 +282,7 @@ class MediaKernelSignature(unittest.TestCase):
     def prepare_proxmox(self, kernel, iso_storage=None):
         self.kernel.write_bytes(kernel)
         digest = hashlib.sha256(kernel).hexdigest()
-        request = {'source': 'arm64', 'proxmox_version': '9.2-1', 'sha256': digest,
+        request = {'kind': 'proxmox', 'source': 'arm64', 'proxmox_version': '9.2-1', 'sha256': digest,
                    'profile': f"192.0.2.1:443:{'c' * 64}", 'remote': False}
 
         def download(url, target, hosts, progress=None):
