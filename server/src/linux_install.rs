@@ -318,8 +318,7 @@ impl Plan {
         let payload = STANDARD.encode(
             launcher
                 .replace("ssh.service", "sshd.service")
-                .replace("--data-raw", "--data-binary")
-                .replace("PXE Tools", "TWT Deploy"),
+                .replace("--data-raw", "--data-binary"),
         );
         let repo = crate::catalog::xcp_ng::PREFIX;
         // The generator must succeed and produce XML before XCP-ng can parse any target disk.
