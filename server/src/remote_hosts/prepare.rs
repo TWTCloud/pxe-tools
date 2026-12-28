@@ -105,11 +105,9 @@ pub(super) fn command(
     )))
 }
 
-pub(super) fn revocation(db: &Connection, host: &Host) -> Outcome<String> {
-    Ok(pasted(&fill(
-        REVOKE,
-        &[("ACCOUNT", &host.account), ("BLOB", blob(&key::public(db)?))],
-    )))
+/// Retire du serveur la clé `public` et le droit `sudo`.
+pub(super) fn revocation(host: &Host, public: &str) -> String {
+    pasted(&fill(REVOKE, &[("ACCOUNT", &host.account), ("BLOB", blob(public))]))
 }
 
 #[cfg(test)]

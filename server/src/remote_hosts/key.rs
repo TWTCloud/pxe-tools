@@ -33,9 +33,14 @@ pub(crate) fn public(db: &Connection) -> rusqlite::Result<String> {
 }
 
 pub(super) fn create_if_absent(db: &Connection) -> Result<(), Failure> {
-    if !setting(db, PRIVATE)?.is_empty() {
-        return Ok(());
+    if setting(db, PRIVATE)?.is_empty() {
+        create(db)?;
     }
+    Ok(())
+}
+
+/// Une clé neuve prend la place de la précédente, que rien ne permet de retrouver ensuite.
+pub(super) fn create(db: &Connection) -> Result<(), Failure> {
     let mut seed = Zeroizing::new([0; 32]);
     File::open("/dev/urandom")?.read_exact(seed.as_mut())?;
     let (private, public) = generate(&seed)?;

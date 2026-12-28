@@ -3,8 +3,8 @@
 //! `pxe-tools remote …` : commander un serveur distant sans la console.
 
 use super::{
-    add, find, history, list, prepare, provision, remove, trust, verify, ErrorBox, Failure, Host, Identity,
-    NewHost, Outcome,
+    add, find, history, list, prepare, provision, remove, renew_key, trust, verify, ErrorBox, Failure, Host,
+    Identity, NewHost, Outcome,
 };
 use crate::{configured_database, connect, web};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -30,6 +30,7 @@ Usage : pxe-tools remote COMMANDE
   log NOM [TÂCHE]           le journal de la dernière, ou de celle indiquée
   remove NOM                retire la fiche et affiche la commande de nettoyage du serveur
   public-key                la clé publique de PXE Tools pour les serveurs distants
+  renew-key                 remplace cette clé et affiche quoi lancer sur chaque serveur
   vault                     lit le mot de passe Vault sur l’entrée standard
 
 Les variables et le mot de passe entrent par l’entrée standard, jamais en argument :
@@ -192,6 +193,22 @@ pub(super) fn execute(
             key if key.is_empty() => return Err("La clé est créée à l’ajout du premier serveur distant.".into()),
             key => format!("{key}\n"),
         },
+        "renew-key" => {
+            let hosts = list(&tx)?;
+            let old = renew_key(&tx, actor)?;
+            let mut shown = String::from(
+                "# Clé remplacée. Gardez ce texte : l’ancienne clé reste autorisée sur chaque serveur\n\
+                 # tant que sa commande n’y a pas été lancée.\n",
+            );
+            for host in &hosts {
+                shown += &format!(
+                    "\n# {name} : lancez ceci sur le serveur, puis « sudo pxe-tools remote prepare {name} » ici.\n{command}",
+                    name = host.name,
+                    command = prepare::revocation(host, &old),
+                );
+            }
+            shown
+        }
         "add" => {
             let identity = arguments.identity()?;
             let port = arguments.take("--port").unwrap_or_else(|| "22".into());
@@ -241,7 +258,7 @@ pub(super) fn execute(
                     pretty(&find(&tx, &host.name)?.describe())
                 }
                 _ => {
-                    let cleanup = prepare::revocation(&tx, &host)?;
+                    let cleanup = prepare::revocation(&host, &super::key::public(&tx)?);
                     remove(&tx, &host, actor)?;
                     format!(
                         "# Fiche retirée. La clé reste autorisée sur le serveur tant que cette commande n’y a pas été lancée.\n{cleanup}"
