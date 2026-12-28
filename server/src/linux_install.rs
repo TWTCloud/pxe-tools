@@ -39,6 +39,8 @@ pub struct Plan {
     pub proxmox_email: String,
     #[serde(default, skip_serializing_if = "Regional::is_default")]
     pub regional: Regional,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ansible: Option<preseed::AnsibleAccess>,
 }
 
 impl Plan {
@@ -83,6 +85,11 @@ impl Plan {
             && self.password_hash.starts_with("$6$")
             && preseed::sanitized_hash(&self.password_hash).is_some()
             && self.regional.refusal().is_none()
+            && self.ansible.as_ref().is_none_or(|access| {
+                !matches!(self.source, Source::Proxmox(_))
+                    && access.valid()
+                    && access.user != self.login
+            })
     }
 
     pub fn configuration(
@@ -104,15 +111,39 @@ impl Plan {
             launcher = launcher.replace("ssh.service", "sshd.service");
         }
         let target = "/etc/systemd/system-generators/pxe-first-boot";
-        let end = format!(
-            "status=$(curl -fsS --connect-timeout 5 --max-time 15 --retry 3 --retry-connrefused \
-             --output /dev/null --write-out '%{{http_code}}' --data 'first_boot=1' \
-             -H 'Authorization: Bearer {token}' \
-             'http://{authority}/api/install-end?mac={machine_mac}&status=success')\n[ \"$status\" = 200 ]"
-        );
-        let save = format!(
+        let rpm = matches!(self.source, Source::Rhel9(_) | Source::Rpm { .. });
+        let mut save = format!(
             "umask 077\nmkdir -p /etc/systemd/system-generators\nprintf '%s' '{}' | base64 -d > {target}\nchmod 0700 {target}",
             STANDARD.encode(launcher)
+        );
+        let mut fingerprint = String::new();
+        if let Some(access) = &self.ansible {
+            let user = &access.user;
+            use std::fmt::Write;
+            write!(
+                save,
+                "\nif id -u {user} >/dev/null 2>&1; then exit 1; fi\n{}\nssh-keygen -A",
+                access.commands("")
+            )
+            .ok()?;
+            if rpm {
+                write!(save, "\nsystemctl enable sshd.service\nrestorecon -RF /home/{user}/.ssh /etc/sudoers.d/{user} /etc/ssh").ok()?;
+            }
+            let chroot = if rpm { "" } else { "chroot /target " };
+            fingerprint = format!(
+                "ssh_key=$({chroot}/usr/bin/ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub)\nssh_fingerprint=$(printf '%s\\n' \"$ssh_key\" | awk '{{print $2}}')\n"
+            );
+        }
+        let fingerprint_arg = if self.ansible.is_some() {
+            " --data-urlencode \"ssh_host_fingerprint=$ssh_fingerprint\""
+        } else {
+            ""
+        };
+        let end = format!(
+            "{fingerprint}status=$(curl -fsS --connect-timeout 5 --max-time 15 --retry 3 --retry-connrefused \
+             --output /dev/null --write-out '%{{http_code}}' --data 'first_boot=1'{fingerprint_arg} \
+             -H 'Authorization: Bearer {token}' \
+             'http://{authority}/api/install-end?mac={machine_mac}&status=success')\n[ \"$status\" = 200 ]"
         );
         match &self.source {
             Source::Proxmox(_) => None,
@@ -123,7 +154,7 @@ impl Plan {
                     STANDARD.encode(&save)
                 );
                 // JSON is valid YAML and safely quotes every value and command.
-                let content = json!({"autoinstall": {
+                let mut content = json!({"autoinstall": {
                     "version": 1,
                     "refresh-installer": {"update": false},
                     "apt": {"geoip": false, "fallback": "offline-install"},
@@ -139,6 +170,11 @@ impl Plan {
                     "late-commands": [["/bin/sh", "-ec", late]],
                     "shutdown": "reboot"
                 }});
+                if self.ansible.is_some() {
+                    content["autoinstall"]["packages"] =
+                        json!(["curl", "sudo", "python3", "iproute2"]);
+                    content["autoinstall"]["user-data"] = json!({"ssh_deletekeys": false});
+                }
                 Some(format!("#cloud-config\n{content}\n"))
             }
             Source::Rhel9(_) | Source::Rpm { .. } => {
@@ -166,10 +202,19 @@ impl Plan {
                         unreachable!("Not a Kickstart installation")
                     }
                 };
+                let (packages, appstream) = match (&self.ansible, &self.source) {
+                    (None, _) => ("", String::new()),
+                    // Le Python d’origine d’Enterprise Linux 8 est trop ancien pour Ansible Core.
+                    (Some(_), Source::Rpm { version, .. }) if version == "8" => (
+                        "\nopenssh-server\nsudo\npython3.11\niproute",
+                        format!("repo --name=pxe-appstream --baseurl={}\n", repo.replacen("/BaseOS/", "/AppStream/", 1)),
+                    ),
+                    (Some(_), _) => ("\nopenssh-server\nsudo\npython3\niproute", String::new()),
+                };
                 Some(format!(
                     "{header}{}\n\
                      network --bootproto=dhcp --device={boot_mac} --activate --hostname={}\n\
-                     url --url={}\nfirstboot --disable\nrootpw --lock\n\
+                     url --url={}\n{appstream}firstboot --disable\nrootpw --lock\n\
                      user --name={} --groups=wheel --iscrypted --password={}\n\
                      cmdline\nreboot\nignoredisk --only-use={disk}\n\
                      clearpart --all --initlabel --drives={disk}\nautopart --type=lvm --nohome\n\
@@ -177,7 +222,7 @@ impl Plan {
                      {signals}\nstep=partitioning_started\n{guard}\n\
                      phase disk-guard success\ncheckpoint info ''\n%end\n\
                      %onerror\n{signals}\nstep=partitioning_started\n{}\nfailed\n%end\n\
-                     %packages\n@^{environment}\ncurl\n%end\n\
+                     %packages\n@^{environment}\ncurl{packages}\n%end\n\
                      %post --erroronfail\n{signals}\nstep=late_command_started\n{}\nset -eu\n\
                      phase late-command running\ncheckpoint info ''\n\
                      {save}\nrestorecon {target}\nphase late-command success\n{end}\n%end\n",
@@ -522,6 +567,7 @@ mod reusable_linux_model {
                 password_hash: hash.to_string(),
                 proxmox_email: String::new(),
                 regional: Regional::default(),
+                ansible: None,
             };
             let answer = plan.configuration(mac, &token, server, 80).unwrap();
             let (guard, finish, save) = match &source {
@@ -602,6 +648,89 @@ mod reusable_linux_model {
     }
 
     #[test]
+    fn each_installer_provisions_the_same_ansible_account_and_reports_its_host_identity() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE settings(key TEXT, value TEXT);
+             INSERT INTO settings(key,value) VALUES ('ansible_enabled','on'),
+             ('ansible_target_user','provisioning'),
+             ('ansible_ssh_pubkey','ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif');",
+        )
+        .unwrap();
+        let mut sources = vec![
+            Source::Ubuntu("24.04".into()),
+            Source::Ubuntu("26.04".into()),
+            Source::Rhel9("https://repo.example.invalid/rhel9".into()),
+        ];
+        sources.extend(
+            ["almalinux", "rocky", "centos", "fedora"].map(|distro| Source::Rpm {
+                distro: distro.into(),
+                version: if distro == "fedora" { "45" } else { "9" }.into(),
+            }),
+        );
+        sources.extend(["almalinux", "rocky"].map(|distro| Source::Rpm {
+            distro: distro.into(),
+            version: "8".into(),
+        }));
+        let mac = "02:00:00:00:00:01";
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        for source in sources {
+            let plan = Plan {
+                source,
+                arch: "amd64".into(),
+                boot_mac: mac.into(),
+                client: Ipv4Addr::new(192, 0, 2, 9),
+                disk: "/dev/sda".into(),
+                serial: "DEMO".into(),
+                identity: String::new(),
+                hostname: "srv-demo".into(),
+                login: "operator".into(),
+                password_hash: "$6$demo$exemple".into(),
+                proxmox_email: String::new(),
+                regional: Regional::default(),
+                ansible: preseed::AnsibleAccess::read(&db).unwrap(),
+            };
+            let answer = plan
+                .configuration(mac, &"a".repeat(64), server, 8080)
+                .unwrap();
+            let (late, save) = if matches!(plan.source, Source::Ubuntu(_)) {
+                let cloud: Value =
+                    serde_json::from_str(answer.strip_prefix("#cloud-config\n").unwrap()).unwrap();
+                assert_eq!(cloud["autoinstall"]["user-data"]["ssh_deletekeys"], false);
+                let late = cloud["autoinstall"]["late-commands"][0][2]
+                    .as_str()
+                    .unwrap();
+                (late.to_owned(), payload(late))
+            } else {
+                let python = match &plan.source {
+                    Source::Rpm { version, .. } if version == "8" => {
+                        assert!(answer.contains("/8/AppStream/x86_64/os"));
+                        "python3.11"
+                    }
+                    _ => "python3",
+                };
+                assert!(answer.contains(&format!("openssh-server\nsudo\n{python}\niproute")));
+                let late = answer
+                    .split_once("%post --erroronfail")
+                    .unwrap()
+                    .1
+                    .to_owned();
+                assert!(late.contains(
+                    "systemctl enable sshd.service\nrestorecon -RF /home/provisioning/.ssh"
+                ));
+                assert!(payload(&late).contains("After=network-online.target sshd.service"));
+                (late.clone(), late)
+            };
+            assert!(late.contains("ssh_host_ed25519_key.pub"));
+            assert!(late.contains(r#"--data-urlencode "ssh_host_fingerprint=$ssh_fingerprint""#));
+            assert!(late.contains("http://192.0.2.1:8080/api/install-end"));
+            assert!(save.contains("/home/provisioning/.ssh/authorized_keys"));
+            assert!(save.contains("visudo -cf /etc/sudoers.d/provisioning"));
+            assert!(payload(&save).contains("os_first_boot&ack=1"));
+        }
+    }
+
+    #[test]
     fn ubuntu_autoinstall() {
         characterize(Source::Ubuntu("24.04".into()));
     }
@@ -638,6 +767,7 @@ mod kickstart {
                 .to_string(),
             proxmox_email: String::new(),
             regional: Regional::default(),
+            ansible: None,
         }
     }
 
@@ -826,6 +956,7 @@ mod disks_without_serial {
                 .to_string(),
             proxmox_email: String::new(),
             regional: Regional::default(),
+            ansible: None,
         }
     }
 

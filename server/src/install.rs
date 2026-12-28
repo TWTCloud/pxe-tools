@@ -335,14 +335,27 @@ pub fn end(
                         .all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
             })
         }) {
-            log_event(
-                &tx,
-                machine.id,
-                "info",
-                &format!("Empreinte SSH déclarée par Debian Installer : {fingerprint}"),
-                None,
-                Some(action.id),
-            )?;
+            let config: Value = serde_json::from_str(machine.config.as_deref().unwrap_or_default())
+                .unwrap_or_default();
+            if config["linux_deployment"].is_object() {
+                log_event(
+                    &tx,
+                    machine.id,
+                    "info",
+                    &format!("Empreinte SSH déclarée par l’installateur : {fingerprint}"),
+                    Some("install_ssh_identity"),
+                    Some(action.id),
+                )?;
+            } else {
+                log_event(
+                    &tx,
+                    machine.id,
+                    "info",
+                    &format!("Empreinte SSH déclarée par Debian Installer : {fingerprint}"),
+                    None,
+                    Some(action.id),
+                )?;
+            }
         }
     }
     tx.commit()?;

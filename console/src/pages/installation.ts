@@ -320,6 +320,7 @@ export function demandeDe(choix: Choix, disque: string, { enTest, redemarrer }: 
       systeme: "linux",
       corps: {
         system: systeme.image.family, image: systeme.image.id, disk: disque, hostname: r.nom, confirm: true,
+        ...(systeme.famille !== "proxmox" ? demandeAnsible(r) : {}),
         ...(modele
           ? { preset: modele.id, ...(modele.remplace ? { replace_image: true } : {}) }
           : systeme.famille === "proxmox"

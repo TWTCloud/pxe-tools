@@ -180,10 +180,15 @@ impl Route {
                         }
                     }
                 }
-                json_reply(
-                    StatusCode::OK,
-                    json!({"items":items, "ready":host.target(db)?.is_some()}),
-                )
+                let unavailable = match host {
+                    Host::Device(id) => applications::machine_unavailable(db, *id)?,
+                    Host::Remote(_) => None,
+                };
+                let mut result = json!({"items":items, "ready":unavailable.is_none() && host.target(db)?.is_some()});
+                if let Some(reason) = unavailable {
+                    result["unavailable"] = json!(reason);
+                }
+                json_reply(StatusCode::OK, result)
             }
             Self::Install(host, Some(selection)) => {
                 if !account.allows(host.permission()) {

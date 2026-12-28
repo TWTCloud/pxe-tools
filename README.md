@@ -53,10 +53,11 @@ and the [Windows Server guide](docs/windows-server.md).
   included in TWT Deploy.
 - Accounts with permissions, API tokens, and OpenID Connect sign-in. OpenID
   Connect is tested with Keycloak only.
-- With the Ansible module, a playbook can run after a Debian or Windows Server
-  installation.
+- With the Ansible module, a playbook can run after installing Debian, Ubuntu,
+  Windows Server, AlmaLinux, Rocky Linux, CentOS Stream, Fedora or RHEL.
 - The source tree includes Ansible installations for Nextcloud, Dolibarr and
-  DocuSeal on Debian 13. [Applications playbook](modules/applications/README.md) ·
+  DocuSeal on Debian 13, Ubuntu 24.04 and 26.04, and Fedora 43 to 45.
+  Fedora uses Podman and Compose from the Fedora repositories. [Applications playbook](modules/applications/README.md) ·
   [Install applications through the API](docs/access-api.md#installer-une-application-par-lapi)
 
 ## Install

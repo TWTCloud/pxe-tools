@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import type { ApplicationCatalogue, ApplicationInstallee, Moi, OptionsInstallation } from "../src/api/types.ts";
 import { preparer } from "./outils/appareils.ts";
-import { ouvrir, sansDebordement } from "./outils/controles.ts";
+import { ouvrir, saisirSecret, sansDebordement } from "./outils/controles.ts";
 import { expect, surveiller, test, type Page } from "./outils/essai.ts";
 import { colle } from "./outils/presse-papiers.ts";
 import { NOM_NON_LOCAL, ouvrirRelais } from "./outils/relais.ts";
@@ -51,6 +51,51 @@ test("l’assistant propose une étape facultative et transmet les champs de l�
   expect(JSON.parse(demandes[0]!)).toMatchObject({ applications: [
     { application: "nextcloud", settings: { hostname: "fichiers.exemple.test", calendar: true, smtp_password: "valeur-fictive" } },
   ] });
+});
+
+test("Ubuntu propose le catalogue et Rocky Linux explique son indisponibilité", async ({ page, serveur }) => {
+  const { id } = await preparer(serveur);
+  const api = "/admin/api/devices/" + id;
+  const raison = "Compose est absent des dépôts officiels. Vous pouvez choisir un playbook Ansible.";
+  await modifierReponse<OptionsInstallation>(page, api + "/install-options", (options) => ({
+    ...options,
+    applications: catalogue,
+    ansible: { mode: "local", playbooks: [] },
+    linux: {
+      images: [
+        { id: "ubuntu-26.04", family: "ubuntu", version: "26.04", applications_unavailable: null },
+        { id: "rocky-10", family: "rocky", version: "10", applications_unavailable: raison },
+      ],
+      models: [],
+    },
+  }));
+  await ouvrir(page, "/appareils/" + id + "/installer", "Installer un système");
+  await page.getByRole("button", { name: /Rocky Linux 10/ }).click();
+  await page.getByRole("button", { name: /nvme0n1/ }).click();
+  await expect(page.getByText(raison)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Vérifier avant d’installer" })).toBeVisible();
+  await page.getByText("Avancé : configuration Ansible").click();
+  await expect(page.getByRole("radio", { name: "Choisir le playbook et les variables" })).toBeVisible();
+
+  await ouvrir(page, "/appareils/" + id + "/installer", "Installer un système");
+  await page.getByRole("button", { name: /Ubuntu.*26\.04/ }).click();
+  await page.getByRole("button", { name: /nvme0n1/ }).click();
+  await expect(page.getByText(raison)).toHaveCount(0);
+  const demandes = await jouer(page, "POST", api + "/install/linux", { action_id: "99" });
+  await saisirSecret(page, "Mot de passe", "test-de-console");
+  await saisirSecret(page, "Le même mot de passe", "test-de-console");
+  await page.getByRole("button", { name: "Continuer" }).click();
+  await page.getByRole("checkbox", { name: "Nextcloud" }).check();
+  await page.getByLabel("Nom d’hôte", { exact: true }).fill("fichiers.exemple.test");
+  await page.getByLabel("Identifiant de connexion").fill("exemple");
+  await page.getByLabel("Nom de la première personne").fill("Compte exemple");
+  await page.getByLabel("Adresse e-mail de la première personne").fill("exemple@exemple.test");
+  await page.getByRole("button", { name: "Vérifier avant d’installer" }).click();
+  await page.getByRole("checkbox", { name: /^J’ai compris que/ }).check();
+  await page.getByRole("button", { name: "Effacer le disque et installer" }).click();
+  await expect.poll(() => demandes.map((body) => JSON.parse(body))).toMatchObject([
+    { image: "ubuntu-26.04", applications: [{ application: "nextcloud" }] },
+  ]);
 });
 
 test("la fiche relit l’étape après une coupure et attend le résultat avant d’annoncer la réussite", async ({ page }) => {

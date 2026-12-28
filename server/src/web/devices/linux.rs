@@ -5,11 +5,12 @@ use crate::{
     catalog, connect, deployment_model,
     disk_identity::SOLE_DISK,
     linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Regional, Source, KEYMAPS, LOCALES},
-    preseed, pxe,
+    preseed, pxe, setting,
     web::{
         admin::escape,
         linux_boot::{self, Entry, RhelRepositories},
         plain,
+        preset_ansible::Override,
         setup::redirect,
         ui::{page, ConsoleSection},
         ErrorBox, Reply,
@@ -335,7 +336,8 @@ pub(in crate::web) fn options(
         .iter()
         .map(|entry| {
             let (family, version) = identity(entry);
-            json!({"id": selector(entry), "family": family, "version": version})
+            json!({"id": selector(entry), "family": family, "version": version,
+                   "applications_unavailable": crate::applications::unavailable(family, version)})
         })
         .collect();
     let models = db
@@ -383,6 +385,8 @@ struct Selection {
     confirm: String,
     #[serde(default)]
     replace_image: String,
+    #[serde(flatten)]
+    ansible: Override,
 }
 
 fn selection(form: &[u8]) -> Option<Selection> {
@@ -454,13 +458,34 @@ fn unreadable(form: &[u8]) -> Refusal {
     Refusal::invalid("", "Le formulaire n’a pas pu être lu. Vérifiez votre saisie.")
 }
 
-pub(in crate::web) fn schedule(
+fn schedule(
     path: &Path,
     id: i64,
     root: &Path,
     repositories: &RhelRepositories,
     form: &[u8],
     username: &str,
+) -> Result<Result<i64, Refusal>, ErrorBox> {
+    schedule_with(
+        path,
+        id,
+        (root, repositories),
+        form,
+        username,
+        None,
+        |_, _| Ok(None),
+    )
+}
+
+/// Keep application registration in the same transaction as the install action.
+pub(in crate::web) fn schedule_with(
+    path: &Path,
+    id: i64,
+    (root, repositories): (&Path, &RhelRepositories),
+    form: &[u8],
+    username: &str,
+    provisioning: Option<(bool, bool)>,
+    attach: impl FnOnce(&rusqlite::Transaction<'_>, i64) -> Result<Option<Refusal>, ErrorBox>,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
     let Some(input) = selection(form) else {
         return Ok(Err(unreadable(form)));
@@ -594,6 +619,73 @@ pub(in crate::web) fn schedule(
         let hash = preseed::hash_installation_password(&input.password)?;
         (login, hash, email, regional)
     };
+    let mut snapshot = json!({"distro": distro, "version_full": version, "hostname": hostname,
+                              "network_mode": "dhcp"});
+    let mut ansible = None;
+    if let Some((can_ansible, applications)) = provisioning {
+        if applications {
+            if let Some(reason) = crate::applications::unavailable(distro, version) {
+                return Ok(Err(Refusal::invalid("applications", reason)));
+            }
+        }
+        if distro == "proxmox" {
+            if !input.ansible.ansible_mode.is_empty()
+                || !input.ansible.ansible_role.is_empty()
+                || !input.ansible.ansible_extra_vars.is_empty()
+            {
+                return Ok(Err(Refusal::invalid(
+                    "ansible_role",
+                    "Le playbook après installation n’est pas disponible pour Proxmox VE.",
+                )));
+            }
+        } else {
+            let enabled = setting(&tx, "ansible_enabled")? == "on";
+            if let Some(preset) = preset.filter(|_| enabled) {
+                let (role, vars): (Option<String>, Option<String>) = tx.query_row(
+                    "SELECT ansible_role,ansible_extra_vars FROM presets WHERE id=?1",
+                    [preset],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                snapshot["ansible_role"] = json!(role);
+                snapshot["ansible_extra_vars"] = json!(vars);
+            }
+            if let Err(error) = input.ansible.apply(&tx, &mut snapshot, can_ansible) {
+                return Ok(Err(Refusal::invalid("ansible_role", error.to_string())));
+            }
+            let role = snapshot["ansible_role"]
+                .as_str()
+                .is_some_and(|role| !role.trim().is_empty());
+            if role {
+                if !super::approved_sources::variables_approved(&tx, &snapshot)? {
+                    return Ok(Err(Refusal::conflict(
+                        "ansible_role",
+                        super::approved_sources::VARIABLES_REFUSED,
+                    )));
+                }
+                if let Err(error) = super::approved_sources::selected(&tx, &snapshot) {
+                    return Ok(Err(Refusal::conflict("ansible_role", error.to_string())));
+                }
+            }
+            if role || applications {
+                let field = if role { "ansible_role" } else { "applications" };
+                ansible = match preseed::AnsibleAccess::read(&tx) {
+                    Ok(Some(access)) if access.user == login => return Ok(Err(Refusal::invalid(
+                        "login", "Choisissez un compte administrateur différent du compte technique Ansible.",
+                    ))),
+                    Ok(Some(access)) => Some(access),
+                    Err(preseed::ProfileError::Db(error)) => return Err(error.into()),
+                    Ok(None) | Err(preseed::ProfileError::Invalid(_)) => return Ok(Err(Refusal::invalid(
+                        field, "Configurez la clé publique et le compte technique du module Ansible.",
+                    ))),
+                };
+            }
+        }
+    } else if !input.ansible.ansible_mode.is_empty()
+        || !input.ansible.ansible_role.is_empty()
+        || !input.ansible.ansible_extra_vars.is_empty()
+    {
+        return Ok(Err(unreadable(form)));
+    }
     let plan = Plan {
         source: entry.source.clone(),
         arch: arch.into(),
@@ -608,13 +700,16 @@ pub(in crate::web) fn schedule(
         proxmox_email: email,
         // Ubuntu et Proxmox VE ne passent pas par un Kickstart : leur réponse ignore ces choix.
         regional: if deployment_model::kickstart(distro) { regional } else { Regional::default() },
+        ansible,
     };
     if !plan.valid() {
         return Ok(Err(Refusal::invalid("", "Ces paramètres d’installation ne conviennent pas. Vérifiez l’image, le disque et le modèle.")));
     }
-    let snapshot = json!({"distro": distro, "version_full": version, "hostname": plan.hostname,
-                          "network_mode": "dhcp", "linux_deployment": plan});
+    snapshot["linux_deployment"] = json!(plan);
     let action = record_plan(&tx, id, username, preset, snapshot, None, false)?;
+    if let Some(refusal) = attach(&tx, action)? {
+        return Ok(Err(refusal));
+    }
     tx.commit()?;
     Ok(Ok(action))
 }
@@ -801,6 +896,77 @@ mod tests {
                 .unwrap();
             let plan = &serde_json::from_str::<Value>(&stored).unwrap()["linux_deployment"];
             assert_eq!(&plan["regional"], expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn the_console_schedules_ansible_on_rpm_and_rolls_back_rejected_applications() {
+        for (distro, version, with_app, authorized, attach_error, expected) in [
+            ("fedora", "45", true, true, false, None),
+            ("fedora", "45", true, true, true, Some("applications")),
+            ("rocky", "9", true, true, false, Some("applications")),
+            ("rocky", "9", false, false, false, Some("ansible_role")),
+            ("rocky", "9", false, true, false, None),
+        ] {
+            let file = DatabaseFile::new(&format!(
+                "{SEED} INSERT INTO os_images(distro,version,version_full,arch,enabled,status)
+                   VALUES('{distro}','{version}','{version}','amd64',1,'downloaded');
+                 INSERT INTO settings(key,value) VALUES ('ansible_enabled','on'),
+                   ('ansible_ssh_pubkey','ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif');"
+            ));
+            let media = Media::new().rpm(distro, version, CERTIFICATE);
+            let image = format!("{distro}-{version}");
+            let form = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("image", image.as_str()),
+                    ("disk", "/dev/sda:DEMO-01"),
+                    ("hostname", "srv-demo"),
+                    ("login", "operator"),
+                    ("password", "phrase-de-demo"),
+                    ("password_confirm", "phrase-de-demo"),
+                    ("confirm", "yes"),
+                    ("ansible_mode", if with_app { "" } else { "override" }),
+                    ("ansible_role", if with_app { "" } else { "site" }),
+                ])
+                .finish();
+            let mut attached = false;
+            let result = schedule_with(
+                &file.0,
+                7,
+                (&media.0, &RhelRepositories::default()),
+                form.as_bytes(),
+                "operator",
+                Some((authorized, with_app)),
+                |_, _| {
+                    attached = with_app;
+                    Ok(attach_error.then(|| Refusal::invalid("applications", "Réglage refusé.")))
+                },
+            )
+            .unwrap();
+            let db = file.open();
+            if let Some(field) = expected {
+                assert_eq!(result.err().unwrap().field, field, "{distro}");
+                assert_eq!(
+                    db.query_row("SELECT count(*) FROM actions", [], |row| row
+                        .get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+                assert_eq!(attached, attach_error);
+            } else {
+                assert!(result.is_ok(), "{distro}");
+                assert_eq!(attached, with_app);
+                let config: String = db
+                    .query_row(
+                        "SELECT install_config_json FROM machines WHERE id=7",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let config: Value = serde_json::from_str(&config).unwrap();
+                assert_eq!(config["ansible_role"], if with_app { Value::Null } else { json!("site") });
+                assert_eq!(config["linux_deployment"]["ansible"]["user"], "ansible");
+            }
         }
     }
 

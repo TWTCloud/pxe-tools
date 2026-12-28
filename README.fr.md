@@ -55,10 +55,12 @@ et le [guide Windows Server](docs/windows-server.md).
   inclus dans TWT Deploy.
 - Comptes avec droits, jetons d’API et connexion OpenID Connect. OpenID Connect
   est essayé avec Keycloak seulement.
-- Avec le module Ansible, un playbook peut s’exécuter après une installation de
-  Debian ou de Windows Server.
+- Avec le module Ansible, un playbook peut s’exécuter après l’installation de
+  Debian, Ubuntu, Windows Server, AlmaLinux, Rocky Linux, CentOS Stream,
+  Fedora ou RHEL.
 - Le dépôt fournit des installations Ansible de Nextcloud, Dolibarr et
-  DocuSeal sur Debian 13. [Exécuter le playbook](modules/applications/README.md) ·
+  DocuSeal sur Debian 13, Ubuntu 24.04 et 26.04, et Fedora 43 à 45.
+  Fedora utilise Podman et Compose des dépôts Fedora. [Exécuter le playbook](modules/applications/README.md) ·
   [Installer les applications par l’API](docs/access-api.md#installer-une-application-par-lapi)
 
 ## Installation

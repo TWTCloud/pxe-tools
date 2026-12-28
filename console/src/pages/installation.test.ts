@@ -114,3 +114,17 @@ test("la_verification_ne_repete_ni_mot_de_passe_ni_mandataire", () => {
     { libelle: "Proxy", valeur: "Défini" },
   ]);
 });
+
+test("Ubuntu et Kickstart transmettent le choix Ansible", () => {
+  for (const famille of ["ubuntu", "fedora", "rocky", "proxmox"] as const) {
+    const systeme = {
+      type: "linux", famille, cle: famille, nom: famille,
+      image: { id: famille, family: famille, version: "exemple" },
+    } as const;
+    const reglages = { ...reglagesInitiaux("srv-exemple", []), ansible: "override", playbook: "site" } as const;
+    const demande = demandeDe({ systeme, reglages, modele: undefined }, "/dev/sda:DEMO", { enTest: false, redemarrer: false });
+    expect(demande.corps).toMatchObject({ system: famille });
+    if (famille === "proxmox") expect(demande.corps).not.toHaveProperty("ansible_role");
+    else expect(demande.corps).toMatchObject({ ansible_mode: "override", ansible_role: "site" });
+  }
+});

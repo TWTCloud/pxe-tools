@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 NATIVE = ROOT / 'packaging/native'
@@ -64,6 +64,47 @@ class Engine(unittest.TestCase):
             db.execute("UPDATE installations SET ansible_status='failed'")
         with self.assertRaisesRegex(worker.RemoteRefused, 'configuration Ansible'), worker.application_machine_session(job):
             pass
+
+    def test_new_linux_installer_binds_personal_ansible_to_the_first_boot_and_snapshotted_account(self):
+        fingerprint = 'SHA256:' + 'B' * 43
+        with worker.db_connect() as db:
+            db.execute("UPDATE machines SET install_config_json=?",
+                       (json.dumps({'linux_deployment': {'ansible': {'user': 'pxe-test'}}}),))
+            db.execute("UPDATE installations SET ansible_status='running'")
+            db.execute("UPDATE actions SET status='running'")
+            db.execute("INSERT INTO machine_events(machine_id,action_id,level,checkpoint,message) "
+                       "VALUES (7,8,'info','install_ssh_identity',?)",
+                       (f'Empreinte SSH déclarée par l’installateur : {fingerprint}',))
+        with patch.object(worker, 'ansible_execution_identity', return_value=(1, 1, {})), \
+                patch.object(remote_hosts, 'accepted_key', return_value=(fingerprint, 'retained-key')) as scan, \
+                patch.object(subprocess, 'run', return_value=Mock(stdout='fixture-key')), \
+                patch.object(remote_hosts, 'session') as opened:
+            with self.assertRaisesRegex(worker.RemoteRefused, 'premier démarrage'), \
+                    worker.machine_session(7, 8, hostname='demo', installing=True):
+                pass
+            scan.assert_not_called()
+            with worker.db_connect() as db:
+                db.execute("INSERT INTO machine_events(machine_id,action_id,level,checkpoint,message) "
+                           "VALUES (7,8,'info','os_first_boot',?)",
+                           ('checkpoint:os_first_boot {"ip":"192.0.2.10","_observed_remote_ip":"192.0.2.7"}',))
+            with worker.machine_session(7, 8, hostname='demo', installing=True):
+                pass
+            host = scan.call_args.args[0]
+            self.assertEqual((host['name'], host['account'], host['address'], host['fingerprint']),
+                             ('demo', 'pxe-test', '192.0.2.7', fingerprint))
+            opened.assert_called_once()
+
+    def test_linux_redeployment_reuses_the_identity_of_the_last_installation(self):
+        with worker.db_connect() as db:
+            db.execute("UPDATE machines SET hostname='srv-demo',install_config_json=?",
+                       (json.dumps({'ansible_role': 'base', 'linux_deployment': {}}),))
+        opened = object()
+        with (patch.object(worker, 'machine_session', return_value=contextlib.nullcontext(opened)) as session,
+              patch.object(worker, 'update_init_job'),
+              patch.object(worker, 'run_standalone_playbook') as run):
+            worker.run_ansible_redeploy_job({'id': 10, 'job_type': 'machine:ansible_redeploy:7'})
+            session.assert_called_once_with(7, 8, hostname='srv-demo')
+            self.assertIs(run.call_args.kwargs['remote'], opened)
 
     def test_a_remote_request_cannot_follow_a_changed_identity(self):
         with patch.object(remote_hosts, 'accepted_key') as scan:

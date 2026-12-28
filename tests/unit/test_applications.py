@@ -32,15 +32,14 @@ def definitions():
 
 
 class Catalogue(unittest.TestCase):
-    def test_docker_cli_is_explicit_in_the_playbook_and_ci_image(self):
+    def test_the_playbook_names_the_docker_client_instead_of_relying_on_recommendations(self):
         playbook = yaml.safe_load((MODULE / 'applications.yml').read_text())
         apt = next(task['ansible.builtin.apt'] for task in playbook[0]['tasks'] if 'ansible.builtin.apt' in task)
-        dockerfile = (MODULE.parents[1] / 'tests/ci/applications.Dockerfile').read_text().replace('\\\n', ' ')
-        install = re.search(r'apt-get install ([^&]+)', dockerfile)[1].split()
-        self.assertIn('--no-install-recommends', install)
-        for package in ('docker.io', 'docker-cli', 'docker-compose'):
-            self.assertIn(package, apt['name'])
-            self.assertIn(package, install)
+        for package in ('docker.io', 'docker-cli', 'docker-compose', 'docker-compose-v2'):
+            self.assertIn(f"'{package}'", apt['name'])
+        dockerfile = (MODULE.parents[1] / 'tests/ci/applications.Dockerfile').read_text()
+        self.assertIn('APT::Install-Recommends "false";', dockerfile)
+        self.assertNotIn('docker.io', dockerfile)
 
     def test_schema_and_negative_examples(self):
         schema = json.loads((MODULE / 'application.schema.json').read_text())
@@ -175,7 +174,7 @@ class Deployment(unittest.TestCase):
             runtime.facade({'mode': 'lan', 'bind': '0.0.0.0'})
         self.assertFalse(runtime.hostname('name.example.test\nrespond 200'))
         front = edge.Edge(self.root)
-        with patch.object(edge, 'run') as docker, patch.object(edge, 'compose'):
+        with patch.object(edge, 'run') as docker, patch.object(edge, 'start_services'):
             docker.return_value.returncode = 0
             front.ensure(local, dict(definitions())['docuseal']['images']['caddy'])
         runtime.save(front.index, routes)
@@ -262,6 +261,35 @@ class Deployment(unittest.TestCase):
             self.assertIn(snippet, log)
         for secret in (db_password, admin_password, smtp_password, quote(db_password, safe='')):
             self.assertNotIn(secret, log)
+
+    def test_fedora_uses_shared_labels_and_qualified_image_names(self):
+        image = 'postgres:17@sha256:' + 'a' * 64
+        with patch.object(runtime, 'ENGINE', 'podman'):
+            service = runtime.service(image, ['./data:/data', './support:/support:ro'])
+        self.assertEqual(service['image'], 'docker.io/library/' + image)
+        self.assertEqual(service['volumes'], ['./data:/data:z', './support:/support:ro,z'])
+        self.assertEqual(runtime.service(image, ['./data:/data'])['volumes'], ['./data:/data'])
+
+    def test_podman_waits_for_each_base_service_to_be_healthy(self):
+        events = []
+        states = [dict(Running=True, Health={'Status': health}) for health in ['starting', 'healthy', 'healthy']]
+
+        def inspect(command):
+            events.append(command)
+            return Mock(stdout=json.dumps([{'State': states.pop(0)}]))
+
+        def check_twice(probe, *_):
+            self.assertFalse(probe())
+            self.assertTrue(probe())
+
+        with (patch.object(runtime, 'ENGINE', 'podman'),
+              patch.object(runtime, 'compose', return_value=Mock(stdout='test-container')) as compose,
+              patch.object(runtime, 'run', side_effect=inspect),
+              patch.object(runtime, 'wait_for', side_effect=check_twice)):
+            runtime.start_services(self.root, 'test', 15, 'db', 'cache')
+        self.assertEqual(compose.call_args_list[0].args, (self.root, 'test', 'up', '-d', 'db', 'cache'))
+        self.assertEqual([call.args[-1] for call in compose.call_args_list[1:]], ['db', 'db', 'cache'])
+        self.assertEqual(events, [['podman', 'inspect', 'test-container']] * 3)
 
     def test_smtp_and_company_settings_reach_the_official_images(self):
         for app_id, address, sender in [('nextcloud', 'SMTP_HOST', 'MAIL_FROM_ADDRESS'),

@@ -1,8 +1,12 @@
 # Applications fournies par TWT Deploy
 
 Vous pouvez exécuter ce module depuis les sources avec Ansible Core. Ciblez
-une seule Debian 13 amd64 ou arm64 et utilisez un compte qui peut devenir
-root. Le module installe Docker et Compose depuis les dépôts Debian.
+une seule machine amd64 ou arm64 et utilisez un compte qui peut devenir root.
+Le module installe Docker et Compose sur Debian 13 et Ubuntu 24.04 ou 26.04.
+Sur Fedora 43 à 45, il utilise Podman et Compose des dépôts Fedora, avec SELinux
+et l’étiquetage des dossiers montés. Sur AlmaLinux, Rocky Linux, CentOS Stream
+et RHEL, vous pouvez programmer un playbook personnel après l’installation.
+L’assistant y indique pourquoi le catalogue d’applications est indisponible.
 
 ## Demander une action
 

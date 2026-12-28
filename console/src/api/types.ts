@@ -609,6 +609,7 @@ export interface ModeleDepart extends ModeleDebian {
 }
 
 export interface ImageLinux {
+  applications_unavailable?: string | null;
   id: string;
   family: Famille;
   version: string;
@@ -816,6 +817,10 @@ export interface NouveauModele {
 }
 
 export interface InstallationLinux {
+  applications?: SaisieApplication[];
+  ansible_mode?: ModeAnsible;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
   system?: string;
   preset?: string;
   image: string;
@@ -1727,6 +1732,7 @@ export interface ApplicationInstallee {
 
 export type CibleApplication = "devices" | "remote-hosts";
 export interface ApplicationsCible {
+  unavailable?: string | null;
   items: ApplicationInstallee[];
   ready: boolean;
 }

@@ -179,7 +179,8 @@ fn reply(status: u16, body: impl Into<String>) -> HttpResponse {
     response(status, TEXT, body).with_header(header("Cache-Control", "no-store"))
 }
 
-enum ProfileError {
+#[derive(Debug)]
+pub(crate) enum ProfileError {
     Invalid(&'static str),
     Db(rusqlite::Error),
 }
@@ -219,7 +220,7 @@ struct Profile {
     root_hash: String,
     user_keys: Vec<String>,
     remote_keys: Vec<String>,
-    ansible: Option<(String, String)>,
+    ansible: Option<AnsibleAccess>,
     advanced: Value,
 }
 
@@ -337,30 +338,12 @@ impl Profile {
                 .then(|| url.to_owned())
             })
             .collect();
-        let ansible_requested = (applications
+        let requested = applications
             || config["ansible_role"]
                 .as_str()
-                .is_some_and(|role| !php_trim(role).is_empty()))
-            && setting(db, "ansible_enabled")? == "on";
-        let ansible = if ansible_requested {
-            let key = setting(db, "ansible_ssh_pubkey")?;
-            let key = php_trim(&key);
-            if !key.is_empty() && !public_key(key) {
-                return Err(invalid("clé publique du module Ansible invalide."));
-            }
-            let technical = setting(db, "ansible_target_user")?;
-            let technical = php_trim(&technical);
-            let technical = if technical.is_empty() {
-                "ansible"
-            } else {
-                technical
-            };
-            if !technical_account(technical) {
-                return Err(invalid(
-                    "nom du compte technique du module Ansible invalide.",
-                ));
-            }
-            (!key.is_empty()).then(|| (technical.to_owned(), key.to_owned()))
+                .is_some_and(|role| !php_trim(role).is_empty());
+        let ansible = if requested {
+            AnsibleAccess::read(db)?
         } else {
             None
         };
@@ -503,23 +486,10 @@ impl Profile {
     }
 
     fn append_accounts(&self, late: &mut Vec<String>) {
-        if let Some((user, key)) = &self.ansible {
-            late.push(format!("in-target /usr/sbin/groupadd -f {user}"));
-            late.push(format!("in-target /usr/bin/id -u {user} >/dev/null 2>&1 || in-target /usr/sbin/useradd -m -s /bin/bash -g {user} -G sudo {user}"));
-            let file = format!("/home/{user}/.ssh/authorized_keys");
+        if let Some(access) = &self.ansible {
             late.push(format!(
-                "in-target /usr/bin/install -d -m 0700 -o {user} -g {user} /home/{user}/.ssh"
-            ));
-            late.push(write_target(&file, format!("{key}\n")));
-            late.push(format!("in-target /bin/chown {user}:{user} {file}"));
-            late.push(format!("in-target /bin/chmod 0600 {file}"));
-            late.push(write_target(
-                &format!("/etc/sudoers.d/{user}"),
-                format!("{user} ALL=(ALL) NOPASSWD:ALL\n"),
-            ));
-            late.push(format!("in-target /bin/chmod 0440 /etc/sudoers.d/{user}"));
-            late.push(format!(
-                "in-target /usr/sbin/visudo -cf /etc/sudoers.d/{user}"
+                "in-target /bin/sh -ec '{}' || exit 1",
+                access.commands(" -G sudo")
             ));
         }
         let user = &self.user;
@@ -905,6 +875,59 @@ fn valid_disk(path: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
     })
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub(crate) struct AnsibleAccess {
+    pub(crate) user: String,
+    key: String,
+}
+
+impl AnsibleAccess {
+    pub(crate) fn read(db: &Connection) -> Result<Option<Self>, ProfileError> {
+        if setting(db, "ansible_enabled")? != "on" {
+            return Ok(None);
+        }
+        let key = setting(db, "ansible_ssh_pubkey")?;
+        let key = php_trim(&key);
+        let user = setting(db, "ansible_target_user")?;
+        let user = match php_trim(&user) {
+            "" => "ansible",
+            user => user,
+        };
+        if !technical_account(user) {
+            return Err(ProfileError::Invalid(
+                "nom du compte technique du module Ansible invalide.",
+            ));
+        }
+        if !key.is_empty() && !public_key(key) {
+            return Err(ProfileError::Invalid(
+                "clé publique du module Ansible invalide.",
+            ));
+        }
+        Ok((!key.is_empty()).then(|| Self {
+            user: user.into(),
+            key: key.into(),
+        }))
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        technical_account(&self.user) && public_key(&self.key)
+    }
+
+    pub(crate) fn commands(&self, groups: &str) -> String {
+        let user = &self.user;
+        let key = STANDARD.encode(format!("{}\n", self.key));
+        let sudoers = STANDARD.encode(format!("{user} ALL=(ALL) NOPASSWD:ALL\n"));
+        format!(
+            "umask 077; /usr/sbin/groupadd -f {user}; id -u {user} >/dev/null 2>&1 || /usr/sbin/useradd -m -s /bin/bash -g {user}{groups} {user}; \
+             install -d -m 0700 -o {user} -g {user} /home/{user}/.ssh; \
+             echo {key} | base64 -d > /home/{user}/.ssh/authorized_keys; \
+             chown {user}:{user} /home/{user}/.ssh/authorized_keys; chmod 0600 /home/{user}/.ssh/authorized_keys; \
+             echo {sudoers} | base64 -d > /etc/sudoers.d/{user}; chmod 0440 /etc/sudoers.d/{user}; \
+             /usr/sbin/visudo -cf /etc/sudoers.d/{user}"
+        )
+    }
 }
 
 pub(crate) fn public_key(key: &str) -> bool {

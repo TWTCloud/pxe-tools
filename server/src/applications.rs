@@ -85,10 +85,67 @@ impl std::fmt::Display for Invalid {
 
 impl Error for Invalid {}
 
+pub(crate) fn unavailable(distro: &str, version: &str) -> Option<&'static str> {
+    let systems: Value = serde_json::from_str(include_str!(
+        "../../modules/applications/application.schema.json"
+    ))
+    .expect("compiled applications systems");
+    if systems["x-supported-systems"][distro]
+        .as_array()
+        .is_some_and(|versions| {
+            versions.iter().filter_map(Value::as_str).any(|base| {
+                version == base
+                    || (distro == "ubuntu"
+                        && version
+                            .strip_prefix(base)
+                            .is_some_and(|suffix| suffix.starts_with('.')))
+            })
+        })
+    {
+        return None;
+    }
+    Some(match distro {
+        "almalinux" | "rocky" | "centos" | "rhel" =>
+            "Compose n’est pas fourni avec Docker ou Podman dans les dépôts officiels de ce système. Vous pouvez choisir un playbook Ansible.",
+        "ubuntu" => "Les applications demandent Ubuntu 24.04 ou 26.04. Vous pouvez choisir un playbook Ansible.",
+        "fedora" => "Le module Applications prend en charge les paquets Podman et Compose de Fedora 43 à 45. Vous pouvez choisir un playbook Ansible.",
+        _ => "Le module Applications ne prend pas en charge ce système.",
+    })
+}
+
+pub(crate) fn machine_unavailable(
+    db: &Connection,
+    id: i64,
+) -> rusqlite::Result<Option<&'static str>> {
+    let config: Option<String> = db
+        .query_row(
+            "SELECT install_config_json FROM machines WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let config: Value = config
+        .as_deref()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
+    let version = config["version_full"].as_str().unwrap_or_default();
+    Ok(match config["distro"].as_str() {
+        Some("trixie") | None => None,
+        Some("debian") => unavailable("debian", version.split('.').next().unwrap_or_default()),
+        Some(distro) => unavailable(distro, version),
+    })
+}
+
 /// The caller may queue applications in the same transaction as the OS installation.
 pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) -> Outcome<i64> {
     if setting(tx, "ansible_enabled")? != "on" {
         return Err("Activez le module Ansible avant de programmer une application.".into());
+    }
+    if let Target::Machine { id, .. } = request.target {
+        if let Some(reason) = machine_unavailable(tx, id)? {
+            return Err(Invalid("applications", reason).into());
+        }
     }
     let manifest = catalogue(root)?
         .into_iter()

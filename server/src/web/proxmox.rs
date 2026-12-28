@@ -427,6 +427,7 @@ mod tests {
             password_hash: "empreinte".into(),
             proxmox_email: "admin@example.test".into(),
             regional: Default::default(),
+            ansible: None,
         };
         let serial = "[Dd][Ee][Mm][Oo]-01";
         assert_eq!(

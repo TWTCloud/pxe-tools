@@ -4,17 +4,21 @@
   gather_facts: true
   gather_subset: [min]
   become: true
+  vars:
+    supported_systems: "{{ (lookup('ansible.builtin.file', playbook_dir + '/application.schema.json') | from_json)['x-supported-systems'] }}"
+    system_id: "{{ ansible_facts.distribution | lower }}"
+    system_version: "{{ ansible_facts.distribution_version if system_id == 'ubuntu' else ansible_facts.distribution_major_version }}"
   tasks:
     - name: Vérifier la cible et les chemins du contrôleur
       ansible.builtin.assert:
         that:
           - ansible_play_hosts_all | length == 1
           - not ansible_check_mode
-          - ansible_facts.distribution == 'Debian'
-          - ansible_facts.distribution_major_version == '13'
+          - system_version | string in supported_systems.get(system_id, [])
           - ansible_facts.architecture in ['x86_64', 'aarch64']
           - applications_request is defined and applications_request is match('^/')
           - applications_result is defined and applications_result is match('^/')
+        fail_msg: Vérifiez les chemins et la cible. Les applications demandent un moteur et Compose des dépôts officiels d’un système pris en charge.
 
     - name: Examiner la demande et la destination sur le contrôleur
       become: false
@@ -39,18 +43,37 @@
           - not application_io.results[1].stat.exists
         fail_msg: Fournissez une demande JSON à droits 0600 et un nouveau chemin de résultat.
 
-    - name: Installer Docker et Compose depuis Debian
+    - name: Installer Docker et Compose depuis Debian ou Ubuntu
+      when: system_id in ['debian', 'ubuntu']
       ansible.builtin.apt:
-        name: [ca-certificates, docker.io, docker-cli, docker-compose]
+        name: >-
+          {{ ['ca-certificates', 'docker.io'] +
+             (['docker-compose-v2'] if system_id == 'ubuntu' else ['docker-cli', 'docker-compose']) }}
         state: present
         update_cache: true
         cache_valid_time: 3600
 
-    - name: Activer le démarrage de Docker
+    - name: Installer Podman et Compose depuis les dépôts Fedora
+      when: system_id == 'fedora'
+      ansible.builtin.dnf:
+        name: [ca-certificates, podman, podman-compose]
+        disablerepo: ['*']
+        enablerepo: [fedora, updates]
+        state: present
+
+    - name: Vérifier la provenance des paquets Fedora installés
+      when: system_id == 'fedora'
+      ansible.builtin.command:
+        argv: [rpm, -q, --queryformat, '%{VENDOR}\n', podman, podman-compose]
+      changed_when: false
+      register: application_packages
+      failed_when: application_packages.rc != 0 or application_packages.stdout_lines != ['Fedora Project', 'Fedora Project']
+
+    - name: Activer le redémarrage des conteneurs
       ansible.builtin.systemd_service:
-        name: docker.service
+        name: "{{ 'podman-restart.service' if system_id == 'fedora' else 'docker.service' }}"
         enabled: true
-        state: started
+        state: "{{ 'started' if system_id != 'fedora' else omit }}"
 
     - name: Préparer le dossier privé de l’opération
       ansible.builtin.tempfile:
@@ -83,6 +106,8 @@
             msg: "{{ application_work.path }}/progress.jsonl"
 
         - name: Appliquer l’action
+          environment:
+            PXE_APPLICATIONS_RUNTIME: "{{ system_id }}"
           no_log: true
           changed_when: false
           failed_when: false

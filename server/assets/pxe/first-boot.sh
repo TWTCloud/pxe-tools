@@ -5,7 +5,7 @@ if [ "$1" != --notify ]; then
     mkdir -p "$1/multi-user.target.wants"
     cat > "$1/pxe-first-boot.service" <<'UNIT'
 [Unit]
-Description=Signaler le premier démarrage à PXE Tools
+Description=Signaler le premier démarrage à TWT Deploy
 After=network-online.target ssh.service
 Wants=network-online.target ssh.service
 ConditionPathExists=/etc/systemd/system-generators/pxe-first-boot
@@ -42,5 +42,5 @@ while [ "$attempt" -le 12 ]; do
     [ "$attempt" -eq 12 ] || sleep 5
     attempt=$((attempt + 1))
 done
-printf '%s\n' 'PXE Tools : signal de premier démarrage sans accusé de réception.' >&2
+printf '%s\n' 'TWT Deploy : signal de premier démarrage sans accusé de réception.' >&2
 exit 1

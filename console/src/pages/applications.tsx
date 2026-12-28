@@ -103,20 +103,20 @@ const COMMANDES: Record<CommandeApplication, string> = {
   restore: "Restaurer", remove: "Retirer", retry: "Relancer l’installation",
 };
 
-export function ApplicationsCible({ cible, id, compatible = true }: { cible: CibleApplication; id: string; compatible?: boolean }) {
+export function ApplicationsCible({ cible, id }: { cible: CibleApplication; id: string }) {
   const moi = useMoi();
   const lecture = useCallback(() => source.applications(cible, id), [cible, id]);
   const { donnees, erreur } = useLecture(lecture, 5000);
   const [ajouter, setAjouter] = useState(false);
   const write = peut(moi, "applications.write");
   return (
-    <Carte titre="Applications" commande={write && compatible && donnees?.ready &&
+    <Carte titre="Applications" commande={write && donnees?.ready &&
       <Button size="sm" variant="secondary" onClick={() => setAjouter(!ajouter)}>{ajouter ? "Annuler" : "Ajouter"}</Button>}>
       {!donnees ? <Attente erreur={erreur} /> : (
         <div className="flex min-w-0 flex-col gap-4">
           {erreur && <Banner variant="alert" title="Les applications n’ont pas pu être actualisées" description={erreur.message} />}
           {ajouter && donnees.ready && <AjouterApplication cible={cible} id={id} exclues={donnees.items.map((a) => a.application)} fermer={() => setAjouter(false)} />}
-          {donnees.items.length === 0 && !ajouter && <p className="m-0 text-sm text-kumo-subtle">Aucune application sur cette cible.</p>}
+          {donnees.items.length === 0 && !ajouter && <p className="m-0 text-sm text-kumo-subtle">{donnees.unavailable ?? "Aucune application sur cette cible."}</p>}
           {donnees.items.map((app) => <FicheApplication key={app.id} app={app} disponible={donnees.ready && !erreur} />)}
         </div>
       )}

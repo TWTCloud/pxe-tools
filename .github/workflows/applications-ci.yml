@@ -28,11 +28,12 @@ defaults:
 
 jobs:
   applications:
-    name: ${{ matrix.application }} · ${{ matrix.runner }}
+    name: ${{ matrix.system }} · ${{ matrix.application }} · ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        system: ['debian:13', 'ubuntu:24.04', 'ubuntu:26.04', 'fedora:43', 'fedora:44', 'fedora:45']
         application: [nextcloud, dolibarr, docuseal]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -41,8 +42,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Préparer Debian 13
-        run: docker build --tag pxe-tools-applications-ci --file tests/ci/applications.Dockerfile tests/ci
+      - name: Préparer le système
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          docker build --build-arg "BASE=$SYSTEM" --tag pxe-tools-applications-ci \
+            --file tests/ci/applications.Dockerfile tests/ci
       - name: Vérifier le contrat et le playbook
         run: |
           docker run --rm --network none --volume "$GITHUB_WORKSPACE:/source:ro" --workdir /source \
@@ -50,14 +55,14 @@ jobs:
               python3 -B tests/unit/test_applications.py
               ansible-playbook -i localhost, --syntax-check modules/applications/applications.yml
             '
-      - name: Essayer le cycle complet et restaurer sur une Debian neuve
+      - name: Essayer le cycle complet et restaurer sur un système neuf
         env:
           APPLICATION: ${{ matrix.application }}
         run: |
           set -euo pipefail
           start_machine() {
             docker run --detach --rm --name "$1" --privileged --cgroupns=private \
-              --tmpfs /run --tmpfs /run/lock --tmpfs /tmp --volume /var/lib/docker \
+              --tmpfs /run --tmpfs /run/lock --tmpfs /tmp --volume /var/lib/docker --volume /var/lib/containers \
               --volume "$GITHUB_WORKSPACE:/source:ro" pxe-tools-applications-ci \
               /lib/systemd/systemd --unit=basic.target
             for attempt in {1..30}; do

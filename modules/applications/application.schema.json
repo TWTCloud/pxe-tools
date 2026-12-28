@@ -1,4 +1,9 @@
 {
+  "x-supported-systems": {
+    "debian": ["13"],
+    "ubuntu": ["24.04", "26.04"],
+    "fedora": ["43", "44", "45"]
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "additionalProperties": false,

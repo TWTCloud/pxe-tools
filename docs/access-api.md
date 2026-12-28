@@ -274,7 +274,7 @@ curl -sS -H "Authorization: Bearer $JETON" "$PXE/api/v1/remote-hosts/3/runs/58"
 
 ## Installer une application par l’API
 
-Installez le paquet facultatif `pxe-tools-applications` correspondant à votre version de TWT Deploy et activez le module Ansible système. La cible est une Debian 13 compatible, déjà installée par TWT Deploy avec son accès Ansible, ou un serveur distant déjà vérifié. Le catalogue et les playbooks fournis sont vérifiés par TWT Deploy. Leurs champs et leurs tailles conseillées sont accessibles par `GET /api/v1/applications`.
+Installez le paquet facultatif `pxe-tools-applications` correspondant à votre version de TWT Deploy et activez le module Ansible système. Utilisez une Debian 13, une Ubuntu 24.04 ou 26.04, ou une Fedora 43 à 45. La machine doit avoir été installée par TWT Deploy avec son accès Ansible ou déclarée comme serveur distant et vérifiée. Le catalogue et les playbooks fournis sont vérifiés par TWT Deploy. Leurs champs et leurs tailles conseillées sont accessibles par `GET /api/v1/applications`.
 
 Envoyez `POST /api/v1/application-installs` avec un seul identifiant de cible parmi `device_id` et `remote_host_id`, l’identifiant catalogue `application`, les `settings`, et la `facade`. Vous pouvez choisir une `version` du catalogue. Les modes de façade et les prérequis sont décrits dans le [guide du module](../modules/applications/README.md#choisir-la-façade).
 

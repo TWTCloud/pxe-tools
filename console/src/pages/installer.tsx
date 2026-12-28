@@ -247,8 +247,11 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const disques = systeme ? disquesDe(fiche.inventory?.disks ?? [], options, systeme) : [];
   const choisi = disques.find((d) => d.valeur === vise && !d.refus);
   const debian = systeme?.type === "debian" ? systeme : undefined;
-  const catalogue = debian?.image.series === "trixie" ? options.applications ?? [] : [];
-  const erreurApplications = debian?.image.series === "trixie" ? options.applications_error : undefined;
+  const indisponibilite = systeme?.type === "linux" ? systeme.image.applications_unavailable : null;
+  const eligible = debian?.image.series === "trixie"
+    || (systeme?.type === "linux" && indisponibilite === null);
+  const catalogue = eligible ? options.applications ?? [] : [];
+  const erreurApplications = eligible ? options.applications_error : undefined;
   const proposeApplications = catalogue.length > 0 || Boolean(erreurApplications);
   const retenues = applications.filter((s) => catalogue.some((app) => app.id === s.application));
   const nomsApplications = catalogue.filter((app) => retenues.some((s) => s.application === app.id)).map((app) => app.name);
@@ -293,7 +296,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
 
   const lancer = (saisie: Saisie, redemarrer: boolean) => {
     const demande = demandeDe(saisie, choisi?.valeur ?? "", { enTest, redemarrer });
-    if (demande.systeme === "debian" && retenues.length) demande.corps.applications = demandesApplications(retenues);
+    if (demande.systeme !== "windows" && retenues.length) demande.corps.applications = demandesApplications(retenues);
     const envoye = garde(() => source.installer(fiche.id, demande));
     if (!envoye) return;
     setEnvoi(true);
@@ -399,7 +402,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
                 <Choix key={s.cle} refuse={interdit} choisi={s.cle === cle}
                   icone={<Cadre><LogoFamille id={s.famille} taille={20} /></Cadre>} titre={s.nom}
                   texte={interdit ? "Pendant un test de disque, seul Debian peut être préparé." : famille(s.famille).usage}
-                  surClic={() => { setApplications([]); setCle(s.cle); partitionner(null); setEtape(choisitSonDisque(s) ? "disque" : "reglages"); changer({ modeleId: "", autreImage: false }); }} />
+                  surClic={() => { setApplications([]); setCle(s.cle); partitionner(null); setEtape(choisitSonDisque(s) ? "disque" : "reglages"); changer({ modeleId: "", autreImage: false, ansible: "", playbook: "", variables: "" }); }} />
               );
             })}
           </ul>
@@ -444,13 +447,16 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
       {montree === "reglages" && systeme && (
         <>
           {bandeau}
+          {indisponibilite && (options.applications?.length ?? 0) > 0 && (
+            <Banner className="mb-4" variant="alert" title="Applications indisponibles" description={indisponibilite} />
+          )}
           <EtapeReglages fiche={fiche} options={options} saisie={{ systeme, modele, reglages, manuel: manuel !== null }} modeles={manuel ? [] : modeles} envoi={envoi} changer={changer}
             applications={proposeApplications} suite={proposeApplications ? () => { setRefus(""); setEtape("applications"); } : verifierInstallation} retour={() => setEtape(choisitSonDisque(systeme) ? "disque" : "systeme")} />
         </>
       )}
 
       {montree === "applications" && (
-        <CarteChoix titre="Applications" texte="Facultatif. Les applications seront installées après Debian et sa configuration Ansible.">
+        <CarteChoix titre="Applications" texte="Facultatif. Les applications seront installées après le système et sa configuration Ansible.">
           {bandeau}
           {erreurApplications && <Banner className="mb-4" variant="alert" title="Applications indisponibles" description={erreurApplications} />}
           <form onSubmit={(e) => { e.preventDefault(); verifierInstallation(); }}>
@@ -678,7 +684,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
             </Repli>
           </Repli>
         )}
-        {systeme.type !== "linux" && options.ansible && (
+        {systeme.famille !== "proxmox" && options.ansible && (
           <Repli ouvert={expert} ouvrir={setExpert} titre="Avancé : configuration Ansible">
             <Radio.Group legend="Après l’installation" value={r.ansible || "modele"} onValueChange={(v) => changer({ ansible: v === "modele" ? "" : (v as Reglages["ansible"]) })}>
               <Radio.Item value="modele" label={suivre} />

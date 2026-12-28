@@ -304,3 +304,36 @@ async fn les_applications_et_debian_sont_programmes_dans_la_meme_transaction() {
         2
     );
 }
+
+#[tokio::test]
+async fn la_fiche_des_systemes_rpm_suit_la_disponibilite_de_compose() {
+    let bench = bench();
+    let db = bench.database.open();
+    db.execute_batch(
+        "INSERT INTO machines(id,mac,install_config_json)
+         VALUES(27,'02:00:00:00:00:27','{\"distro\":\"rocky\",\"version_full\":\"9\"}');
+         INSERT INTO actions(id,machine_id,type,status,token)
+         VALUES(28,27,'install_only','success','test-lot-5');
+         INSERT INTO installations(machine_id,action_id,install_status,ansible_status)
+         VALUES(27,28,'success','no_role');",
+    )
+    .unwrap();
+    let path = "/admin/api/devices/27/applications";
+    let rocky = get(&bench, ROOT, path).await;
+    assert_eq!(rocky["ready"], false);
+    assert!(rocky["unavailable"]
+        .as_str()
+        .unwrap()
+        .contains("dépôts officiels"));
+    let refused = post(&bench, ROOT, path, nextcloud()).await;
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    assert!(refused.body.contains("dépôts officiels"));
+    db.execute(
+        "UPDATE machines SET install_config_json=?1 WHERE id=27",
+        [r#"{"distro":"fedora","version_full":"45"}"#],
+    )
+    .unwrap();
+    let fedora = get(&bench, ROOT, path).await;
+    assert_eq!(fedora["ready"], true);
+    assert!(fedora.get("unavailable").is_none());
+}

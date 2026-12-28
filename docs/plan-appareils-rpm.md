@@ -89,7 +89,7 @@ recette non traduite sera refusée à la programmation, avant tout effacement.
   d'installation dans la console et ces trois champs dans la console React.
 - [ ] 3. Partitionnement : LVM choisi, puis RAID et plusieurs disques. Retrouver aussi le
   disque par son numéro de série quand son nom a changé : aujourd'hui, l'installation s'arrête.
-- [ ] 4. Playbook Ansible après le premier démarrage.
+- [ ] 4. Playbook Ansible après le premier démarrage, codé au lot 5 du [plan Applications](plan-applications.md), à essayer.
 - [ ] 5. Fedora : essais et particularités (version tous les six mois).
 
 ## À essayer

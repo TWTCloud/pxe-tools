@@ -293,3 +293,30 @@ fn changing_a_supplied_adapter_blocks_the_whole_bundle() {
         .contains("catalogue/docuseal/adapter.py"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn applications_follow_the_supported_system_versions() {
+    for (distro, version) in [
+        ("debian", "13"),
+        ("ubuntu", "24.04.5"),
+        ("ubuntu", "26.04"),
+        ("fedora", "43"),
+        ("fedora", "44"),
+        ("fedora", "45"),
+    ] {
+        assert_eq!(unavailable(distro, version), None, "{distro} {version}");
+    }
+    for (distro, version) in [
+        ("almalinux", "10"),
+        ("rocky", "9"),
+        ("centos", "10"),
+        ("rhel", "9.6"),
+    ] {
+        assert!(unavailable(distro, version)
+            .unwrap()
+            .contains("dépôts officiels"));
+    }
+    assert!(unavailable("ubuntu", "22.04.5").is_some());
+    assert!(unavailable("ubuntu", "24.040").is_some());
+    assert!(unavailable("fedora", "42").is_some());
+}

@@ -15,6 +15,9 @@ from urllib.parse import quote
 
 PROJECT = 'pxe-tools-applications'
 NETWORK = PROJECT + '-web'
+SYSTEM = os.environ.get('PXE_APPLICATIONS_RUNTIME', 'debian')
+ENGINE = 'podman' if SYSTEM == 'fedora' else 'docker'
+COMPOSE = {'debian': ['docker-compose'], 'ubuntu': ['docker', 'compose'], 'fedora': ['podman-compose']}[SYSTEM]
 PRIVATE_NETWORKS = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8')))
 
 
@@ -59,14 +62,14 @@ def run(args, *, data=None, check=True, timeout=180):
 
 def project_logs(project):
     try:
-        containers = run(['docker', 'ps', '-aq', '--filter', f'label=com.docker.compose.project={project}'],
+        containers = run([ENGINE, 'ps', '-aq', '--filter', f'label=com.docker.compose.project={project}'],
                          timeout=5).stdout.splitlines()
     except (OSError, UnicodeError, subprocess.SubprocessError):
         return 'Impossible de lister les conteneurs du projet.'
     logs = []
     for container in containers:
         try:
-            result = run(['docker', 'logs', '--tail', '30', container], check=False, timeout=5)
+            result = run([ENGINE, 'logs', '--tail', '30', container], check=False, timeout=5)
             logs.append(f'Conteneur {container}\n{result.stdout}{result.stderr}')
         except (OSError, UnicodeError, subprocess.SubprocessError):
             logs.append(f'Journaux indisponibles pour le conteneur {container}.')
@@ -97,7 +100,28 @@ def redact(text, secrets):
 
 
 def compose(directory, project, *args, **kwargs):
-    return run(['docker-compose', '--project-name', project, '-f', directory / 'compose.json', *args], **kwargs)
+    command = [*COMPOSE, '--project-name', project, '-f', directory / 'compose.json']
+    return run([*command, *args], **kwargs)
+
+
+def start_services(directory, project, timeout, *units):
+    if ENGINE == 'docker':
+        compose(directory, project, 'up', '-d', '--wait', '--wait-timeout', str(timeout), *units)
+        return
+    compose(directory, project, 'up', '-d', *units)
+
+    def ready():
+        for unit in units:
+            container = compose(directory, project, 'ps', '-q', unit).stdout.strip()
+            if not container:
+                return False
+            state = json.loads(run([ENGINE, 'inspect', container]).stdout)[0]['State']
+            health = state.get('Health') or state.get('Healthcheck')
+            if not state['Running'] or (health and health['Status'] not in ('', 'healthy')):
+                return False
+        return True
+
+    wait_for(ready, timeout, 'Les conteneurs ne sont pas prêts.')
 
 
 def wait_for(probe, timeout, failure):
@@ -195,6 +219,11 @@ def environment(values):
 
 
 def service(image, volumes=(), variables=None, **options):
+    if ENGINE == 'podman':
+        # Les conteneurs d’initialisation et le service utilisent les mêmes dossiers.
+        volumes = [volume + (',z' if volume.endswith(':ro') else ':z') for volume in volumes]
+        name = image.split(':', 1)[0].split('/')
+        image = 'docker.io/' + ('library/' if len(name) == 1 else '') + image
     return dict(image=image, restart='unless-stopped', volumes=list(volumes),
                 environment=environment(variables or {}), **options)
 

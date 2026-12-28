@@ -37,7 +37,7 @@ pub(in crate::web) enum Route {
     Partition(i64, Option<(Vec<u8>, Vec<Application>)>),
     Model(i64),
     SaveModel(i64, Option<NewModel>),
-    Linux(i64, Option<Vec<u8>>),
+    Linux(i64, Option<(Vec<u8>, Vec<Application>)>),
     Windows(i64, Option<Vec<u8>>),
     Unassign(i64, Option<Nothing>),
     Unreserve(i64, Option<Nothing>),
@@ -143,7 +143,7 @@ impl Route {
                 let route = match system {
                     "debian" => Self::Debian(id, with_applications(body)),
                     "partition" => Self::Partition(id, with_applications(body)),
-                    "linux" => Self::Linux(id, form(body)),
+                    "linux" => Self::Linux(id, with_applications(body)),
                     "windows" => Self::Windows(id, form(body)),
                     _ => return Err(not_found()),
                 };
@@ -194,13 +194,7 @@ impl Route {
         let username = &account.username;
         // Les lectures et les suppressions n’ont rien à dire d’un appareil absent sans cette question.
         let exists = |id| Device::get(db, id).map(|device| device.is_some());
-        let attach = |tx: &rusqlite::Transaction<'_>, id, action, series: &str, selections: &[Application]| {
-            if selections.is_empty() {
-                return Ok(None);
-            }
-            if series != "trixie" {
-                return Ok(Some(Refusal::invalid("applications", "Choisissez Debian 13 pour installer des applications.")));
-            }
+        let attach = |tx: &rusqlite::Transaction<'_>, id, action, selections: &[Application]| {
             for selection in selections {
                 if let Some(refusal) = applications::enqueue(tx, crate::applications::Target::Machine { id, action }, selection, account)? {
                     return Ok(Some(refusal));
@@ -240,7 +234,15 @@ impl Route {
                 if !selections.is_empty() && !account.allows(Permission::ApplicationsWrite) {
                     return Ok(crate::web::access::denied());
                 }
-                let attach = |tx: &rusqlite::Transaction<'_>, action, series: &str| attach(tx, *id, action, series, selections);
+                let attach = |tx: &rusqlite::Transaction<'_>, action, series: &str| {
+                    if !selections.is_empty() && series != "trixie" {
+                        return Ok(Some(Refusal::invalid(
+                            "applications",
+                            "Choisissez Debian 13 pour installer des applications.",
+                        )));
+                    }
+                    attach(tx, *id, action, selections)
+                };
                 let outcome = if matches!(self, Self::Debian(..)) {
                     scheduling::debian(path, *id, form, username, can_ansible, attach)?
                 } else {
@@ -264,14 +266,18 @@ impl Route {
                     Err(refusal) => Ok(refused(&refusal)),
                 }
             }
-            Self::Linux(id, Some(form)) if exists(*id)? => {
-                let outcome = linux::schedule(
+            Self::Linux(id, Some((form, selections))) if exists(*id)? => {
+                if !selections.is_empty() && !account.allows(Permission::ApplicationsWrite) {
+                    return Ok(crate::web::access::denied());
+                }
+                let outcome = linux::schedule_with(
                     path,
                     *id,
-                    &library.root,
-                    &library.repositories,
+                    (&library.root, &library.repositories),
                     form,
                     username,
+                    Some((can_ansible, !selections.is_empty())),
+                    |tx, action| attach(tx, *id, action, selections),
                 )?;
                 programmed(db, *id, outcome)
             }

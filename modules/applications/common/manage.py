@@ -13,8 +13,9 @@ import tempfile
 from pathlib import Path
 
 from edge import Edge
-from runtime import (NETWORK, PROJECT, Refusal, archive, compose, extract, facade,
-                     private_json, project_logs, redact, request, run, save, settings, state_secrets, write)
+from runtime import (ENGINE, NETWORK, PROJECT, Refusal, archive, compose, extract, facade,
+                     private_json, project_logs, redact, request, run, save, settings, start_services,
+                     state_secrets, write)
 
 ROOT = Path('/var/lib/pxe-tools-applications')
 CATALOGUE = Path(__file__).resolve().parents[1] / 'catalogue'
@@ -133,7 +134,7 @@ class App:
 
     def http(self, path):
         container = self.command('ps', '-q', 'web').stdout.strip()
-        address = run(['docker', 'inspect', '-f',
+        address = run([ENGINE, 'inspect', '-f',
                        '{{(index .NetworkSettings.Networks "' + self.project + '_default").IPAddress}}',
                        container], check=False).stdout.strip()
         if not address:
@@ -178,7 +179,7 @@ class App:
         units = ['db']
         if 'cache' in self.state['images']:
             units.append('cache')
-        self.command('up', '-d', '--wait', '--wait-timeout', '95', *units)
+        start_services(self.path, self.project, 95, *units)
         self.progress('base')
         self.progress('application', 'en_cours')
         self.adapter.start(self, first_password, upgrade)
@@ -202,7 +203,7 @@ class App:
         try:
             self.command('stop', '--timeout', '60', 'web', timeout=75)
             self.command('stop', '--timeout', '60', timeout=150)
-            if db and run(['docker', 'inspect', '-f', '{{.State.ExitCode}}', db]).stdout.strip() != '0':
+            if db and run([ENGINE, 'inspect', '-f', '{{.State.ExitCode}}', db]).stdout.strip() != '0':
                 raise Refusal('La base doit s’arrêter proprement avant la sauvegarde.')
             archive(self.path, destination)
             self.progress('base', 'sauvegardee')
