@@ -238,7 +238,7 @@ fn normalize(incoming: &Value, current_root: Option<&str>) -> Result<Map<String,
     Ok(model)
 }
 
-fn nonempty(value: &Value) -> Option<&str> {
+pub(crate) fn nonempty(value: &Value) -> Option<&str> {
     value
         .as_str()
         .map(php_trim)

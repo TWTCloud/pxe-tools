@@ -128,8 +128,7 @@ modèle Debian ordinaire : ses réglages se complètent ensuite.
 | `POST presets/import`, `GET presets/{id}/export` | JSON ≤ 1 Mio, **export sans secret** | presets.write | `preset_import` | A6 |
 | `POST presets/git/pull`, `presets/{id}/git/publish`, `…/git/resolve` | `{choice}` | presets.write | `presets::pull` | A6 |
 
-`/presets/{id}.json` renvoie aujourd'hui l'empreinte et le mot de passe chiffré : ne pas la brancher sur la
-nouvelle console.
+`/presets/{id}.json`, l'adresse de l'ancienne console, renvoie le même fichier que `GET presets/{id}/export`.
 
 ### Réglages
 

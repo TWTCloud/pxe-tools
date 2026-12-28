@@ -15,14 +15,14 @@ use super::{
     access::{Account, Permission},
     admin::escape,
     devices::{Draft, Refusal},
+    plain,
     preset_ansible::{self, Choices},
-    bytes, plain,
     setup::redirect,
     ui::{page, ConsoleSection},
     ErrorBox, Reply,
 };
 use crate::{connect, deployment_model, preseed};
-use hyper::{Method, Response, StatusCode};
+use hyper::{Method, StatusCode};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{fmt::Write, path::Path};
@@ -164,19 +164,9 @@ pub(super) fn item(
         }
         Route::Duplicate(id) => return duplicate(db, path, id, form),
         Route::Options(id) => return options::serve(db, path, id, form, account.allows(Permission::DevicesRead)),
-        Route::Detail(id) | Route::Snapshot(id) | Route::Push(id) | Route::ResolveGit(id) => id,
+        Route::Snapshot(id) => return super::console_api::presets::export(db, id, manage_ansible),
+        Route::Detail(id) | Route::Push(id) | Route::ResolveGit(id) => id,
     };
-    if matches!(route, Route::Snapshot(_)) {
-        let (code, data) = match snapshot(db, id)? {
-            Some(payload) => (StatusCode::OK, payload),
-            None => (StatusCode::NOT_FOUND, json!({"error":"preset not found"})),
-        };
-        return Ok(Response::builder()
-            .status(code)
-            .header("Content-Type", "application/json; charset=utf-8")
-            .header("Cache-Control", "no-store")
-            .body(bytes(data.to_string()))?);
-    }
     if let Some(form) = form {
         if matches!(route, Route::Detail(_)) && *method == Method::POST {
             if fields(form).is_some_and(|fields| fields.contains_key("system")) {
@@ -300,8 +290,7 @@ fn system_choices() -> Result<String, ErrorBox> {
     Ok(html)
 }
 
-/// Le JSON complet d’un modèle, **secrets compris** : empreinte et mot de passe chiffré. Seule
-/// l’ancienne console le rend tel quel ; la nouvelle retire les secrets avant de le donner.
+/// Les réglages du modèle avant application des règles d’export.
 pub(super) fn snapshot(db: &Connection, id: i64) -> Result<Option<Value>, ErrorBox> {
     let Some(mut payload) = crate::migrations::snapshot_for_preset(db, id)? else {
         return Ok(None);
@@ -400,7 +389,7 @@ fn import_form(problem: Option<&str>) -> Reply {
     html.push_str(
         r#"<form method="post" action="/presets/import"><label>Modèle JSON
 <textarea name="preset_json_raw" rows="18" cols="65" required></textarea></label>
-<p>Un modèle portant le même nom sera mis à jour.</p><button>Importer</button></form>"#,
+<p>Un modèle portant le même nom sera mis à jour. Le fichier exporté ne contient pas le mot de passe du compte : pour un nouveau modèle, choisissez-le après l’import.</p><button>Importer</button></form>"#,
     );
     let mut reply = page(ConsoleSection::Presets, "Importer un modèle", &html);
     if problem.is_some() {
@@ -421,7 +410,7 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
         }
         _ => None,
     };
-    let Some(payload) = payload else {
+    let Some(mut payload) = payload else {
         return Ok(import_form(Some("Modèle JSON invalide ou trop volumineux")));
     };
     let mut db = connect(
@@ -429,7 +418,7 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    match ingest_in(&tx, &payload, manage_ansible)? {
+    match super::console_api::presets::store(&tx, &mut payload, None, manage_ansible)? {
         Ok(id) => {
             tx.commit()?;
             Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")))
@@ -443,7 +432,9 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
 
 /// Le fichier demande à choisir un playbook ou ses variables.
 pub(super) fn needs_ansible(payload: &Value) -> bool {
-    ["ansible_role", "ansible_extra_vars"].iter().any(|key| crate::php_truthy(&payload[*key]))
+    ["ansible_role", "ansible_extra_vars"]
+        .iter()
+        .any(|key| crate::preset_import::nonempty(&payload[*key]).is_some())
 }
 
 /// Ajoute ou met à jour le modèle décrit par `payload`, dans la transaction de l’appelant.
@@ -1464,6 +1455,41 @@ mod tests {
         assert_eq!(reply.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(html(reply).contains("Le formulaire n’a pas pu être lu"));
         assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM presets)", [], |row| row.get::<_, bool>(0)).unwrap());
+    }
+
+    #[test]
+    fn imported_playbook_fields_require_the_ansible_right_when_kept() {
+        for key in ["ansible_role", "ansible_extra_vars"] {
+            for value in ["0", " 0\t", "baseline"] {
+                assert!(needs_ansible(&json!({(key): value})), "{key}: {value:?}");
+            }
+            for value in [json!(""), json!(" \t"), json!(0), json!(true), Value::Null] {
+                assert!(!needs_ansible(&json!({(key): value})), "{key}: {value:?}");
+            }
+        }
+        assert!(!needs_ansible(&json!({})));
+    }
+
+    #[test]
+    fn a_model_without_a_playbook_imports_without_the_ansible_right() {
+        let file = DatabaseFile::new("");
+        let payload = json!({
+            "name": "Serveurs", "distro": "windows", "variant": "netboot",
+            "version_full": format!("iso:{}:1", "6".repeat(64)), "admin_user_login": "",
+        });
+        let body = form(&[("preset_json_raw", &payload.to_string())]);
+
+        let reply = import(&file.0, body.as_bytes(), false).unwrap();
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+        let playbook: (Option<String>, Option<String>) = file
+            .open()
+            .query_row(
+                "SELECT ansible_role,ansible_extra_vars FROM presets WHERE name='Serveurs'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(playbook, (None, None));
     }
 
     #[test]
