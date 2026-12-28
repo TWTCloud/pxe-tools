@@ -1,0 +1,43 @@
+pxe-tools (0.1.0~beta73) stable; urgency=high
+
+  * Renforcer la sécurité du serveur, du démarrage réseau, des comptes et des
+    sauvegardes. Cette mise à jour est recommandée à toutes les installations.
+  * Garder les modèles Windows, Red Hat Enterprise Linux et Proxmox VE après
+    une mise à jour ou un redémarrage du serveur. Ceux qui étaient devenus des
+    modèles Debian sont rétablis.
+  * Installer AlmaLinux et Rocky Linux depuis la console, avec le choix de la
+    langue, du clavier et du fuseau horaire, comme pour RHEL.
+  * Démarrer Ubuntu, Proxmox VE et RHEL par le réseau avec ou sans Secure
+    Boot. Pour Windows sous Secure Boot, un démarrage sans chargeur tiers
+    s’active par un réglage du serveur.
+  * Installer, effacer et tester un disque sans numéro de série lorsque son
+    identité peut être vérifiée autrement.
+  * Vérifier le disque choisi avant l’installation automatique de Proxmox VE,
+    et arrêter une installation Debian dont le disque est refusé.
+  * Installer Debian sur une grappe RAID, en BIOS comme en UEFI, avec un
+    démarrage possible depuis chacun de ses disques.
+  * Régler le réseau carte par carte, choisir les disques, partitionner à la
+    main et enregistrer une installation comme modèle.
+  * Exiger une image de découverte Alpine vérifiée avant d’activer le réseau
+    PXE, et permettre de la télécharger à l’avance. Si elle manque après la
+    mise à jour, téléchargez-la depuis la console.
+  * Retirer depuis la console les médias importés de Windows, de Proxmox VE et
+    de Red Hat.
+  * Configurer avec Ansible un serveur que PXE Tools n’a pas installé, avec la
+    commande sudo pxe-tools remote.
+  * Piloter les installations par une API, avec des comptes de service et des
+    jetons aux droits limités.
+  * Suivre en BIOS toutes les étapes d’une installation, afficher le motif
+    d’un échec et ne plus bloquer les mises à jour après une installation
+    réussie.
+  * Choisir le canal Stable ou Test dans la console, et reconnaître les
+    sources APT modifiées par Ubuntu et Zorin.
+  * Ouvrir la nouvelle console en avant-première, à l’adresse /app/ du
+    serveur. La console actuelle reste celle par défaut.
+  * Lire les réglages du certificat ACME dans
+    /var/lib/pxe-tools-native/acme.env. Ils y sont repris au premier
+    démarrage. L’ancien fichier de /etc/pxe-tools est gardé mais n’est plus lu.
+  * Avec Docker, un dossier de clé Secure Boot monté depuis l’hôte doit
+    appartenir à root.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 28 Dec 2026 12:10:00 +0100
