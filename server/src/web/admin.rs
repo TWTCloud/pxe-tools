@@ -144,6 +144,11 @@ impl Action {
                 | Self::Bulk(..)
                 | Self::ApiDeviceActions(_)
                 | Self::ApiInstall(..)
+                | Self::ApiAnsible(_)
+                | Self::Activity(..)
+                | Self::ApiActivity(..)
+                | Self::Jobs(_)
+                | Self::ApiJobs(_)
         )
     }
 

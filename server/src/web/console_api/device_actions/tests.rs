@@ -158,9 +158,13 @@ async fn chaque_route_demande_son_droit() {
 
 #[tokio::test]
 async fn un_droit_retire_vaut_pour_la_demande_qui_attend() {
-    for (path, body) in [("/4/wipes", wipe()), ("/4/disktests", writing_test())] {
+    for (path, body) in [
+        ("/4/wipes", wipe()),
+        ("/4/disktests", writing_test()),
+        ("/4/ansible/redeploy", json!({})),
+    ] {
         let bench = bench();
-        account(&bench, "operateur", &[Permission::Wipe]);
+        account(&bench, "operateur", &[Permission::Wipe, Permission::Ansible]);
         let db = bench.database.open();
         let before = content(&db);
         let rights = bench.rights();
