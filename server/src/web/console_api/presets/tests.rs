@@ -225,6 +225,46 @@ async fn export_sans_secret() {
 }
 
 #[tokio::test]
+async fn la_configuration_json_suit_le_contrat_de_l_export() {
+    let bench = bench();
+    seed(
+        &bench,
+        "UPDATE presets SET ansible_role='baseline' WHERE id=2;",
+    );
+    for user in [EDITOR, ROOT] {
+        let reply = bench
+            .send("GET", "/presets/2.json", &bench.cookie(user), "")
+            .await;
+        assert_eq!(reply.status, 200);
+        let config: Value = serde_json::from_str(&reply.body).unwrap();
+        let export = get(&bench, user, "/admin/api/presets/2/export").await;
+        assert!(
+            config == export,
+            "Les deux adresses suivent le même contrat JSON."
+        );
+    }
+}
+
+#[tokio::test]
+async fn la_configuration_json_decrit_le_modele() {
+    let bench = bench();
+    let reply = bench
+        .send("GET", "/presets/2.json", &bench.cookie(EDITOR), "")
+        .await;
+    assert_eq!(reply.status, 200);
+    let config: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(config["name"], "Libre");
+    assert_eq!(config["distro"], "ubuntu");
+    assert!(reply.headers.contains("content-type: application/json"));
+    assert!(reply.headers.contains("cache-control: no-store"));
+
+    let refused = bench
+        .send("GET", "/presets/2.json", &bench.cookie(READER), "")
+        .await;
+    assert_eq!(refused.status, 403);
+}
+
+#[tokio::test]
 async fn import_de_meme_nom_met_a_jour() {
     let bench = bench();
     seed(&bench, r#"UPDATE presets SET ansible_role='baseline',

@@ -108,7 +108,7 @@ fn strip(payload: &mut Value, ansible: bool) {
     }
 }
 
-pub(super) fn export(db: &Connection, id: i64, ansible: bool) -> Result<Reply, ErrorBox> {
+pub(in crate::web) fn export(db: &Connection, id: i64, ansible: bool) -> Result<Reply, ErrorBox> {
     let Some(mut payload) = pages::snapshot(db, id)? else {
         return Ok(super::not_found());
     };
