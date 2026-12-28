@@ -86,6 +86,12 @@ class ImageDownloadLimits(unittest.TestCase):
         self.assertEqual(len(re.findall(r'^\s*(?:if \( )?.*\bwget -', text, re.M)),
                          len(re.findall(r'bounded_download \d+ \d+ \\?\n?\s*wget -', text)))
 
+    def test_a_checksum_list_is_bounded(self):
+        size, delay = self.limits('lib-image-verify.sh', r'^_iv_fetch\(\) ', r'\n(?=\n)',
+                                  'trap \'_iv_fetch https://mirror.example/SHA256SUMS "$RECORD/list"\' EXIT')
+        self.assertLessEqual(size, 64 * 1024)
+        self.assertLessEqual(delay, 3600)
+
     def test_only_a_web_address_is_requested(self):
         for name in ('wget', 'curl'):
             self.tool(name, '#!/bin/sh\necho "$*" >> "$RECORD/requests"\nexit 1\n')

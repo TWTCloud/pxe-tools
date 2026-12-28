@@ -57,6 +57,7 @@ def main():
             db.execute("INSERT INTO init_jobs(job_type,status) VALUES('fixture','pending')")
             db.execute("INSERT INTO init_jobs(job_type,status,log,ended_at) VALUES('preset:push_github:1','failed','fixture-log','2020-01-01 00:00:00')")
             db.execute("INSERT INTO os_images(distro,version,arch,enabled,status) VALUES('debian','fixture','amd64',1,'downloaded')")
+            db.execute("INSERT INTO settings(key,value) VALUES('winpe_model_target','{\"device\":1}')")
             db.execute("INSERT INTO settings(key,value) VALUES('wizard_completed','1'),('dhcp_proxy_enabled','on'),('ansible_enabled','on'),('ansible_repo_webhook_enabled','on'),('ansible_repo_url','https://example.invalid/fixture.git')")
         database.chmod(0o600)
         original_db, original_key = database.read_bytes(), key.read_bytes()
@@ -227,6 +228,7 @@ def main():
             assert db.execute("SELECT status,enabled FROM os_images WHERE version='fixture'").fetchone() == ('failed',0)
             assert db.execute("SELECT value FROM settings WHERE key='wizard_completed'").fetchone() == ('0',)
             assert db.execute("SELECT value FROM settings WHERE key='dhcp_proxy_enabled'").fetchone() == ('off',)
+            assert db.execute("SELECT 1 FROM settings WHERE key='winpe_model_target'").fetchone() is None
             assert db.execute("SELECT value FROM settings WHERE key='pxe_enabled'").fetchone() == ('off',)
             assert db.execute("SELECT value FROM settings WHERE key='ansible_enabled'").fetchone() == ('off',)
             assert db.execute("SELECT value FROM settings WHERE key='ansible_repo_webhook_enabled'").fetchone() == ('off',)

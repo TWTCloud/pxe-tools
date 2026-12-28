@@ -411,6 +411,7 @@ def _prepare_standby(database: Path, *, has_http: bool) -> None:
         "INSERT OR IGNORE INTO settings(key,value) VALUES('ansible_enabled','off')",
         "UPDATE settings SET value='off' WHERE key='ansible_repo_webhook_enabled'",
         "INSERT OR IGNORE INTO settings(key,value) VALUES('ansible_repo_webhook_enabled','off')",
+        "DELETE FROM settings WHERE key='winpe_model_target'",
         "UPDATE actions SET token=lower(hex(randomblob(32)))",
         "UPDATE boot_sessions SET token=lower(hex(randomblob(32)))",
         "UPDATE actions SET status='aborted', ended_at=CURRENT_TIMESTAMP WHERE status NOT IN ('success','failed','cancelled','aborted') OR status IS NULL",
