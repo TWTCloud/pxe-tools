@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{log_event, machine_for_mac, normalize_mac};
+use super::{log_event, machine_for_mac, normalize_mac, owners_of_mac};
 use crate::monitoring::Catalog;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::net::Ipv4Addr;
+
+pub(crate) const PXELINUX: &str = "lpxelinux.0";
 
 pub(crate) fn dhcp(
     db: &mut Connection,
@@ -55,18 +57,15 @@ pub(crate) fn dhcp(
     }
 
     if known.is_some() {
-        let action = tx.query_row(
-            "SELECT id, type FROM actions WHERE machine_id=?1 AND status IN ('pending','running')
-             ORDER BY id DESC LIMIT 1", [machine],
-            |row| Ok((row.get::<_,i64>(0)?, row.get::<_,String>(1)?)),
-        ).optional()?;
-        if let Some((action, kind)) = action {
+        if let Some((action, kind)) = open_action(&tx, machine)? {
             if let Some(phase) = phase(&tx, action, &kind)? {
+                // En UEFI, GRUB redemande une adresse : seul le BIOS s’en tient à une étape.
+                let once = proxy || bios_install(&tx, action)?;
                 let mut code = format!("dhcp_request_{phase}");
-                if proxy && phase == "install" && installation_succeeded(&tx, action)? {
+                if once && phase == "install" && installation_succeeded(&tx, action)? {
                     code = "install_reboot_done".to_owned();
                 }
-                if valid(catalog, &kind, &code) && (!proxy || !seen_proxy(&tx, action, &code)?) {
+                if valid(catalog, &kind, &code) && (!once || !seen(&tx, action, &code)?) {
                     let mut data = if proxy {
                         json!({"mac": mac,"src":"dnsmasq-tail"})
                     } else {
@@ -90,9 +89,12 @@ pub(crate) fn tftp(
     ip: Ipv4Addr,
     file: &str,
 ) -> rusqlite::Result<()> {
+    if file.starts_with("01-") {
+        return local_menu(db, file);
+    }
     if !matches!(
         file,
-        "lpxelinux.0" | "grubnetx64.efi" | "grubnetaa64.efi" | "grubx64.efi"
+        PXELINUX | "grubnetx64.efi" | "grubnetaa64.efi" | "grubx64.efi"
     ) {
         return Ok(());
     }
@@ -118,7 +120,7 @@ pub(crate) fn tftp(
     if let Some((machine, action, kind)) = action {
         if let Some(phase) = phase(&tx, action, &kind)? {
             let code = format!("grub_config_served_{phase}");
-            if valid(catalog, &kind, &code) {
+            if valid(catalog, &kind, &code) && !(file == PXELINUX && seen(&tx, action, &code)?) {
                 let data = json!({"bootloader":file,"ip":ip,"src":"dnsmasq-tail"});
                 tx.execute(
                     "INSERT INTO machine_events(machine_id, level, message, checkpoint, action_id)
@@ -131,6 +133,67 @@ pub(crate) fn tftp(
         }
     }
     tx.commit()
+}
+
+/// Un appareil installé en BIOS lit son menu local en TFTP, sans passer par bios.cfg.
+fn local_menu(db: &mut Connection, file: &str) -> rusqlite::Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mac = normalize_mac(file).unwrap_or_default();
+    if let [machine] = owners_of_mac(&tx, &mac)?.as_slice() {
+        if let Some((action, _)) = open_action(&tx, *machine)? {
+            bios_reboot(&tx, *machine, action, "dnsmasq-tail")?;
+        }
+    }
+    tx.commit()
+}
+
+/// Le démarrage qui suit une installation réussie en BIOS, par le réseau ou sur le disque.
+pub(crate) fn bios_reboot(
+    db: &Connection,
+    machine: i64,
+    action: i64,
+    source: &str,
+) -> rusqlite::Result<()> {
+    if !bios_install(db, action)? || !installation_succeeded(db, action)? {
+        return Ok(());
+    }
+    let data = json!({"src": source});
+    log_once(db, machine, action, "install_reboot_done", &data)
+}
+
+/// Étape d’un démarrage en BIOS, notée une seule fois par opération.
+pub(crate) fn log_once(
+    db: &Connection,
+    machine: i64,
+    action: i64,
+    code: &str,
+    data: &Value,
+) -> rusqlite::Result<()> {
+    if seen(db, action, code)? {
+        return Ok(());
+    }
+    let message = format!("checkpoint:{code} {data}");
+    log_event(db, machine, "info", &message, Some(code), Some(action))
+}
+
+/// PXELINUX a chargé l’installation de cette opération.
+fn bios_install(db: &Connection, action: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id=?1
+         AND checkpoint='grub_config_served_install' AND message LIKE ?2)",
+        params![action, format!(r#"%"bootloader":"{PXELINUX}"%"#)],
+        |row| row.get(0),
+    )
+}
+
+fn open_action(db: &Connection, machine: i64) -> rusqlite::Result<Option<(i64, String)>> {
+    db.query_row(
+        "SELECT id, type FROM actions WHERE machine_id=?1 AND status IN ('pending','running')
+         ORDER BY id DESC LIMIT 1",
+        [machine],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
 }
 
 fn phase(db: &Connection, action: i64, kind: &str) -> rusqlite::Result<Option<&'static str>> {
@@ -164,7 +227,7 @@ fn installation_succeeded(db: &Connection, action: i64) -> rusqlite::Result<bool
     )
 }
 
-fn seen_proxy(db: &Connection, action: i64, code: &str) -> rusqlite::Result<bool> {
+fn seen(db: &Connection, action: i64, code: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id=?1 AND checkpoint=?2)",
         params![action, code],

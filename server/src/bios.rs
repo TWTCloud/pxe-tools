@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+use crate::pxe::boot_events::{bios_reboot, log_once, PXELINUX};
 use crate::{boot_networks::Network, header, install, pxe, response, setting, HttpResponse, TEXT};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr};
 
 struct Machine {
@@ -110,6 +111,10 @@ pub fn serve(
         return Ok(reply(200, fallback));
     };
     if !install::boot_action_available(&tx, machine.id, action)? {
+        if !selecting {
+            bios_reboot(&tx, machine.id, action, "bios.cfg")?;
+            tx.commit()?;
+        }
         return Ok(reply(200, fallback));
     }
     let Some(installer) = install_menu(&tx, &machine, &host, &mac)? else {
@@ -125,6 +130,8 @@ pub fn serve(
             "PXELINUX",
         )?;
         if accepted {
+            let data = json!({"bootloader": PXELINUX, "ip": peer, "src": "bios.cfg"});
+            log_once(&tx, machine.id, action, "grub_config_served_install", &data)?;
             pxe::enqueue_menus(&tx)?;
         }
         tx.commit()?;
@@ -140,6 +147,9 @@ pub fn serve(
         params![machine.id, action, mac, token, client],
     )?;
     let boot_id = tx.last_insert_rowid();
+    // dnsmasq ne signale ni les baux déjà connus, ni l’adresse des clients en proxy.
+    let data = json!({"mac": mac, "dhcp_ip": peer, "src": "bios.cfg"});
+    log_once(&tx, machine.id, action, "dhcp_request_install", &data)?;
     tx.commit()?;
     let path = crate::BIOS_CONFIG;
     Ok(reply(
@@ -274,7 +284,6 @@ fn reply(status: u16, body: impl Into<String>) -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     const A: &str = "02:00:00:00:00:0a";
     const B: &str = "02:00:00:00:00:0b";
