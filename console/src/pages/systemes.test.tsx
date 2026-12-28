@@ -2,7 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import contrat from "../../contract/systems.json";
 import { resumerSystemes } from "../api/systemes-prets.ts";
-import type { MediaImporte, Systemes } from "../api/types.ts";
+import moi from "../../contract/me.json";
+import type { MediaImporte, Moi, Permission, Systemes } from "../api/types.ts";
+import { MoiContexte } from "../droits.ts";
 import { consequencesRetrait, retraitConfirme, VueSystemes } from "./systemes.tsx";
 
 test("un_transfert_muet_est_signale_et_peut_se_relancer", () => {
@@ -47,4 +49,17 @@ test("le_retrait_attend_le_nom_exact", () => {
 test("la_recherche_ne_propose_que_les_medias_installables", () => {
   const prets = resumerSystemes({ ...(contrat as Systemes), images: [], media: [proxmox, seule, { ...proxmox, key: "proxmox/9.3-1/amd64", state: "deleting" }] });
   expect(prets).toEqual([{ id: proxmox.key, family: "proxmox", version: "9.2-1" }]);
+});
+
+test("qui_gere_les_images_ouvre_la_tache_d_un_import", () => {
+  const vue = (followable: boolean, ...permissions: Permission[]) => renderToStaticMarkup(
+    <MoiContexte.Provider value={{ ...(moi as Moi), permissions }}>
+      <VueSystemes donnees={{ ...(contrat as Systemes), preparations: [{ job: "20", title: "Média", source: null, followable, state: "running", message: null, received_bytes: null, total_bytes: null }] }} />
+    </MoiContexte.Provider>,
+  );
+  const tache = 'href="#/activite/serveur/20"';
+  expect(vue(true, "images.read", "images.write")).toContain(tache);
+  expect(vue(false, "images.read", "images.write")).not.toContain(tache);
+  expect(vue(false, "images.read", "logs.read")).toContain(tache);
+  expect(vue(true, "images.read")).not.toContain(tache);
 });

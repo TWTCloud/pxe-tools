@@ -7,7 +7,7 @@ import { ErreurApi } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import type { AlerteService, DetailTache, RequeteTaches } from "../api/types.ts";
 import { BadgeIssue, Carte, Details, ISSUES } from "../composants.tsx";
-import { useMoi } from "../droits.ts";
+import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { lien } from "../route.ts";
 import { depuis, quandExact } from "../temps.ts";
@@ -75,12 +75,17 @@ function Liste() {
   );
 }
 
+export function Retour() {
+  const [adresse, texte] = peut(useMoi(), "jobs.read") ? ["/activite/serveur", "Toutes les tâches"] : ["/systemes", "Systèmes"];
+  return <LinkButton href={lien(adresse)} variant="ghost" size="sm" className="mb-3 -ml-2.5"><CaretLeftIcon size={12} />{texte}</LinkButton>;
+}
+
 function Detail({ id }: { id: string }) {
   const lire = useCallback(() => source.tache(id), [id]);
   const { donnees, erreur } = useLecture(lire, 5000);
   return (
     <>
-      <LinkButton href={lien("/activite/serveur")} variant="ghost" size="sm" className="mb-3 -ml-2.5"><CaretLeftIcon size={12} />Toutes les tâches</LinkButton>
+      <Retour />
       {erreur && <p role="alert" className="mt-0 mb-3 text-base text-kumo-danger">{erreur instanceof ErreurApi && erreur.statut === 404 ? "Cette tâche n’existe pas." : erreur.message}</p>}
       {donnees ? <VueTache t={donnees} /> : !erreur && <div className="flex justify-center py-14"><Loader aria-label="Chargement de la tâche" /></div>}
     </>
