@@ -230,8 +230,7 @@ function FicheApplication({ app, disponible }: { app: ApplicationInstallee; disp
     return Boolean(app.address);
   });
   const peutRelancer = peutEcrire && app.operation === "install" && (app.status === "failed" || interrompue);
-  const refusRelance = interrompue ? "La relance depuis cette fiche est indisponible après une interruption."
-    : !disponible ? "La machine n’est pas disponible." : undefined;
+  const refusRelance = disponible ? undefined : "La machine n’est pas disponible.";
   const explicationRelance = useId();
   const envoyer = (commande: CommandeApplication, confirm?: string) => source.commanderApplication(app.id, commande, confirm);
   const proposer = (commande: "restore" | "remove" | "reset-access") => {
@@ -323,7 +322,7 @@ function AccesDisponible({ app, lire }: { app: ApplicationInstallee; lire: () =>
   return <Banner className={EMPILEE} variant="secondary"
     description={<>
       <h4 className="m-0 text-base font-medium">{app.initial_access_available ? "Tout est prêt" : "Nouvel accès disponible"}</h4>
-      {echeance && <span>L’accès expire <time dateTime={echeance}>{quandExact(echeance)}</time>.</span>}
+      {echeance && <span>L’accès expire <time dateTime={echeance}>{quandExact(echeance).replace(/^(?=\d)/, "le ")}</time>.</span>}
     </>}
     action={<BoutonEnvoi variant="secondary" envoyer={lire}>Afficher l’accès</BoutonEnvoi>} />;
 }

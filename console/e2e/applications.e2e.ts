@@ -15,7 +15,7 @@ const app: ApplicationInstallee = {
   status: "success", operation: "install", step: "controle", step_status: "ok", reason: null,
   last_backup: "/var/lib/pxe-tools-applications/backups/exemple.tar", last_backup_at: "2026-12-27T15:00:00Z",
   initial_access_available: true,
-  access_expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+  access_expires_at: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
 };
 
 test("l’assistant propose une étape facultative et transmet les champs de l’application", async ({ page, serveur }) => {
@@ -146,17 +146,19 @@ test("la fiche montre l’étape pendant l’opération, puis l’état et l’a
   await expect(page.getByText("Arrêtée à l’étape Application")).toBeVisible();
   await expect(page.getByText("Le serveur TWT Deploy a redémarré pendant l’opération. Vérifiez la machine avant de relancer.")).toBeVisible();
   const retry = page.getByRole("button", { name: "Relancer l’installation" });
-  await expect(retry).toBeDisabled();
-  await expect(retry).toHaveAccessibleDescription("La relance depuis cette fiche est indisponible après une interruption.");
-  item = { ...item, status: "failed", reason: "L’installation a échoué.\nJournal technique sur la machine : /tmp/pxe-tools-applications-exemple.jsonl" };
+  const relances = await jouer(page, "POST", "/admin/api/application-installs/" + item.id + "/retry", {});
+  await retry.click();
+  await expect.poll(() => relances.length).toBe(1);
+  item = { ...item, status: "failed", reason: "L’installation a échoué.\nJournal technique sur la machine : /var/lib/pxe-tools-applications/nextcloud.failure.log" };
   await page.reload();
-  await expect(page.getByText(/Journal technique sur la machine : \/tmp\/pxe-tools-applications-exemple\.jsonl/)).toBeVisible();
+  await expect(page.getByText(/Journal technique sur la machine : \/var\/lib\/pxe-tools-applications\/nextcloud\.failure\.log/)).toBeVisible();
   await expect(barre).toHaveCount(0);
   item = app;
   await page.reload();
   await expect(page.getByRole("heading", { name: "Tout est prêt" })).toBeVisible();
   await expect(page.getByText("En service", { exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Applications" }).locator("time")).toHaveAttribute("datetime", app.access_expires_at!);
+  await expect(page.getByText(/^L’accès expire demain à \d\d:\d\d\.$/)).toBeVisible();
   await expect(barre).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Ouvrir l’application" })).toHaveAttribute("href", app.address!);
 });
