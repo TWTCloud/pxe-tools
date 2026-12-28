@@ -2,8 +2,8 @@
 
 use super::{
     agent::{Input, Session},
-    array_values, client_in_subnet, is_php_array, log_event, machine_for_mac, normalize_mac,
-    set_machine_status,
+    array_values, client_in_subnet, is_php_array, log_event, machine_for_mac, neighbor,
+    normalize_mac, set_machine_status, shared_card, SHARED_CARD,
 };
 use crate::{
     bearer, decimal, disk_identity::encoded, failure, header, install, json_response, param,
@@ -180,7 +180,14 @@ fn script(
     let Some(mac) = normalize_mac(raw_mac) else {
         return Ok(response(400, TEXT, "# ERREUR : mac required (?mac=...)\n"));
     };
+    if neighbor::refused(db, Some(IpAddr::V4(ip)), &mac)? {
+        return Ok(response(403, TEXT, neighbor::REFUSED));
+    }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if shared_card(&tx, &mac)? {
+        tx.commit()?;
+        return Ok(response(409, TEXT, format!("# {SHARED_CARD}\n")));
+    }
     let job = if let Some(machine) = machine_for_mac(&tx, &mac)? {
         let latest = tx
             .query_row(

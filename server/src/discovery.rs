@@ -2,7 +2,8 @@
 
 use crate::disk_identity;
 use crate::pxe::{
-    interface_macs, is_php_array, log_event, machine_for_mac, normalize_mac, set_machine_status,
+    card_macs, interface_macs, is_php_array, log_event, machine_for_mac, neighbor, normalize_mac,
+    set_machine_status, shared_card,
 };
 use crate::{failure, ApiResult};
 use base64::{
@@ -115,6 +116,19 @@ fn too_deep(value: &Value, depth: usize) -> bool {
         && (depth >= 64 || crate::pxe::array_values(value).any(|item| too_deep(item, depth + 1)))
 }
 
+fn note_first_inventory(
+    db: &Connection,
+    machine: i64,
+    peer: Option<IpAddr>,
+    expected: &str,
+) -> rusqlite::Result<()> {
+    let Some(card) = neighbor::other_card(peer, expected) else {
+        return Ok(());
+    };
+    let message = format!("Premier inventaire reçu de la carte {card}, et non de {expected} : vérifiez-le avant de choisir une action.");
+    log_event(db, machine, "warning", &message, None, None)
+}
+
 pub fn report(
     db: &mut Connection,
     ip: Option<IpAddr>,
@@ -139,6 +153,7 @@ pub fn report(
     let macs: HashSet<_> = std::iter::once(mac.clone())
         .chain(interface_macs(&data["interfaces"]))
         .collect();
+    let peer = ip;
     let ip = ip.map(|ip| ip.to_string());
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let started: String = tx.query_row(
@@ -185,9 +200,24 @@ pub fn report(
                 params![mac, inventory, wait_minutes(&tx)?, boot_arch],
             )?;
             let machine = tx.last_insert_rowid();
+            note_first_inventory(&tx, machine, peer, &mac)?;
             (machine, json!({"status":"created", "machine_id":machine}))
         }
         [(machine, primary, status)] => {
+            let recorded: Option<String> = tx.query_row(
+                "SELECT inventory_json FROM machines WHERE id = ?",
+                [machine],
+                |row| row.get(0),
+            )?;
+            // Le premier inventaire apprend les cartes ; les suivants viennent de l’une d’elles.
+            if !card_macs(recorded.as_deref()).is_empty() {
+                if neighbor::foreign(&tx, peer, *machine)? {
+                    tx.commit()?;
+                    return failure(403, "unknown network card");
+                }
+            } else {
+                note_first_inventory(&tx, *machine, peer, primary)?;
+            }
             tx.execute(
                 "UPDATE machines SET inventory_json = ?, last_seen_at = CURRENT_TIMESTAMP,
                  awaiting_action_until = datetime('now', ? || ' minutes'), boot_arch = COALESCE(?, boot_arch)
@@ -247,6 +277,10 @@ pub fn poll(db: &mut Connection, mac: &str) -> ApiResult {
         ));
     };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if shared_card(&tx, &mac)? {
+        tx.commit()?;
+        return failure(409, "network card shared by several devices");
+    }
     let Some(machine) = machine_for_mac(&tx, &mac)? else {
         let minutes = wait_minutes(&tx)?;
         tx.execute(

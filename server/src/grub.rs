@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use crate::pxe::{
-    log_event, menu_label, normalize_mac, owners_of_mac, parse_subnet, set_machine_status,
+    log_event, menu_label, neighbor, normalize_mac, owners_of_mac, parse_subnet, set_machine_status,
     SHARED_CARD,
 };
 use crate::{header, linux_install, response, setting, HttpResponse, TEXT};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
-use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 
 const DISCOVERY: &str = include_str!("../assets/pxe/grub-discovery.cfg").trim_ascii_end();
@@ -58,7 +57,10 @@ pub fn serve(
     else {
         return Ok(reply(503, "# PXE address unavailable\n"));
     };
-    let mac = normalize_mac(raw_mac).or_else(|| arp_mac(peer));
+    let mac = normalize_mac(raw_mac).or_else(|| neighbor::macs(peer).into_iter().next());
+    if neighbor::refused(db, Some(IpAddr::V4(peer)), raw_mac)? {
+        return Ok(reply(403, neighbor::REFUSED));
+    }
     let boot_arch = architecture(boot_arch);
     let default_arch = std::env::var("DEBIAN_ARCH").unwrap_or_default();
     let default_distro = std::env::var("DEBIAN_DEFAULT_VERSION").unwrap_or_default();
@@ -379,21 +381,6 @@ fn machine_codename(machine: &Machine) -> Option<&'static str> {
             },
         )
         .or_else(|| machine.preset_distro.as_deref().and_then(codename))
-}
-
-fn arp_mac(peer: Ipv4Addr) -> Option<String> {
-    let peer = peer.to_string();
-    fs::read_to_string("/proc/net/arp")
-        .ok()?
-        .lines()
-        .find_map(|line| {
-            let mut fields = line.split_ascii_whitespace();
-            if fields.next()? == peer {
-                normalize_mac(fields.nth(2)?).filter(|mac| mac != "00:00:00:00:00:00")
-            } else {
-                None
-            }
-        })
 }
 
 fn reply(status: u16, body: impl Into<String>) -> HttpResponse {
