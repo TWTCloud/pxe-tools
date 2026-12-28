@@ -438,7 +438,7 @@ probe()
         with sqlite3.connect(db_path) as db:
             db.execute("DELETE FROM settings WHERE key='apt_console_update'")
         command('systemctl', 'start', 'pxe-tools-worker.service')
-        wait_for('available')
+        wait_for('available', starting='idle')
 
     # A server installed from Test: nobody has touched the selector.
     stable_source = source.read_text()
