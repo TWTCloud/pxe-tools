@@ -296,6 +296,72 @@ async fn oracle_figure_au_catalogue_et_se_telecharge_par_la_selection_commune() 
 }
 
 #[tokio::test]
+async fn proxmox_backup_a_son_catalogue_et_son_media() {
+    let bench = bench();
+    let db = bench.database.open();
+    let cache = serde_json::json!({"checked": true, "unavailable": false, "images": [
+        {"version": "9.3-1", "arch": "amd64", "sha256": "a".repeat(64)},
+        {"product": "backup", "version": "4.2-1", "arch": "amd64", "sha256": "b".repeat(64)}
+    ]});
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES('proxmox_iso_catalog',?1)",
+        [cache.to_string()],
+    )
+    .unwrap();
+    let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    let families = catalog["families"].as_array().unwrap();
+    let backup = families
+        .iter()
+        .find(|f| f["code"] == "proxmox-backup")
+        .unwrap();
+    let ve = families.iter().find(|f| f["code"] == "proxmox").unwrap();
+    assert_eq!(backup["title"], "Proxmox Backup Server");
+    let cells = &backup["series"][0]["versions"][0]["cells"];
+    assert_eq!(cells[0]["value"], "proxmox-backup:4.2-1/amd64");
+    assert!(cells[1].is_null());
+    assert_eq!(ve["series"][0]["versions"][0]["version"], "9.3-1");
+
+    let configuration = format!("192.0.2.1:8443:{}", "a".repeat(64));
+    for (choice, status) in [
+        ("proxmox:4.2-1/amd64", 409),
+        ("proxmox-backup:4.2-1/arm64", 409),
+        ("proxmox-backup:4.2-1/amd64", 202),
+    ] {
+        let reply =
+            super::select(&bench.database.0, &[choice.into()], Some(&configuration)).unwrap();
+        assert_eq!(reply.status(), status, "{choice}");
+    }
+    let request: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key GLOB 'media_import_request_*'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let request: crate::media::Import = serde_json::from_str(&request).unwrap();
+    assert!(request.valid());
+    assert_eq!(request.kind, "proxmox-backup");
+    assert_eq!(request.sha256, "b".repeat(64));
+    assert_eq!(request.proxmox_version.as_deref(), Some("4.2-1"));
+
+    let pbs = bench.fixture.0.join("netboot/proxmox-backup/4.2-1/amd64");
+    std::fs::create_dir_all(&pbs).unwrap();
+    for name in ["linux", "initrd.gz", "source.iso", ".managed-answer"] {
+        std::fs::write(pbs.join(name), b"x").unwrap();
+    }
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let media = list["media"].as_array().unwrap();
+    let pbs = media
+        .iter()
+        .find(|m| m["family"] == "proxmox-backup")
+        .unwrap();
+    assert_eq!(pbs["key"], "proxmox-backup/4.2-1/amd64");
+    assert_eq!(pbs["title"], "Proxmox Backup Server 4.2-1");
+    assert_eq!(pbs["state"], "ready");
+    assert_eq!(pbs["delete"]["allowed"], false);
+}
+
+#[tokio::test]
 async fn le_catalogue_se_lit_et_se_choisit() {
     let bench = bench();
     let catalog = get(&bench, ROOT, "/admin/api/catalog").await;

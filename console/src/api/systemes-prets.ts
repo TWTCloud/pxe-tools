@@ -1,7 +1,7 @@
 import type { Famille, MediaImporte, SystemeResume, Systemes } from "./types.ts";
 
 const FAMILLES_DES_IMAGES: Record<string, Famille> = {
-  debian: "debian", ubuntu: "ubuntu", proxmox: "proxmox", fedora: "fedora",
+  debian: "debian", ubuntu: "ubuntu", proxmox: "proxmox", "proxmox-backup": "proxmox-backup", fedora: "fedora",
   almalinux: "almalinux", rocky: "rocky", centos: "centos", rhel9: "rhel", rhel: "rhel", oracle: "oracle",
 };
 

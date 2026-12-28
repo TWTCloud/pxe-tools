@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::{
+    catalog::proxmox::Product,
     disk_identity::{valid_wwid, SOLE_DISK},
     preseed,
     pxe::normalize_mac,
@@ -16,8 +17,19 @@ pub const PREFIX: &str = "/pxe/linux/auto/";
 pub enum Source {
     Ubuntu(String),
     Proxmox(String),
+    ProxmoxBackup(String),
     Rhel9(String),
     Rpm { distro: String, version: String },
+}
+
+impl Source {
+    pub(crate) fn proxmox(&self) -> Option<(Product, &str)> {
+        match self {
+            Self::Proxmox(version) => Some((Product::Ve, version)),
+            Self::ProxmoxBackup(version) => Some((Product::Backup, version)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -43,7 +55,9 @@ pub struct Plan {
 
 impl Plan {
     pub fn valid(&self) -> bool {
+        let proxmox = self.source.proxmox();
         matches!(self.arch.as_str(), "amd64" | "arm64")
+            && proxmox.is_none_or(|(product, version)| product.supports(version, &self.arch))
             && match &self.source {
                 Source::Rpm { distro, version } if distro == "oracle" => {
                     crate::catalog::oracle::media(version, &self.arch).is_some()
@@ -51,7 +65,6 @@ impl Plan {
                 Source::Rpm { distro, version } => {
                     crate::catalog::rpm_repository(distro, version, &self.arch).is_some()
                 }
-                Source::Proxmox(version) => crate::catalog::proxmox::version(version).is_some(),
                 _ => true,
             }
             && normalize_mac(&self.boot_mac).as_deref() == Some(self.boot_mac.as_str())
@@ -69,14 +82,11 @@ impl Plan {
             && match self.identity.as_str() {
                 "" => true,
                 "wwid" => valid_wwid(&self.serial),
-                // La réponse de Proxmox VE ne sait ni compter les disques ni lire leur taille.
-                SOLE_DISK => {
-                    !matches!(self.source, Source::Proxmox(_))
-                        && self.serial.bytes().all(|b| b.is_ascii_digit())
-                }
+                // La réponse de Proxmox ne sait ni compter les disques ni lire leur taille.
+                SOLE_DISK => proxmox.is_none() && self.serial.bytes().all(|b| b.is_ascii_digit()),
                 _ => false,
             }
-            && if matches!(&self.source, Source::Proxmox(_)) {
+            && if proxmox.is_some() {
                 valid_fqdn(&self.hostname)
                     && self.login == "root"
                     && valid_email(&self.proxmox_email)
@@ -118,7 +128,7 @@ impl Plan {
             STANDARD.encode(launcher)
         );
         match &self.source {
-            Source::Proxmox(_) => None,
+            Source::Proxmox(_) | Source::ProxmoxBackup(_) => None,
             Source::Ubuntu(_) => {
                 let late = format!(
                     "set -eu\ncurtin in-target --target=/target -- /bin/sh -ec \
@@ -169,7 +179,7 @@ impl Plan {
                     Source::Rpm { distro, version } => {
                         crate::catalog::rpm_repository(distro, version, &self.arch)?
                     }
-                    Source::Ubuntu(_) | Source::Proxmox(_) => {
+                    Source::Ubuntu(_) | Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
                         unreachable!("Not a Kickstart installation")
                     }
                 };

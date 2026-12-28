@@ -14,7 +14,7 @@ import { creerGarde, messageDEchec } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { SANS_IDENTIFIANT, contenuDisque, lignesPartitions, santeDisque, taille, typeDisque } from "../releve.ts";
 import { aller, lien } from "../route.ts";
-import { famille } from "../systemes.ts";
+import { estProxmox, famille } from "../systemes.ts";
 import { ChampLibre } from "../modeles/champs.tsx";
 import { CarteChoix, Resume, Retour } from "./pieces-assistant.tsx";
 import { FenetreAction, disquesVisables, type DemandeAction } from "./actions.tsx";
@@ -494,7 +494,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
   const reprise = debian && modele?.id === REPRISE;
   const suivre = reprise ? "Comme la dernière fois" : manuel && !modele ? "Valeur par défaut" : "Suivre le modèle";
   const windows = systeme.type === "windows";
-  const proxmox = systeme.famille === "proxmox";
+  const proxmox = estProxmox(systeme.famille);
   const serveur = estServeurWindows(systeme);
   const prepare = prepareWindows(saisie);
   // Hors Debian et Windows, un modèle apporte son compte et son mot de passe.
@@ -686,7 +686,7 @@ function compte(saisie: Saisie): string {
   const { systeme, modele, reglages: r } = saisie;
   if (systeme.type === "windows") return !prepareWindows(saisie) ? "À créer sur l’appareil" : estServeurWindows(systeme) ? "Administrator" : r.compte;
   if (systeme.type === "debian" && r.identifiant) return r.identifiant;
-  return modele?.compte || (systeme.famille === "proxmox" ? "root" : r.compte);
+  return modele?.compte || (estProxmox(systeme.famille) ? "root" : r.compte);
 }
 
 function ansible({ reglages: r }: Saisie): string | undefined {

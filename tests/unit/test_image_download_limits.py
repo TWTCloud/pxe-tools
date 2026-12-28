@@ -8,9 +8,11 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'docker/worker/scripts'
 TRANSFER = '#!/bin/bash\n[[ "$*" == *" -o "* || "$*" == *" -O "* ]] || exit 0\nulimit -f > "$RECORD/size"\nexit 1\n'
@@ -94,6 +96,79 @@ class ImageDownloadLimits(unittest.TestCase):
                                   'trap \'_iv_fetch https://mirror.example/SHA256SUMS "$RECORD/list"\' EXIT')
         self.assertLessEqual(size, 64 * 1024)
         self.assertLessEqual(delay, 3600)
+
+    def test_proxmox_backup_prepares_only_the_verified_amd64_iso(self):
+        spec = importlib.util.spec_from_file_location('prepare', SCRIPTS / 'prepare-pxe-media.py')
+        media = importlib.util.module_from_spec(spec)
+        with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            spec.loader.exec_module(media)
+            worker = media.load('proxmox_media', 'proxmox-media.py')
+        iso_name = 'proxmox-backup-server_4.2-1.iso'
+        iso = b'fixture PBS 4.2'
+        digest = hashlib.sha256(iso).hexdigest()
+        request = {
+            'kind': 'proxmox-backup', 'proxmox_version': '4.2-1', 'source': 'amd64',
+            'remote': False, 'profile': f'192.0.2.1:8443:{"a" * 64}', 'sha256': digest,
+        }
+
+        def download(url, destination, hosts, *args):
+            if destination.name == iso_name:
+                self.assertEqual(url, f'https://enterprise.proxmox.com/iso/{iso_name}')
+                self.assertEqual(hosts, {'enterprise.proxmox.com'})
+                destination.write_bytes(iso)
+            else:
+                self.assertTrue(url.endswith('/proxmox-auto-install-assistant_9.2.13_amd64.deb'))
+                self.assertEqual(hosts, {'download.proxmox.com'})
+                destination.write_bytes(b'fixture assistant')
+            return destination
+
+        def assistant(command, **kwargs):
+            if command[0] == 'dpkg-deb':
+                return
+            self.assertEqual(command[1:9], [
+                'prepare-iso', command[2], '--fetch-from', 'http', '--url',
+                'https://192.0.2.1:8443/pxe/proxmox/backup/answer', '--cert-fingerprint', 'a' * 64,
+            ])
+            self.assertEqual(command[2].name, iso_name)
+            self.assertIn('--pxe', command)
+            for name in ('vmlinuz', 'initrd.img', iso_name):
+                (command[-1] / name).write_bytes(iso)
+
+        def fingerprint(path):
+            if path.name == iso_name:
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+            return worker.ASSISTANT_HASH['amd64']
+
+        sign = Mock()
+        with (
+            patch.object(media, 'load', return_value=worker),
+            patch.object(media.native, 'ensure_http_tree',
+                         side_effect=lambda root, relative: (root / relative).mkdir(parents=True, exist_ok=True)),
+            patch.object(media, 'download', side_effect=download),
+            patch.object(media.windows, 'fingerprint', side_effect=fingerprint),
+            patch.object(media, 'sign_kernel', sign),
+            patch.object(worker.platform, 'machine', return_value='x86_64'),
+            patch.object(worker.shutil, 'which', return_value='/usr/bin/fixture'),
+            patch.object(worker.shutil, 'disk_usage', return_value=SimpleNamespace(free=12 * 1024**3)),
+            patch.object(worker.subprocess, 'run', side_effect=assistant) as runs,
+        ):
+            for changes, reason in [
+                ({'source': 'arm64'}, 'Configuration du média Proxmox invalide'),
+                ({'sha256': 'c' * 64}, 'empreinte de l’ISO Proxmox diffère'),
+            ]:
+                with self.assertRaisesRegex(media.MediaError, reason):
+                    media.prepare({**request, **changes}, self.root, Mock())
+            runs.assert_not_called()
+            self.assertEqual(media.prepare(request, self.root, Mock()),
+                             'Proxmox Backup Server 4.2-1 amd64 prêt dans le menu PXE.')
+            self.assertEqual(
+                worker.volume_path(self.root, ('proxmox-backup', '4.2-1', 'amd64'), media.directory),
+                self.root / 'pxe-netboot-iso/proxmox-backup/4.2-1/amd64/source.iso',
+            )
+        media_path = self.root / 'netboot/proxmox-backup/4.2-1/amd64'
+        self.assertTrue((media_path / '.managed-answer').is_file())
+        self.assertEqual((media_path / 'source.iso').read_bytes(), iso)
+        self.assertEqual(sign.call_args.args[0].name, 'linux')
 
     def test_oracle_uses_only_the_verified_cleartext_and_the_exact_iso_name(self):
         image = 'OracleLinux-R10-U3-aarch64-boot-uek.iso'

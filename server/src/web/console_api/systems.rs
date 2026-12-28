@@ -13,7 +13,7 @@ use super::{
     error, method_not_allowed, not_found,
 };
 use crate::{
-    catalog::proxmox,
+    catalog::proxmox::{self, Product},
     connect, deployment_model,
     images::{self, BlockReason, Change, Changed},
     imported_media::{self, MediaKey},
@@ -337,12 +337,15 @@ fn select(path: &Path, choices: &[String], profile: Option<&str>) -> Result<Repl
     let mut images = Vec::new();
     let mut proxmox = BTreeSet::new();
     for choice in choices.iter().take(CHOICES + 1) {
-        match (choice.strip_prefix("proxmox:"), device_id(choice)) {
-            (Some(release), _) => {
-                proxmox.insert(release.to_owned());
-            }
-            (None, Some(id)) => images.push(id),
-            (None, None) => return Ok(unavailable()),
+        let release = choice.split_once(':').and_then(|(family, release)| {
+            Some((Product::from_family(family)?, release.to_owned()))
+        });
+        if let Some(release) = release {
+            proxmox.insert(release);
+        } else if let Some(id) = device_id(choice) {
+            images.push(id);
+        } else {
+            return Ok(unavailable());
         }
     }
     if choices.is_empty() || choices.len() > CHOICES {
@@ -373,7 +376,7 @@ fn select(path: &Path, choices: &[String], profile: Option<&str>) -> Result<Repl
             return Ok(error(
                 StatusCode::CONFLICT,
                 "proxmox_unavailable",
-                "Une ISO Proxmox VE de la sélection est indisponible ou incompatible. Revenez au catalogue pour choisir une ISO disponible.",
+                "Une ISO Proxmox de la sélection est indisponible ou incompatible. Revenez au catalogue pour choisir une ISO disponible.",
                 None,
             ));
         }
@@ -409,7 +412,7 @@ fn import(path: &Path, body: &Media) -> Result<Reply, ErrorBox> {
             ));
         }
     }
-    if request.kind == "proxmox" || !request.valid() {
+    if Product::from_family(&request.kind).is_some() || !request.valid() {
         return Ok(error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_media",
@@ -536,7 +539,7 @@ fn imported_value(
         Value::Null
     };
     let family = match &item.key {
-        MediaKey::Proxmox { .. } => "proxmox",
+        MediaKey::Proxmox { product, .. } => product.family(),
         MediaKey::Rhel(_) => "rhel",
         _ => "windows",
     };
@@ -824,7 +827,7 @@ fn media_usages(
     let models = if models {
         let mut query = db.prepare(
             "SELECT id,name,distro,COALESCE(version_full,'') FROM presets
-             WHERE distro IN ('proxmox','rhel','windows') ORDER BY name,id",
+             WHERE distro IN ('proxmox','proxmox-backup','rhel','windows') ORDER BY name,id",
         )?;
         let rows = query.query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
@@ -833,7 +836,9 @@ fn media_usages(
         for row in rows {
             let (id, name, family, version) = row?;
             let used = match key {
-                MediaKey::Proxmox { .. } => family == "proxmox" && item.version.as_deref() == Some(&version),
+                MediaKey::Proxmox { product, .. } => {
+                    family == product.family() && item.version.as_deref() == Some(&version)
+                }
                 MediaKey::Rhel(_) => family == "rhel" && item.version.as_deref() == Some(&version),
                 _ => family == "windows" && MediaKey::of_edition(&version).as_ref() == Some(key),
             };
@@ -864,10 +869,11 @@ fn media_usages(
     )?)
 }
 
-const FAMILIES: [(&str, &str); 8] = [
+const FAMILIES: [(&str, &str); 9] = [
     ("debian", "Debian"),
     ("ubuntu", "Ubuntu Server"),
     ("proxmox", "Proxmox VE"),
+    ("proxmox-backup", "Proxmox Backup Server"),
     ("centos", "CentOS Stream"),
     ("fedora", "Fedora Server"),
     ("almalinux", "AlmaLinux"),

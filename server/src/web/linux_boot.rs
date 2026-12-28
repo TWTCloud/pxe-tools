@@ -2,6 +2,7 @@
 
 use super::{bytes, plain, ErrorBox, Reply, Site};
 use crate::{
+    catalog::proxmox::Product,
     catalog::oracle,
     configured_database, connect,
     imported_media::{self, MediaKey},
@@ -310,17 +311,22 @@ pub(super) fn menu(
         arch,
         &authority,
     )?;
-    entries.retain(|entry| !matches!(entry.source, Source::Proxmox(_)));
-    let mut proxmox = proxmox(site.assets.http_root(), arch)?;
+    entries.retain(|entry| entry.source.proxmox().is_none());
+    let mut proxmox = proxmox(site.assets.http_root(), arch, Product::Ve)?;
     let removing = imported_media::removing(&db)?;
     proxmox.retain(|media| {
-        !removing.contains(&MediaKey::Proxmox { version: media.version.clone(), arch: arch.into() })
+        !removing.contains(&MediaKey::Proxmox {
+            product: Product::Ve,
+            version: media.version.clone(),
+            arch: arch.into(),
+        })
     });
     linux_response(render(&entries, &proxmox, &authority, loader, server), head)
 }
 
-fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
-    let path = root.join("netboot/proxmox");
+fn proxmox(root: &Path, arch: &str, product: Product) -> Result<Vec<Proxmox>, ErrorBox> {
+    let family = product.family();
+    let path = root.join("netboot").join(family);
     let Ok(canonical) = path.canonicalize() else {
         return Ok(Vec::new());
     };
@@ -334,6 +340,9 @@ fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
         let Some(version) = version.to_str().filter(|value| imported_media::proxmox_version(value)) else {
             continue;
         };
+        if product == Product::Backup && !product.supports(version, arch) {
+            continue;
+        }
         let folder = path.join(version).join(arch);
         if !item.file_type()?.is_dir()
             || !ready(&canonical, &folder, &["linux", "initrd.gz"])
@@ -343,7 +352,7 @@ fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
         }
         entries.push(Proxmox {
             version: version.to_owned(),
-            base: format!("/netboot/proxmox/{version}/{arch}"),
+            base: format!("/netboot/{family}/{version}/{arch}"),
             managed: ready(&canonical, &folder, &[".managed-answer"]),
             external_answer: ready(&canonical, &folder, &[".external-answer"])
                 && fs::symlink_metadata(folder.join(".external-answer"))
@@ -356,8 +365,12 @@ fn proxmox(root: &Path, arch: &str) -> Result<Vec<Proxmox>, ErrorBox> {
     Ok(entries)
 }
 
-pub(super) fn proxmox_ready(root: &Path, version: &str, arch: &str) -> bool {
-    proxmox(root, arch).is_ok_and(|media| media.iter().any(|media| media.version == version))
+pub(super) fn proxmox_ready(root: &Path, version: &str, arch: &str, product: Product) -> bool {
+    proxmox(root, arch, product).is_ok_and(|media| {
+        media
+            .iter()
+            .any(|media| media.version == version && (product == Product::Ve || media.managed))
+    })
 }
 
 pub(super) fn proxmox_catalog_state(
@@ -365,9 +378,7 @@ pub(super) fn proxmox_catalog_state(
     image: &crate::catalog::proxmox::Image,
     configuration: Option<&str>,
 ) -> Result<Option<&'static str>, ErrorBox> {
-    if crate::catalog::proxmox::release_parts(&image.version).is_none()
-        || !matches!(image.arch.as_str(), "amd64" | "arm64")
-    {
+    if !image.product.supports(&image.version, &image.arch) {
         return Ok(None);
     }
     let root = match root.canonicalize() {
@@ -375,7 +386,7 @@ pub(super) fn proxmox_catalog_state(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let path = root.join("netboot/proxmox");
+    let path = root.join("netboot").join(image.product.family());
     let Ok(canonical) = path.canonicalize() else {
         return Ok(None);
     };
@@ -394,11 +405,16 @@ pub(super) fn proxmox_catalog_state(
         && iso_ready(&root, &canonical, &folder);
     let marker = folder.join(".managed-answer");
     if !fs::symlink_metadata(&marker).is_ok_and(|info| info.is_file()) {
-        return Ok(complete.then_some("downloaded"));
+        return Ok((image.product == Product::Ve && complete).then_some("downloaded"));
     }
     let current = complete
         && signed(&root, &folder.join("linux"))
-        && super::proxmox::catalog_media_matches(&marker, configuration, &image.sha256);
+        && super::proxmox::catalog_media_matches(
+            &marker,
+            configuration,
+            &image.sha256,
+            image.product,
+        );
     Ok(Some(if current { "downloaded" } else { "failed" }))
 }
 
@@ -418,29 +434,35 @@ pub(super) fn available(
         entries.push(rhel_entry("9", host.as_str(), base, url));
     }
     entries.extend(imported_rhel(root, arch, authority)?);
-    for media in proxmox(root, arch)?
-        .into_iter()
-        .filter(|media| media.managed && crate::catalog::proxmox::version(&media.version).is_some())
-    {
-        if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM os_images i JOIN init_jobs j ON j.job_type='image:delete:' || i.id
-             WHERE i.distro='proxmox' AND i.arch=?1 AND i.version_full=?2 AND j.status IN ('pending','running'))",
-            rusqlite::params![arch, media.version], |row| row.get::<_, bool>(0),
-        )? {
-            continue;
+    for product in Product::ALL {
+        for media in proxmox(root, arch, product)?
+            .into_iter()
+            .filter(|media| media.managed && product.supports(&media.version, arch))
+        {
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM os_images i JOIN init_jobs j ON j.job_type='image:delete:' || i.id
+                 WHERE i.distro=?3 AND i.arch=?1 AND i.version_full=?2 AND j.status IN ('pending','running'))",
+                rusqlite::params![arch, media.version, product.family()], |row| row.get::<_, bool>(0),
+            )? {
+                continue;
+            }
+            let kernel = format!("{}/linux", media.base);
+            entries.push(Entry {
+                title: format!("{} {}", product.title(), media.version),
+                version: media.version.clone(),
+                source: match product {
+                    Product::Ve => Source::Proxmox(media.version),
+                    Product::Backup => Source::ProxmoxBackup(media.version),
+                },
+                authority: authority.into(),
+                unsigned: !signed(root, &root.join(kernel.trim_start_matches('/'))),
+                kernel,
+                initrd: format!("{}/initrd.gz", media.base),
+                arguments:
+                    "ramdisk_size=16777216 rw quiet splash=silent proxmox-start-auto-installer"
+                        .into(),
+            });
         }
-        let kernel = format!("{}/linux", media.base);
-        entries.push(Entry {
-            title: format!("Proxmox VE {}", media.version),
-            version: media.version.clone(),
-            source: Source::Proxmox(media.version),
-            authority: authority.into(),
-            unsigned: !signed(root, &root.join(kernel.trim_start_matches('/'))),
-            kernel,
-            initrd: format!("{}/initrd.gz", media.base),
-            arguments: "ramdisk_size=16777216 rw quiet splash=silent proxmox-start-auto-installer"
-                .into(),
-        });
     }
     let removing = imported_media::removing(db)?;
     entries.retain(|entry| {
@@ -636,10 +658,11 @@ pub(super) fn automatic(
         return Ok(missing());
     }
     let authority = linux_install::authority(server, site.http_port);
-    if let Source::Proxmox(version) = &plan.source {
+    if let Some((product, version)) = plan.source.proxmox() {
         if site.boot_networks.is_some()
             && !super::proxmox::media_matches(
                 site.assets.http_root(),
+                product,
                 version,
                 &plan.arch,
                 &format!("{server}:{}", site.console_port.active()),
@@ -669,11 +692,11 @@ pub(super) fn automatic(
         (Source::Ubuntu(_), "vendor-data") => String::new(),
         (source, "grub.cfg") => {
             match source {
-                Source::Proxmox(version) => write!(
-                    entry.initrd,
-                    " newc:/proxmox.iso:(http,{authority})/netboot/proxmox/{version}/{}/source.iso",
-                    plan.arch
-                )?,
+                Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
+                    let (base, _) = entry.initrd.rsplit_once('/').expect("Proxmox initrd path");
+                    let iso = format!(" newc:/proxmox.iso:(http,{authority}){base}/source.iso");
+                    entry.initrd.push_str(&iso);
+                }
                 Source::Ubuntu(_) => write!(
                     entry.arguments,
                     " autoinstall 'ds=nocloud-net;s={seed}' ---"
@@ -953,6 +976,7 @@ mod tests {
     fn proxmox_catalog_prepares_again_a_kernel_without_the_server_signature() {
         let root = TestRoot::new();
         let image = crate::catalog::proxmox::Image {
+            product: Product::Ve,
             version: "9.2-1".into(),
             arch: "arm64".into(),
             sha256: "b".repeat(64),

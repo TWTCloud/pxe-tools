@@ -1,14 +1,14 @@
 /** Ce que chaque famille de modèle demande, et ce qui part au serveur. */
 import { familleImage } from "../api/systemes-prets.ts";
 import type { FicheModele, SaisieModele } from "../api/types.ts";
-import { famille } from "../systemes.ts";
+import { estProxmox, famille } from "../systemes.ts";
 import type { Famille } from "../api/types.ts";
 
 export const familleModele = (id: string): Famille => (id === "windows" ? "windows" : familleImage(id));
 export const nomFamille = (id: string): string => famille(familleModele(id)).nom;
 
 /** Les familles qu’un modèle peut porter, dans l’ordre du menu. */
-export const FAMILLES_MODELE = ["debian", "ubuntu", "windows", "proxmox", "fedora", "almalinux", "rocky", "centos", "rhel", "oracle"] as const;
+export const FAMILLES_MODELE = ["debian", "ubuntu", "windows", "proxmox", "proxmox-backup", "fedora", "almalinux", "rocky", "centos", "rhel", "oracle"] as const;
 
 export interface Saisie {
   nom: string;
@@ -44,7 +44,7 @@ export function creation(s: Saisie): SaisieModele {
   const base = { family: s.famille, name: s.nom.trim() };
   if (s.famille === "debian") return { ...base, codename: s.version, login: s.compte.trim(), password: s.mdp };
   if (s.famille === "windows") return { ...base, version: s.version };
-  if (s.famille === "proxmox") return { ...base, version: s.version.trim(), email: s.courriel.trim(), password: s.mdp };
+  if (estProxmox(s.famille)) return { ...base, version: s.version.trim(), email: s.courriel.trim(), password: s.mdp };
   return { ...base, version: s.version.trim(), login: s.compte.trim(), password: s.mdp };
 }
 
@@ -58,7 +58,7 @@ export function modification(s: Saisie, f: FicheModele, editionServeur: boolean)
     const playbook = f.ansible && (editionServeur || f.ansible.role || f.ansible.vars);
     return { name, version: s.version, ...(playbook ? (editionServeur ? ansible : { ansible_role: "", ansible_extra_vars: "" }) : {}) };
   }
-  if (f.family === "proxmox") return { name, version: s.version.trim(), email: s.courriel.trim(), ...motDePasse };
+  if (estProxmox(f.family)) return { name, version: s.version.trim(), email: s.courriel.trim(), ...motDePasse };
   return { name, version: s.version.trim(), login: s.compte.trim(), ...motDePasse };
 }
 

@@ -27,6 +27,7 @@ export const FAMILLES: FamilleSysteme[] = [
   { id: "ubuntu", nom: "Ubuntu Server", logo: ubuntu, usage: "Très documenté, mis à jour pendant cinq ans.", editeur: "Canonical", uefi: true },
   { id: "windows", nom: "Windows", logo: windows, usage: "Pour un poste de travail. Demande une licence Microsoft.", editeur: "Microsoft", uefi: true },
   { id: "proxmox", nom: "Proxmox VE", logo: proxmox, usage: "Pour faire tourner plusieurs machines virtuelles.", editeur: "Proxmox", uefi: true },
+  { id: "proxmox-backup", nom: "Proxmox Backup Server", logo: proxmox, usage: "Pour sauvegarder et restaurer vos systèmes.", editeur: "Proxmox", uefi: true },
   { id: "fedora", nom: "Fedora Server", logo: fedora, usage: "Des logiciels récents, une nouvelle version tous les six mois.", editeur: "Projet Fedora", uefi: true },
   { id: "almalinux", nom: "AlmaLinux", logo: almalinux, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "AlmaLinux OS Foundation", uefi: true },
   { id: "rocky", nom: "Rocky Linux", logo: rocky, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "RESF", uefi: true },
@@ -37,3 +38,5 @@ export const FAMILLES: FamilleSysteme[] = [
 
 export const famille = (id: Famille): FamilleSysteme =>
   FAMILLES.find((f) => f.id === id) ?? { id: "alpine", nom: "Alpine Linux", logo: alpine, usage: "", editeur: "Alpine", uefi: false };
+
+export const estProxmox = (id: string): boolean => id === "proxmox" || id === "proxmox-backup";

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::{
+    catalog::proxmox::Product,
     linux_install::{self, Regional},
     preseed,
 };
@@ -16,6 +17,7 @@ pub const SYSTEMS: &[(&str, &str)] = &[
     ("oracle", "Oracle Linux"),
     ("rhel", "Red Hat Enterprise Linux"),
     ("proxmox", "Proxmox VE"),
+    ("proxmox-backup", "Proxmox Backup Server"),
     ("windows", "Windows"),
 ];
 
@@ -75,8 +77,9 @@ pub fn valid(system_id: &str, login: &str, hash: &str, version: &str, advanced: 
     version_ok
         && hash.starts_with("$6$")
         && preseed::sanitized_hash(hash).is_some()
-        && if system_id == "proxmox" {
-            login == "root"
+        && if let Some(product) = Product::from_family(system_id) {
+            (product == Product::Ve || version.is_empty() || product.supports(version, "amd64"))
+                && login == "root"
                 && advanced["deployment"]["proxmox_email"]
                     .as_str()
                     .is_some_and(linux_install::valid_email)

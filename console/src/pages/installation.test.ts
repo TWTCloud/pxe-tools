@@ -71,6 +71,25 @@ test("un_disque_que_l_installateur_ne_reconnaitrait_pas_reste_refuse", () => {
   expect(refusDuDisque("serial", "DEMO 01", DEBIAN)).toBeUndefined();
 });
 
+test("proxmox_backup_demande_un_disque_identifie_et_le_compte_root", () => {
+  const image = { id: "proxmox-backup-4.2-1", family: "proxmox-backup", version: "4.2-1" } as const;
+  const pbs = systemesDe({ ...OPTIONS, linux: { images: [image], models: [] } }).find((s) => s.famille === image.family)!;
+  expect(pbs.nom).toBe("Proxmox Backup Server 4.2-1");
+  expect(refusDuDisque("single", "64000000000", pbs)).toContain("Proxmox Backup Server");
+  expect(refusDuDisque("wwid", "NAA.60022480112233445566778899AABBCC", pbs)).toBeUndefined();
+  const saisie = { ...choix({ nom: "pbs01", motDePasse: "phrase-de-test", motDePasse2: "phrase-de-test" }), systeme: pbs, modele: undefined };
+  expect(erreursDe(saisie)).toMatchObject({ nom: expect.any(String), courriel: expect.any(String) });
+  saisie.reglages.nom = "pbs01.exemple.test";
+  saisie.reglages.courriel = "admin@exemple.test";
+  expect(erreursDe(saisie)).toEqual({});
+  expect(demandeDe(saisie, "/dev/sda:DEMO-01", { enTest: false, redemarrer: false })).toEqual({
+    systeme: "linux", corps: {
+      system: image.family, image: image.id, disk: "/dev/sda:DEMO-01", hostname: "pbs01.exemple.test",
+      confirm: true, proxmox_email: "admin@exemple.test", password: "phrase-de-test", password_confirm: "phrase-de-test",
+    },
+  });
+});
+
 test("un_modele_sans_image_de_sa_version_se_remplace_avec_accord", () => {
   const modeles = { ...OPTIONS.debian.models[0]!, id: "9", series: "bookworm" };
   const remplace = modelesDe(DEBIAN, { ...OPTIONS, debian: { ...OPTIONS.debian, models: [modeles] } });

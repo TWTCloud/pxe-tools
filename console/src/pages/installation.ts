@@ -4,7 +4,7 @@
  */
 import { ErreurApi } from "../api/client.ts";
 import type { DemandeInstallation, DisqueAppareil, Famille, GroupeReglages, ImageDebian, ImageLinux, InstallationDebian, ModeAnsible, ModeleDebian, ModeleWindows, OptionsInstallation } from "../api/types.ts";
-import { famille } from "../systemes.ts";
+import { estProxmox, famille } from "../systemes.ts";
 
 export type Etape = "systeme" | "disque" | "reglages" | "verification";
 
@@ -74,7 +74,7 @@ export interface DisquePropose {
 function refusDuSysteme({ type, famille: id }: Systeme, { identity: { kind, value } }: DisqueAppareil): string | undefined {
   if (type === "debian") return undefined;
   if (!/^[A-Za-z0-9._-]+$/.test(value ?? "")) return "Son numéro de série contient un caractère que ce système ne sait pas relire.";
-  if (id === "proxmox" && kind === "single") return "Proxmox VE demande un disque avec un numéro de série ou un WWID.";
+  if (estProxmox(id) && kind === "single") return `${famille(id).nom} demande un disque avec un numéro de série ou un WWID.`;
   if (type === "windows" && kind === "wwid" && !value!.startsWith("NAA.6")) return "Windows ne reconnaît pas l’identifiant de ce disque.";
   return undefined;
 }
@@ -188,7 +188,7 @@ export function erreursDe(choix: Choix): Erreurs {
   const { systeme, modele, reglages: r } = choix;
   const debian = systeme.type === "debian";
   const linux = systeme.type === "linux";
-  const proxmox = systeme.famille === "proxmox";
+  const proxmox = estProxmox(systeme.famille);
   const prepare = prepareWindows(choix);
   const serveur = estServeurWindows(systeme);
   const sansModele = linux && !modele;
@@ -322,7 +322,7 @@ export function demandeDe(choix: Choix, disque: string, { enTest, redemarrer }: 
         system: systeme.image.family, image: systeme.image.id, disk: disque, hostname: r.nom, confirm: true,
         ...(modele
           ? { preset: modele.id, ...(modele.remplace ? { replace_image: true } : {}) }
-          : systeme.famille === "proxmox"
+          : estProxmox(systeme.famille)
             ? { proxmox_email: r.courriel, password: r.motDePasse, password_confirm: r.motDePasse2 }
             : { login: r.compte, password: r.motDePasse, password_confirm: r.motDePasse2 }),
       },

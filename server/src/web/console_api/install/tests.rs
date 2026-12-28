@@ -174,6 +174,77 @@ async fn un_blocage_est_dit_en_toutes_lettres() {
 }
 
 #[tokio::test]
+async fn proxmox_backup_se_programme_avec_un_disque_identifie() {
+    let bench = bench();
+    let folder = bench.http_root().join("netboot/proxmox-backup/4.2-1/amd64");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["linux", "initrd.gz", "source.iso", ".managed-answer"] {
+        std::fs::write(folder.join(name), b"x").unwrap();
+    }
+    let db = bench.database.open();
+    db.execute_batch(
+        r#"UPDATE machines SET inventory_json='{
+          "boot_mac":"02:00:00:00:00:07","discovery_ip":"192.0.2.50","inventory":{"boot_mode":"UEFI"},
+          "disks":[{"name":"sda","size_bytes":64000000000}]}' WHERE id=7;"#,
+    ).unwrap();
+    let mut body = json!({
+        "system": "proxmox-backup", "image": "proxmox-backup-4.2-1",
+        "disk": "/dev/sda:64000000000", "hostname": "pbs01.example.test", "confirm": true,
+        "proxmox_email": "admin@example.test",
+        "password": "un-mot-de-passe-de-test", "password_confirm": "un-mot-de-passe-de-test",
+    });
+    let reply = call(&bench, ROOT, "POST", "/devices/7/install/linux", &body).await;
+    assert_error(&reply, 409, "refused");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).unwrap()["field"],
+        "disk"
+    );
+    assert_eq!(scheduled(&bench).0, "discovered");
+
+    db.execute_batch(
+        r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',
+          json('[{"name":"sda","serial":"DEMO-01","identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]')) WHERE id=7;"#,
+    ).unwrap();
+    let options = get(&bench, ROOT, "/admin/api/devices/7/install-options").await;
+    assert!(options["linux"]["images"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({
+            "id": "proxmox-backup-4.2-1", "family": "proxmox-backup", "version": "4.2-1",
+        })));
+    body["disk"] = json!("/dev/sda:DEMO-01");
+    accepted(
+        &bench,
+        "POST",
+        "/devices/7/install/linux",
+        body.clone(),
+        201,
+    )
+    .await;
+    let snapshot = plan(&bench);
+    assert_eq!(snapshot["distro"], "proxmox-backup");
+    assert_eq!(
+        snapshot["linux_deployment"]["source"],
+        json!({"ProxmoxBackup": "4.2-1"})
+    );
+    assert_eq!(snapshot["linux_deployment"]["serial"], "DEMO-01");
+    assert_eq!(snapshot["linux_deployment"]["login"], "root");
+    installed(&bench);
+    db.execute_batch("UPDATE machines SET status='discovered', boot_arch='arm64' WHERE id=7;")
+        .unwrap();
+    let options = get(&bench, ROOT, "/admin/api/devices/7/install-options").await;
+    assert!(!options["linux"]["images"]
+        .to_string()
+        .contains("proxmox-backup"));
+    let reply = call(&bench, ROOT, "POST", "/devices/7/install/linux", &body).await;
+    assert_error(&reply, 409, "refused");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).unwrap()["field"],
+        "image"
+    );
+}
+
+#[tokio::test]
 async fn adresse_fixe_refusee_hors_debian() {
     let bench = bench();
     let body = json!({

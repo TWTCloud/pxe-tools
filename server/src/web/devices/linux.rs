@@ -2,7 +2,8 @@
 
 use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RULE};
 use crate::{
-    catalog, connect, deployment_model,
+    catalog::{self, proxmox::Product},
+    connect, deployment_model,
     disk_identity::SOLE_DISK,
     linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Regional, Source, KEYMAPS, LOCALES},
     preseed, pxe,
@@ -34,14 +35,16 @@ pub(super) fn supports(device: &Device) -> bool {
         && device.inventory["inventory"]["boot_mode"] == "UEFI"
 }
 
-// La réponse automatique de Proxmox VE désigne un disque par une propriété udev : elle ne sait ni
+// La réponse automatique de Proxmox désigne un disque par une propriété udev : elle ne sait ni
 // compter les disques ni lire leur taille.
-const PROXMOX_SOLE_DISK: &str = "Proxmox VE demande un disque avec un numéro de série ou un WWID : son installateur ne peut pas vérifier qu’un disque sans identifiant est toujours le seul de la machine.";
+const PROXMOX_SOLE_DISK: &str = "Proxmox demande un disque avec un numéro de série ou un WWID : son installateur ne peut pas vérifier qu’un disque sans identifiant est toujours le seul de la machine.";
 
 fn selector(entry: &Entry) -> String {
     match &entry.source {
         Source::Ubuntu(version) => format!("ubuntu-{version}"),
-        Source::Proxmox(version) => format!("proxmox-{version}"),
+        Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
+            format!("{}-{}", identity(entry).0, entry.version)
+        }
         Source::Rpm { distro, version } => format!("{distro}-{version}"),
         Source::Rhel9(url) => match url.trim_end_matches('/').rsplit_once('/') {
             Some((base, digest))
@@ -57,7 +60,8 @@ fn selector(entry: &Entry) -> String {
 pub(in crate::web) fn identity(entry: &Entry) -> (&str, &str) {
     let system = match &entry.source {
         Source::Ubuntu(_) => "ubuntu",
-        Source::Proxmox(_) => "proxmox",
+        Source::Proxmox(_) => Product::Ve.family(),
+        Source::ProxmoxBackup(_) => Product::Backup.family(),
         Source::Rpm { distro, .. } => distro,
         Source::Rhel9(_) => "rhel",
     };
@@ -80,7 +84,7 @@ fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
                 "Il vient d’un dépôt externe : préparez plutôt le DVD RHEL depuis le catalogue."
             }
             Source::Rhel9(_) => "Préparez de nouveau ce DVD pour le signer.",
-            Source::Proxmox(_) => {
+            Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
                 "Sélectionnez de nouveau cette image dans le catalogue pour le signer."
             }
         };
@@ -163,9 +167,10 @@ fn form(
         "127.0.0.1",
     )?;
     entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
+    let proxmox = Product::from_family(system).is_some();
     let disks: Vec<_> = device
         .install_disks()
-        .filter(|(_, _, identity)| system != "proxmox" || identity != SOLE_DISK)
+        .filter(|(_, _, identity)| !proxmox || identity != SOLE_DISK)
         .collect();
     let mut blockers = readiness::device(db, id, device, None)?;
     if disks.is_empty() {
@@ -256,10 +261,18 @@ fn form(
     html.push_str(&options);
     html.push_str("</select></label>");
     draft.problem(&mut html, "disk");
-    if system == "proxmox" && device.install_disks().any(|(_, _, identity)| identity == SOLE_DISK) {
+    if proxmox
+        && device
+            .install_disks()
+            .any(|(_, _, identity)| identity == SOLE_DISK)
+    {
         write!(html, "<p>{PROXMOX_SOLE_DISK}</p>")?;
     }
-    let rule = if system == "proxmox" { "linux-hostname-fqdn" } else { "linux-hostname-help" };
+    let rule = if proxmox {
+        "linux-hostname-fqdn"
+    } else {
+        "linux-hostname-help"
+    };
     write!(
         html,
         r#"<label>Nom d’hôte <input name="hostname" required maxlength="253" autocapitalize="none" spellcheck="false"{} value=""#,
@@ -268,11 +281,11 @@ fn form(
     escape(&mut html, draft.value("hostname", &device.hostname));
     html.push_str(r#""></label>"#);
     draft.problem(&mut html, "hostname");
-    if system != "proxmox" {
+    if !proxmox {
         html.push_str(r#"<small id="linux-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small>"#);
     }
     html.push_str(r#"<fieldset data-deploy-manual><legend>Paramètres sans modèle</legend>"#);
-    if system != "proxmox" {
+    if !proxmox {
         write!(
             html,
             r#"<label>Compte administrateur Linux <input name="login" maxlength="32" autocapitalize="none" spellcheck="false"{} value=""#,
@@ -282,11 +295,11 @@ fn form(
         html.push_str(r#""></label>"#);
         draft.problem(&mut html, "login");
     }
-    if matches!(system, "" | "proxmox") {
+    if system.is_empty() || proxmox {
         write!(
             html,
-            r#"<p id="linux-hostname-fqdn">Pour Proxmox VE, indiquez un nom DNS complet. Le compte est root.</p>
-<label>Adresse e-mail Proxmox VE <input name="proxmox_email" type="email" maxlength="254"{} value=""#,
+            r#"<p id="linux-hostname-fqdn">Pour Proxmox, indiquez un nom DNS complet. Le compte est root.</p>
+<label>Adresse e-mail Proxmox <input name="proxmox_email" type="email" maxlength="254"{} value=""#,
             draft.attributes("proxmox_email", "")
         )?;
         escape(&mut html, draft.value("proxmox_email", ""));
@@ -522,14 +535,15 @@ pub(in crate::web) fn schedule(
     if let Some(reason) = unbootable(&device, entry) {
         return Ok(Err(Refusal::conflict("image", reason)));
     }
-    if distro == "proxmox" && disk_identity == SOLE_DISK {
+    let proxmox = entry.source.proxmox().is_some();
+    if proxmox && disk_identity == SOLE_DISK {
         return Ok(Err(Refusal::conflict("disk", PROXMOX_SOLE_DISK)));
     }
     let hostname = input.hostname.trim().to_ascii_lowercase();
-    if distro == "proxmox" && !valid_fqdn(&hostname) {
-        return Ok(Err(Refusal::invalid("hostname", "Proxmox VE demande un nom DNS complet : lettres sans accent, chiffres et tirets, avec des points entre les parties. Exemple : pve-01.example.test")));
+    if proxmox && !valid_fqdn(&hostname) {
+        return Ok(Err(Refusal::invalid("hostname", "Indiquez un nom DNS complet, avec des lettres sans accent, des chiffres et des tirets. Exemple : serveur-01.example.test")));
     }
-    if distro != "proxmox" && !valid_hostname(&hostname) {
+    if !proxmox && !valid_hostname(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
     if crate::ansible_hosts::names_other_hosts(&tx, &hostname)? {
@@ -569,10 +583,10 @@ pub(in crate::web) fn schedule(
         )
     } else {
         let email = input.proxmox_email.trim().to_ascii_lowercase();
-        if distro != "proxmox" && !preseed::technical_account(&input.login) {
+        if !proxmox && !preseed::technical_account(&input.login) {
             return Ok(Err(Refusal::invalid("login", "Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root.")));
         }
-        if distro == "proxmox" && !valid_email(&email) {
+        if proxmox && !valid_email(&email) {
             return Ok(Err(Refusal::invalid("proxmox_email", "Indiquez une adresse e-mail valide, par exemple admin@example.test.")));
         }
         if !(12..=128).contains(&input.password.len()) || input.password.chars().any(char::is_control) {
@@ -589,11 +603,7 @@ pub(in crate::web) fn schedule(
         if let Some((field, message)) = regional.refusal() {
             return Ok(Err(Refusal::invalid(field, message)));
         }
-        let login = if distro == "proxmox" {
-            "root".into()
-        } else {
-            input.login
-        };
+        let login = if proxmox { "root".into() } else { input.login };
         let hash = preseed::hash_installation_password(&input.password)?;
         (login, hash, email, regional)
     };
@@ -609,7 +619,7 @@ pub(in crate::web) fn schedule(
         login,
         password_hash: hash,
         proxmox_email: email,
-        // Ubuntu et Proxmox VE ne passent pas par un Kickstart : leur réponse ignore ces choix.
+        // Ubuntu et Proxmox ne passent pas par un Kickstart : leur réponse ignore ces choix.
         regional: if deployment_model::kickstart(distro) { regional } else { Regional::default() },
     };
     if !plan.valid() {

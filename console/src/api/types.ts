@@ -562,7 +562,7 @@ export interface OperationCreee {
   action_id: string;
 }
 
-export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "oracle" | "alpine";
+export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "proxmox-backup" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "oracle" | "alpine";
 
 export interface SystemeResume {
   id: string;
@@ -1090,11 +1090,11 @@ export interface Systeme {
   actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
 }
 
-/** Un média de Proxmox VE, Red Hat ou Windows présent sur le serveur, même incomplet. */
+/** Un média de Proxmox, Red Hat ou Windows présent sur le serveur, même incomplet. */
 export interface MediaImporte {
   /** Reprise telle quelle dans l’adresse de l’API : `proxmox/9.2-1/amd64`. */
   key: string;
-  family: "proxmox" | "rhel" | "windows";
+  family: "proxmox" | "proxmox-backup" | "rhel" | "windows";
   title: string;
   version: string | null;
   arch: string;
@@ -1176,7 +1176,7 @@ export interface Stockage {
   http_root: string;
   default_inbox: string;
   inbox: string;
-  /** ISO gardées pour Ubuntu et Proxmox VE ; nul avec le dossier par défaut. */
+  /** ISO gardées pour Ubuntu et Proxmox ; nul avec le dossier par défaut. */
   isos: string | null;
 }
 

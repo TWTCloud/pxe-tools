@@ -3,6 +3,7 @@
 //! Les médias importés de Proxmox VE, Red Hat et Windows présents sur le serveur, même incomplets :
 //! un média abîmé doit pouvoir se retirer.
 
+use crate::catalog::proxmox::Product;
 use super::{linux_boot, winpe, ErrorBox};
 use crate::{
     deployment_model,
@@ -31,7 +32,8 @@ pub(super) struct Item {
 }
 
 pub(super) fn list(db: &Connection, root: &Path) -> Result<Vec<Item>, ErrorBox> {
-    let mut items = proxmox(db, root)?;
+    let mut items = proxmox(db, root, Product::Ve)?;
+    items.extend(proxmox(db, root, Product::Backup)?);
     items.extend(rhel(root));
     items.extend(windows(root));
     Ok(items)
@@ -53,13 +55,14 @@ fn folders(parent: &Path) -> Vec<String> {
     names
 }
 
-fn proxmox(db: &Connection, root: &Path) -> Result<Vec<Item>, ErrorBox> {
-    let library = root.join("netboot/proxmox");
+fn proxmox(db: &Connection, root: &Path, product: Product) -> Result<Vec<Item>, ErrorBox> {
+    let family = product.family();
+    let library = root.join("netboot").join(family);
     let mut items = Vec::new();
     for version in folders(&library).into_iter().rev() {
         for arch in ["amd64", "arm64"] {
             let folder = library.join(&version).join(arch);
-            let Some(key) = MediaKey::parse(&format!("proxmox/{version}/{arch}")) else {
+            let Some(key) = MediaKey::parse(&format!("{family}/{version}/{arch}")) else {
                 continue;
             };
             let managed = folder.join(".managed-answer").is_file();
@@ -71,8 +74,8 @@ fn proxmox(db: &Connection, root: &Path) -> Result<Vec<Item>, ErrorBox> {
             // Une ancienne image Proxmox garde sa fiche, et sa propre suppression.
             let recorded = db
                 .query_row(
-                    "SELECT 1 FROM os_images WHERE distro='proxmox' AND version_full=?1 AND arch=?2",
-                    [version.as_str(), arch],
+                    "SELECT 1 FROM os_images WHERE distro=?3 AND version_full=?1 AND arch=?2",
+                    [version.as_str(), arch, family],
                     |_| Ok(()),
                 )
                 .optional()?;
@@ -85,12 +88,12 @@ fn proxmox(db: &Connection, root: &Path) -> Result<Vec<Item>, ErrorBox> {
             };
             items.push(Item {
                 key,
-                title: format!("Proxmox VE {version}"),
+                title: format!("{} {version}", product.title()),
                 version: Some(version.clone()),
                 arch: arch.into(),
                 editions: Vec::new(),
                 size: imported_media::size(&folder, 1).ok().map(|size| size + retained),
-                ready: linux_boot::proxmox_ready(root, &version, arch),
+                ready: linux_boot::proxmox_ready(root, &version, arch, product),
                 managed,
             });
         }

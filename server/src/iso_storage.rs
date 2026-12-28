@@ -186,7 +186,7 @@ fn retained(
     let relative = image.strip_prefix(root.join("netboot")).map_err(|_| invalid())?;
     let mut components = relative.iter().map(|part| part.to_str().unwrap_or(""));
     let identity = (components.next(), components.next(), components.next(), components.next());
-    if !matches!(identity, (Some("ubuntu" | "proxmox"), Some(version), Some("amd64" | "arm64"), None)
+    if !matches!(identity, (Some("ubuntu" | "proxmox" | "proxmox-backup"), Some(version), Some("amd64" | "arm64"), None)
         if crate::images::safe_netboot_component(version))
     {
         return Ok(None);

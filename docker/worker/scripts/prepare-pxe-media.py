@@ -544,7 +544,7 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
     computed = (sha == "" and kind == "windows-iso" and request["remote"] is True
                 and windows_netboot.evaluation_center_link(request["source"]))
     published = kind == "rhel9" and sha == "" and request.get("redhat_token") is None
-    if kind == "proxmox":
+    if kind in ("proxmox", "proxmox-backup"):
         media = directory(root, "media")
         with (media / ".import-lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)

@@ -17,6 +17,7 @@ Aucun essai sur une machine physique n'est encore consigné.
 | Ubuntu Server 22.04 | Automatique | Installation interactive seulement |
 | Proxmox VE 9.2 | Automatique | Oui, version de test, amd64 |
 | Proxmox VE 9.3 | Automatique | Non consigné |
+| Proxmox Backup Server 4.1 et 4.2 | Automatique, amd64 | Non essayé |
 | AlmaLinux 10 | Automatique | Oui, version de test, amd64 et arm64 |
 | AlmaLinux 9 | Automatique | Oui, version de test, amd64 |
 | Rocky Linux 9 | Automatique | Oui, version de test, amd64 et arm64 |

@@ -155,3 +155,21 @@ donc gardez les mots de passe, les jetons et les réponses sur le serveur HTTPS.
 
 [ISO officielles Proxmox VE](https://download.proxmox.com/iso/) ·
 [Assistant Proxmox et préparation PXE](https://github.com/proxmox/pve-installer/tree/master/proxmox-auto-install-assistant)
+
+## Proxmox Backup Server 4
+
+Dans la nouvelle console, ouvrez **Images → Ajouter des images → Proxmox Backup
+Server**. Actualisez le catalogue, puis sélectionnez une ISO amd64 de la série 4
+à partir de 4.1. TWT Deploy vérifie l’index signé de Proxmox et l’empreinte de
+l’ISO officielle avant sa préparation PXE. Prévoyez 8 Gio libres sur le serveur
+et au moins 6 Gio de mémoire sur l’appareil.
+
+Inventoriez l’appareil en UEFI, puis choisissez **Proxmox Backup Server** dans
+l’assistant d’installation. Saisissez un nom DNS complet, une adresse e-mail et
+le mot de passe de `root`. Sélectionnez le disque entier par son numéro de série
+ou son WWID. L’installateur utilise ext4 et les paramètres réseau fournis par DHCP.
+Le suivi confirme le premier démarrage quand `proxmox-backup-proxy` est actif et
+répond en HTTPS sur le port 8007. Après un changement d’adresse PXE, de certificat
+ou de port HTTPS du serveur TWT Deploy, préparez le média de nouveau.
+
+[Installation automatique de Proxmox Backup Server](https://pbs.proxmox.com/docs/installation.html#install-proxmox-backup-server-unattended)

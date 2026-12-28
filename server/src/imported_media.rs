@@ -4,7 +4,10 @@
 //! leur dossier sur le disque suffit à les proposer. Leur retrait passe par la même tâche que celui
 //! des images, avec une clé à la place de l’identifiant.
 
-use crate::{deployment_model, images::safe_netboot_component, linux_install::Source, media, web};
+use crate::{
+    catalog::proxmox::Product, deployment_model, images::safe_netboot_component,
+    linux_install::Source, media, web,
+};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 use std::{
@@ -19,7 +22,11 @@ const JOB: &str = "image:delete:";
 /// Seule façon de désigner un média : aucun chemin n’est jamais repris d’une requête.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum MediaKey {
-    Proxmox { version: String, arch: String },
+    Proxmox {
+        product: Product,
+        version: String,
+        arch: String,
+    },
     Rhel(String),
     WindowsIso(String),
     WinPe(String),
@@ -32,7 +39,18 @@ impl MediaKey {
         let parts: Vec<_> = value.split('/').collect();
         match parts[..] {
             ["proxmox", version, arch @ ("amd64" | "arm64")] if proxmox_version(version) => {
-                Some(Self::Proxmox { version: version.into(), arch: arch.into() })
+                Some(Self::Proxmox {
+                    product: Product::Ve,
+                    version: version.into(),
+                    arch: arch.into(),
+                })
+            }
+            ["proxmox-backup", version, arch] if Product::Backup.supports(version, arch) => {
+                Some(Self::Proxmox {
+                    product: Product::Backup,
+                    version: version.into(),
+                    arch: arch.into(),
+                })
             }
             ["rhel9", sha256] if media::digest(sha256) => Some(Self::Rhel(sha256.into())),
             ["windows", sha256] if media::digest(sha256) => Some(Self::WindowsIso(sha256.into())),
@@ -53,7 +71,10 @@ impl MediaKey {
 
     pub(crate) fn of_source(source: &Source, arch: &str) -> Option<Self> {
         match source {
-            Source::Proxmox(version) => Self::parse(&format!("proxmox/{version}/{arch}")),
+            Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
+                let (product, version) = source.proxmox()?;
+                Self::parse(&format!("{}/{version}/{arch}", product.family()))
+            }
             Source::Rhel9(path) => {
                 let sha256 = path.strip_prefix(media::RHEL_PREFIX)?.trim_end_matches('/');
                 media::digest(sha256).then(|| Self::Rhel(sha256.into()))
@@ -69,7 +90,14 @@ impl MediaKey {
     /// Le dossier qui contient le média, et son nom dans ce dossier.
     pub(crate) fn location(&self, root: &Path) -> (PathBuf, &str) {
         match self {
-            Self::Proxmox { version, arch } => (root.join("netboot/proxmox").join(version), arch),
+            Self::Proxmox {
+                product,
+                version,
+                arch,
+            } => (
+                root.join("netboot").join(product.family()).join(version),
+                arch,
+            ),
             Self::Rhel(sha256) => (root.join("media/rhel9"), sha256),
             Self::WindowsIso(sha256) => (root.join("media/windows"), sha256),
             Self::WinPe(id) => (root.join("winpe/amd64"), id),
@@ -148,7 +176,11 @@ impl MediaKey {
     pub(crate) fn preparing(&self, db: &Connection) -> rusqlite::Result<bool> {
         let active = |status: &str| matches!(status, "pending" | "running");
         match self {
-            Self::Proxmox { version, arch } => Ok(media::proxmox_job_states(db)?
+            Self::Proxmox {
+                product,
+                version,
+                arch,
+            } => Ok(media::proxmox_job_states(db, *product)?
                 .get(&(version.clone(), arch.clone()))
                 .is_some_and(|status| active(status))),
             Self::Rhel(sha256) => Ok(media::rhel_job_states(db)?
@@ -200,7 +232,11 @@ impl MediaKey {
 impl std::fmt::Display for MediaKey {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Proxmox { version, arch } => write!(formatter, "proxmox/{version}/{arch}"),
+            Self::Proxmox {
+                product,
+                version,
+                arch,
+            } => write!(formatter, "{}/{version}/{arch}", product.family()),
             Self::Rhel(sha256) => write!(formatter, "rhel9/{sha256}"),
             Self::WindowsIso(sha256) => write!(formatter, "windows/{sha256}"),
             Self::WinPe(id) => write!(formatter, "winpe/{id}"),

@@ -5,6 +5,7 @@ use super::{
     ROUTE,
 };
 use crate::{
+    catalog::proxmox::Product,
     connect, deployment_model,
     linux_install::{valid_email, Regional},
     preseed,
@@ -136,16 +137,16 @@ pub(super) fn form(
         html.push_str(r#"">"#);
         draft.problem(&mut html, "version");
         html.push_str(r#"<small>Vous pourrez choisir le média prêt sur la fiche de la cible.</small></div>"#);
-        if system == "proxmox" {
+        if Product::from_family(system).is_some() {
             write!(
                 html,
-                r#"<div class="field"><label for="preset-email">Adresse e-mail Proxmox VE</label><input id="preset-email" name="email" type="email" maxlength="254" required{} value=""#,
+                r#"<div class="field"><label for="preset-email">Adresse e-mail Proxmox</label><input id="preset-email" name="email" type="email" maxlength="254" required{} value=""#,
                 draft.attributes("email", "")
             )?;
             escape(&mut html, draft.value("email", saved(|model| &model.email)));
             html.push_str(r#"">"#);
             draft.problem(&mut html, "email");
-            html.push_str(r#"<small>Proxmox VE utilise le compte root. Le nom DNS complet se renseigne pour chaque cible.</small></div>"#);
+            html.push_str(r#"<small>Proxmox utilise le compte root. Le nom DNS complet se renseigne pour chaque cible.</small></div>"#);
         } else {
             write!(
                 html,
@@ -327,11 +328,8 @@ pub(in crate::web) fn store(
     if id.is_some() && current.as_ref().is_none_or(|model| model.system != system) {
         return Ok(Err(unknown_model()));
     }
-    let login = if system == "proxmox" {
-        "root"
-    } else {
-        input.login.trim()
-    };
+    let proxmox = Product::from_family(system).is_some();
+    let login = if proxmox { "root" } else { input.login.trim() };
     let hash = if password.is_empty() {
         current
             .as_ref()
@@ -346,7 +344,7 @@ pub(in crate::web) fn store(
         .clone()
         .or_else(|| current.as_ref().map(|model| model.regional.clone()))
         .unwrap_or_default();
-    let advanced = if system == "proxmox" {
+    let advanced = if proxmox {
         json!({"deployment":{"proxmox_email":email}})
     } else {
         regional.advanced()
@@ -372,9 +370,9 @@ pub(in crate::web) fn store(
         }
     } else if !deployment_model::valid(system, login, &hash, version, &advanced) {
         let refusal = if !deployment_model::valid(system, login, &hash, "", &advanced) {
-            if system == "proxmox" && !valid_email(email) {
+            if proxmox && !valid_email(email) {
                 Refusal::invalid("email", "Indiquez une adresse e-mail valide, par exemple admin@example.test.")
-            } else if system != "proxmox" && !preseed::technical_account(login) {
+            } else if !proxmox && !preseed::technical_account(login) {
                 Refusal::invalid("login", ACCOUNT_RULE)
             } else {
                 Refusal::invalid("password", "Indiquez le mot de passe du compte installé, de 12 à 128 caractères.")

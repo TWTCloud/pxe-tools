@@ -1,3 +1,4 @@
+import { estProxmox } from "../systemes.ts";
 /** Les champs communs à la création et à la page d’un modèle. */
 import { Banner, Input, InputArea, Select, SensitiveInput } from "@cloudflare/kumo";
 import type { ChampReglage, ChoixModeles } from "../api/types.ts";
@@ -37,7 +38,7 @@ export function ChampsAcces({ v, changer, refus, garde }: Props & { garde: boole
   if (v.famille === "windows") return null;
   return (
     <>
-      {v.famille === "proxmox"
+      {estProxmox(v.famille)
         ? <Input label="Adresse e-mail" type="email" value={v.courriel} onChange={(e) => changer({ courriel: e.target.value })} placeholder="admin@example.com" autoComplete="off" {...(refus.email ? enErreur(refus.email) : { description: "Proxmox y envoie ses alertes. Son compte s’appelle toujours « root »." })} />
         : <Input label="Compte à créer" value={v.compte} onChange={(e) => changer({ compte: e.target.value })} placeholder="atelier" autoCapitalize="none" spellCheck={false} {...(refus.login ? enErreur(refus.login) : { description: "Ce compte pourra administrer l’appareil." })} />}
       <SensitiveInput label={garde ? "Nouveau mot de passe" : "Mot de passe"} value={v.mdp} onValueChange={(mdp) => changer({ mdp })} autoComplete="new-password" {...(refus.password ? enErreur(refus.password) : { description: garde ? "Laissez vide pour garder l’actuel." : "De 12 à 128 caractères." })} />

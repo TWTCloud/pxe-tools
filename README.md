@@ -25,12 +25,14 @@ machine is recorded yet.
 | CentOS Stream | 9, 10 | Not tested |
 | Oracle Linux | 9.9 and 10.3, amd64 and arm64 | Not tested |
 | Proxmox VE | 9.2 and later | Not tested |
+| Proxmox Backup Server | 4.1 and later in the 4.x series, amd64 | Not tested |
 
 “Not tested” means that the feature is in the console, but that no complete
 installation is recorded.
 
 - Debian installs in BIOS or UEFI mode. The other systems need a client in UEFI
-  mode and a disk that reports a serial number.
+  mode. For Proxmox VE and Proxmox Backup Server, select the disk by serial
+  number or WWID.
 - For Secure Boot with Debian or Oracle Linux, first enroll your server’s key
   on the client. The server must provide a signed PXE chain for the client’s
   architecture. See the Linux installer guide.

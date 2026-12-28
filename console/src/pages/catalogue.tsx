@@ -12,7 +12,7 @@ import { Cadre, EnTete, LogoFamille, Page } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { aller, useRoute } from "../route.ts";
-import { famille } from "../systemes.ts";
+import { estProxmox, famille } from "../systemes.ts";
 import { FenetreMedia, type Editeur } from "./media.tsx";
 
 /** `null` hors de la sélection multiple. */
@@ -58,7 +58,7 @@ export function Catalogue() {
       />
       {erreur && <Banner className="mb-4" variant="error" title="Le catalogue n’a pas pu être lu" description={erreur.message} />}
       {donnees?.refresh.failed && <Banner className="mb-4" variant="alert" title="La dernière recherche de versions a échoué" description="Les versions connues restent affichées." />}
-      {donnees?.proxmox_unavailable && <Banner className="mb-4" variant="alert" title="La source Proxmox VE est indisponible" description="Les dernières images vérifiées sont affichées." />}
+      {donnees?.proxmox_unavailable && <Banner className="mb-4" variant="alert" title="La source Proxmox est indisponible" description="Les dernières images vérifiées sont affichées." />}
       {!donnees ? !erreur && <div className="flex justify-center py-16"><Loader aria-label="Chargement" /></div> : (
         <LayerCard>
           <LayerCard.Primary className="gap-0 overflow-hidden p-0">
@@ -115,7 +115,7 @@ export const recommandee = (f: FamilleCatalogue): VersionCatalogue | undefined =
 interface PropsVersion {
   nom: string;
   cellule: CaseCatalogue | null | undefined;
-  /** Proxmox VE se prépare avec l’adresse du serveur : il faut le démarrage par le réseau. */
+  /** Un média Proxmox se prépare avec l’adresse du serveur : il faut le démarrage par le réseau. */
   bloquee: boolean;
   selection: Selection;
   telecharger: ((valeurs: string[]) => unknown) | null;
@@ -161,7 +161,7 @@ function LigneCatalogue({ famille: entree, colonne, proxmoxPret, selection, tele
   const versions = entree.series.flatMap((s) => s.versions.map((v) => ({ v, serie: s.name, canal: s.channel })));
   const autres = versions.filter(({ v }) => v !== principale);
   const rangees = autres.filter(({ v }) => v.archived).length;
-  const commun = { bloquee: entree.code === "proxmox" && !proxmoxPret, selection, telecharger };
+  const commun = { bloquee: estProxmox(entree.code) && !proxmoxPret, selection, telecharger };
   return (
     <li className="border-t border-kumo-hairline first:border-t-0">
       <Collapsible.Root open={ouvert} onOpenChange={setOuvert}>
