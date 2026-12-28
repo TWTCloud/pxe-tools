@@ -23,7 +23,7 @@
 : "${UBUNTU_CD_KEYRING:=/usr/share/keyrings/pxe/pxe-ubuntu-cd.gpg}"
 
 # Téléchargement robuste : suit les redirects, retries, -fsS échoue sur HTTP≥400.
-_iv_fetch() { curl -fsSL --retry 3 --retry-delay 2 --max-time 120 -o "$2" "$1"; }
+_iv_fetch() { ( bounded_download 16384 600 curl -fsSL --retry 3 --retry-delay 2 --max-time 120 -o "$2" "$1" ); }
 
 # Une adresse web complète, sans espace.
 web_address() { [[ "$1" =~ ^https?://[^[:space:][:cntrl:]]+$ ]]; }
