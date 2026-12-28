@@ -10,6 +10,8 @@ use crate::web::{
 };
 use rusqlite::{types::FromSql, Connection};
 use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::time::timeout;
 
 const DISK: &str = "/dev/sda:DEMO-DISK-04";
 const OTHER_DISK: &str = "/dev/sdb:DEMO-DISK-05";
@@ -152,6 +154,36 @@ async fn chaque_route_demande_son_droit() {
             assert_ne!(reply.status, 403, "{method} {path}: {}", reply.body);
         }
     }
+}
+
+#[tokio::test]
+async fn un_droit_retire_vaut_pour_la_demande_qui_attend() {
+    for (path, body) in [("/4/wipes", wipe()), ("/4/disktests", writing_test())] {
+        let bench = bench();
+        account(&bench, "operateur", &[Permission::Wipe]);
+        let db = bench.database.open();
+        let before = content(&db);
+        let rights = bench.rights();
+        let changing = rights.write().unwrap();
+        let mut waiting = Box::pin(call(&bench, "operateur", "POST", path, &body));
+        assert!(timeout(Duration::from_millis(500), &mut waiting).await.is_err(), "{path}");
+        db.execute("UPDATE users SET permissions=0 WHERE username='operateur'", []).unwrap();
+        drop(changing);
+        assert_error(&waiting.await, 403, "forbidden");
+        assert_eq!(content(&db), before, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn un_changement_de_compte_attend_la_fin_des_actions() {
+    let bench = bench();
+    let rights = bench.rights();
+    let acting = rights.read().unwrap();
+    let headers = format!("{}{JSON}{ORIGIN}", bench.cookie(ROOT));
+    let mut waiting = Box::pin(bench.send("PATCH", "/admin/api/accounts/7", &headers, r#"{"inconnu":1}"#));
+    assert!(timeout(Duration::from_millis(500), &mut waiting).await.is_err());
+    drop(acting);
+    assert_eq!(waiting.await.status, 422);
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::{Duration, Instant},
 };
 use tokio::{sync::Semaphore, task};
@@ -125,6 +125,26 @@ impl Action {
             Self::ApiJobs(route) => route.is_media_import(db),
             _ => Ok(false),
         }
+    }
+
+    fn changes_rights(&self) -> bool {
+        match self {
+            Self::Users(form) | Self::Profile(form) => form.is_some(),
+            Self::ApiAccounts(_) => true,
+            _ => false,
+        }
+    }
+
+    fn acts_on_devices(&self) -> bool {
+        matches!(
+            self,
+            Self::Device(..)
+                | Self::Linux(..)
+                | Self::WindowsTarget(..)
+                | Self::Bulk(..)
+                | Self::ApiDeviceActions(_)
+                | Self::ApiInstall(..)
+        )
     }
 
     fn permission(&self, method: &hyper::Method) -> Option<Permission> {
@@ -243,6 +263,9 @@ pub(super) struct Console {
     proxies: TrustedProxies,
     pub(super) sessions: Sessions,
     pub(super) sign_in: Arc<SignIn>,
+    /// Pris en lecture du contrôle du droit à la fin d’une action sur un appareil, et en écriture
+    /// pour changer un compte : une action acceptée l’est toujours avec les droits du moment.
+    pub(super) rights: Arc<RwLock<()>>,
 }
 
 impl Console {
@@ -255,6 +278,7 @@ impl Console {
             proxies: TrustedProxies::from_environment(),
             sessions: Sessions::from_environment(),
             sign_in: Arc::new(SignIn::from_environment()),
+            rights: Arc::default(),
         }
     }
 
@@ -268,6 +292,7 @@ impl Console {
             proxies: TrustedProxies::from_environment(),
             sessions,
             sign_in: Arc::new(sign_in),
+            rights: Arc::default(),
         }
     }
 
@@ -562,7 +587,10 @@ impl Console {
         let config = config.to_owned();
         let sessions = self.sessions.clone();
         let sign_in = self.sign_in.clone();
+        let rights = self.rights.clone();
         let result = task::spawn_blocking(move || {
+            // La connexion met à jour les droits tirés des groupes.
+            let _changing = rights.write().unwrap_or_else(PoisonError::into_inner);
             let db_path = configured_database(&config)?;
             let mut db = connect(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
             match purpose {
@@ -721,7 +749,13 @@ impl Console {
             .get(ACCEPT)
             .is_some_and(|value| value == "application/json");
         let sign_in = self.sign_in.clone();
+        let rights = self.rights.clone();
         let reply = task::spawn_blocking(move || {
+            let writes = !matches!(method, hyper::Method::GET | hyper::Method::HEAD);
+            let _changing = (writes && action.changes_rights())
+                .then(|| rights.write().unwrap_or_else(PoisonError::into_inner));
+            let _acting = (writes && action.acts_on_devices())
+                .then(|| rights.read().unwrap_or_else(PoisonError::into_inner));
             let mut authenticated = false;
             let mut session_ended = None;
             let reply = (|| {
