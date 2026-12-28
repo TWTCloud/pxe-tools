@@ -35,6 +35,8 @@ const NETBOOT: &[(&str, &str)] = &[
     ("late-command", "Configuration finale"),
 ];
 
+const END_NOT_RECEIVED: &str = "Fin non reçue";
+
 pub(super) fn fragment(db: &Connection, machine: i64) -> Result<Reply, ErrorBox> {
     if !db.query_row(
         "SELECT EXISTS(SELECT 1 FROM machines WHERE id=?1)",
@@ -143,7 +145,7 @@ pub(in crate::web) fn render(db: &Connection, machine: i64) -> Result<Option<Str
             escape(
                 &mut html,
                 if state == "unknown" {
-                    "Fin non reçue"
+                    END_NOT_RECEIVED
                 } else {
                     label(STATUSES, state)
                 },
@@ -165,6 +167,34 @@ pub(in crate::web) fn render(db: &Connection, machine: i64) -> Result<Option<Str
         "</ol><p><a href=\"/admin/inventaire/{machine}#task-progress\">Actualiser</a></p></section>"
     )?;
     Ok(Some(html))
+}
+
+/// Les étapes d’une opération finie dont la fin n’est jamais arrivée. `kind` vaut `action`,
+/// `install` ou `wipe`, selon ce que désigne `id`.
+pub(super) fn unfinished(
+    db: &Connection,
+    html: &mut String,
+    kind: &str,
+    id: i64,
+) -> Result<(), ErrorBox> {
+    let mut query = db.prepare(
+        "SELECT task_type,phase_key FROM task_phases WHERE status='unknown' AND (
+             (task_type=?1 AND task_id=?2)
+             OR (?1='action' AND task_type='install'
+                 AND task_id IN (SELECT id FROM installations WHERE action_id=?2))
+             OR (?1='action' AND task_type='wipe'
+                 AND task_id IN (SELECT id FROM wipes WHERE action_id=?2)))
+         ORDER BY id",
+    )?;
+    let mut rows = query.query(params![kind, id])?;
+    while let Some(row) = rows.next()? {
+        let (task, code): (String, String) = (row.get(0)?, row.get(1)?);
+        let declared = if task == "wipe" { WIPE } else { INSTALL };
+        html.push_str("<p>");
+        escape(html, label(declared, &code));
+        write!(html, " · {END_NOT_RECEIVED}</p>")?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
