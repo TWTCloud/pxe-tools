@@ -20,8 +20,8 @@ machine is recorded yet.
 | Ubuntu Server | 22.04, 24.04, 26.04 | 24.04 on amd64, with an earlier beta |
 | Red Hat Enterprise Linux | 9 | 9.9 on amd64, with an earlier beta |
 | Windows | 10 and 11, x86-64 | Windows 11 Pro, with an earlier beta |
-| Windows Server | 2022 and 2025, x86-64 | Not tested |
-| AlmaLinux, Rocky Linux | 8, 9, 10 | Not tested |
+| Windows Server | 2022 and 2025, x86-64 | 2025 on amd64 (evaluation edition) |
+| AlmaLinux, Rocky Linux | 8, 9, 10 | AlmaLinux 10 on amd64 |
 | CentOS Stream | 9, 10 | Not tested |
 | Proxmox VE | 9.2 and later | Not tested |
 

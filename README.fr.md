@@ -20,8 +20,8 @@ seulement. Aucun essai sur une machine physique n’est encore consigné.
 | Ubuntu Server | 22.04, 24.04, 26.04 | 24.04 sur amd64, avec une bêta antérieure |
 | Red Hat Enterprise Linux | 9 | 9.9 sur amd64, avec une bêta antérieure |
 | Windows | 10 et 11, x86-64 | Windows 11 Pro, avec une bêta antérieure |
-| Windows Server | 2022 et 2025, x86-64 | Non essayé |
-| AlmaLinux, Rocky Linux | 8, 9, 10 | Non essayé |
+| Windows Server | 2022 et 2025, x86-64 | 2025 sur amd64 (édition d’évaluation) |
+| AlmaLinux, Rocky Linux | 8, 9, 10 | AlmaLinux 10 sur amd64 |
 | CentOS Stream | 9, 10 | Non essayé |
 | Proxmox VE | 9.2 et suivantes | Non essayé |
 
