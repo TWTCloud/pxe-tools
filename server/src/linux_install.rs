@@ -19,6 +19,7 @@ pub enum Source {
     Proxmox(String),
     ProxmoxBackup(String),
     Rhel9(String),
+    Agama { distro: String, image: String },
     Rpm { distro: String, version: String },
 }
 
@@ -59,6 +60,11 @@ impl Plan {
         matches!(self.arch.as_str(), "amd64" | "arm64")
             && proxmox.is_none_or(|(product, version)| product.supports(version, &self.arch))
             && match &self.source {
+                Source::Agama { distro, image } => match distro.as_str() {
+                    "opensuse" => image == crate::catalog::suse::LEAP,
+                    "sles" => crate::media::digest(image),
+                    _ => false,
+                },
                 Source::Rpm { distro, version } if distro == "oracle" => {
                     crate::catalog::oracle::media(version, &self.arch).is_some()
                 }
@@ -83,7 +89,11 @@ impl Plan {
                 "" => true,
                 "wwid" => valid_wwid(&self.serial),
                 // La réponse de Proxmox ne sait ni compter les disques ni lire leur taille.
-                SOLE_DISK => proxmox.is_none() && self.serial.bytes().all(|b| b.is_ascii_digit()),
+                SOLE_DISK => {
+                    proxmox.is_none()
+                        && !matches!(self.source, Source::Agama { .. })
+                        && self.serial.bytes().all(|b| b.is_ascii_digit())
+                }
                 _ => false,
             }
             && if proxmox.is_some() {
@@ -114,7 +124,10 @@ impl Plan {
         let guard = self.guard(&boot_mac);
         let authority = authority(server, port);
         let mut launcher = preseed::first_boot_script(server, port, &machine_mac, token);
-        if matches!(&self.source, Source::Rhel9(_) | Source::Rpm { .. }) {
+        if matches!(
+            &self.source,
+            Source::Rhel9(_) | Source::Rpm { .. } | Source::Agama { .. }
+        ) {
             launcher = launcher.replace("ssh.service", "sshd.service");
         }
         let target = "/etc/systemd/system-generators/pxe-first-boot";
@@ -130,6 +143,58 @@ impl Plan {
         );
         match &self.source {
             Source::Proxmox(_) | Source::ProxmoxBackup(_) => None,
+            Source::Agama { distro, .. } => {
+                let product = if distro == "opensuse" {
+                    "openSUSE_Leap"
+                } else {
+                    "SLES"
+                };
+                // The storage search also rejects a missing persistent link if the
+                // device changes between the guard and application of the profile.
+                let profile = json!({
+                    "product": {"id": product},
+                    "hostname": {"static": self.hostname},
+                    "user": {
+                        "fullName": self.login, "userName": self.login,
+                        "password": self.password_hash, "hashedPassword": true
+                    },
+                    "software": {"packages": ["curl", "openssh-server"]},
+                    "storage": {
+                        "boot": {"configure": true, "device": "system"},
+                        "drives": [{
+                            "alias": "system",
+                            "search": {"condition": {"name": "@TWT_DISK@"}, "ifNotFound": "error"},
+                            "partitions": [{"search": "*", "delete": true}, {"generate": "default"}]
+                        }]
+                    },
+                    "scripts": {"post": [{
+                        "name": "pxe-first-boot",
+                        "chroot": true,
+                        "content": format!("#!/bin/sh\nset -eu\n{save}\n{end}\n")
+                    }]}
+                });
+                let signals = install_signals(&authority, &machine_mac, token);
+                // Agama may continue after a script error. Only a successful guard can
+                // publish the local profile named by inst.auto.
+                Some(format!(
+                    "#!/bin/bash\nset -eu\numask 077\nprofile=/run/twt-deploy-profile.json\n\
+                     {signals}\nstep=partitioning_started\n{}\n\
+                     rm -f -- \"$profile\" \"$profile.tmp\"\n{guard}\n\
+                     {}\ntypes=$(lsblk -nr -o TYPE '{}')\n\
+                     test -n \"$types\"\nif printf '%s\\n' \"$types\" | grep -Eqv '^(disk|part)$'; then exit 1; fi\n\
+                     {}\ntarget=''\nfor link in /dev/disk/by-id/*; do\n\
+                       case $link in *[!A-Za-z0-9/_.:+-]*) continue ;; esac\n\
+                       [ \"$(readlink -f -- \"$link\")\" = '{}' ] || continue\n\
+                       target=$link\n  break\ndone\ntest -n \"$target\"\n\
+                     sed \"s|@TWT_DISK@|$target|\" > \"$profile.tmp\" <<'PROFILE'\n\
+                     {profile}\nPROFILE\nmv -- \"$profile.tmp\" \"$profile\"\nphase disk-guard success\ncheckpoint info ''\n",
+                    reason("Le profil Agama ne peut pas être enregistré"),
+                    reason("Le disque cible est utilisé par un assemblage de périphériques"),
+                    self.disk,
+                    reason("Le disque cible n’a pas de lien persistant utilisable"),
+                    self.disk,
+                ))
+            }
             Source::Ubuntu(_) => {
                 let late = format!(
                     "set -eu\ncurtin in-target --target=/target -- /bin/sh -ec \
@@ -172,7 +237,7 @@ impl Plan {
                     Source::Rpm { distro, .. } if distro == "fedora" => "custom-environment",
                     _ => "minimal-environment",
                 };
-                let signals = kickstart_signals(&authority, &machine_mac, token);
+                let signals = install_signals(&authority, &machine_mac, token);
                 let repo = match &self.source {
                     Source::Rhel9(repo) if repo.starts_with(crate::media::RHEL_PREFIX) => {
                         format!("http://{authority}{repo}")
@@ -185,7 +250,10 @@ impl Plan {
                     Source::Rpm { distro, version } => {
                         crate::catalog::rpm_repository(distro, version, &self.arch)?
                     }
-                    Source::Ubuntu(_) | Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
+                    Source::Ubuntu(_)
+                    | Source::Proxmox(_)
+                    | Source::ProxmoxBackup(_)
+                    | Source::Agama { .. } => {
                         unreachable!("Not a Kickstart installation")
                     }
                 };
@@ -455,7 +523,7 @@ fn reason(text: &str) -> String {
 
 /// Anaconda n’exécute pas `%onerror` quand `%pre` ou `%post` échoue : chaque script signale
 /// donc lui-même son échec.
-fn kickstart_signals(authority: &str, mac: &str, token: &str) -> String {
+fn install_signals(authority: &str, mac: &str, token: &str) -> String {
     format!(
         r#"send() {{ curl -fsS --connect-timeout 5 --max-time 15 -o /dev/null "$@" || true; }}
 phase() {{ send -H 'Authorization: Bearer {token}' "http://{authority}/api/task-phase?task=install&mac={mac}&phase=$1&status=$2"; }}
@@ -765,7 +833,7 @@ mod kickstart {
     fn signals(ending: &str) -> (Option<i32>, String) {
         let script = format!(
             "curl() {{ printf '%s\\n' \"$*\"; }}\n{}\nstep=partitioning_started\n{}\nset -eu\n{ending}\n",
-            kickstart_signals("192.0.2.1", MAC, "jeton"),
+            install_signals("192.0.2.1", MAC, "jeton"),
             reason("Disque différent"),
         );
         let output = Command::new("bash").args(["-c", &script]).output().unwrap();
@@ -944,6 +1012,75 @@ mod disks_without_serial {
         assert!(!accepts(&plan, &[], "/dev/sda disk DEMO-02"));
         assert!(!accepts(&plan, &[], "/dev/sda disk"));
         assert!(!accepts(&plan, &[], "/dev/sdb disk DEMO-01"));
+    }
+
+    #[test]
+    fn agama_ne_cree_son_profil_que_pour_le_disque_identifie() {
+        let source: Source = serde_json::from_value(json!({
+            "Agama": {"distro": "sles", "image": "a".repeat(64)}
+        }))
+        .unwrap();
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        let single = plan(source.clone(), SOLE_DISK, "10737418240");
+        assert!(!single.valid());
+        let target = plan(source, "", "DEMO-01");
+        let answer = target
+            .configuration(&target.boot_mac, &"a".repeat(64), server, 80, "16.0")
+            .unwrap();
+        let folder = Sysfs::new(&[]);
+
+        let filename = folder.0.join("profile.json");
+        let links = folder.0.join("by-id");
+        std::fs::create_dir(&links).unwrap();
+        let link_path = links.join("scsi-DEMO-01");
+        std::fs::write(&link_path, b"").unwrap();
+        let script = answer
+            .replace("/run/twt-deploy-profile.json", filename.to_str().unwrap())
+            .replace("/dev/disk/by-id/*", &format!("{}/*", links.display()));
+        let script = format!(
+            "test() {{ if [ \"$1\" = -d ] || [ \"$1\" = -b ]; then return 0; fi; builtin test \"$@\"; }}\n\
+             grep() {{ if [ \"$1\" = -Fiqx ]; then return 0; fi; command grep \"$@\"; }}\nudevadm() {{ return 0; }}\nuname() {{ echo x86_64; }}\n\
+             lsblk() {{ if [ \"$1\" = -nr ]; then printf '%s\\n' \"$TYPES\"; else printf '%s\\n' \"$DISKS\"; fi; }}\nreadlink() {{ printf '%s\\n' \"$LINK\"; }}\n\
+             curl() {{ return 0; }}\n{script}"
+        );
+        let run = |disks, link, types| {
+            Command::new("bash")
+                .arg("-c")
+                .arg(&script)
+                .env("DISKS", disks)
+                .env("LINK", link)
+                .env("TYPES", types)
+                .status()
+                .unwrap()
+                .success()
+        };
+        for (disks, link, types) in [
+            ("/dev/sda disk WRONG", "/dev/sda", "disk"),
+            (
+                "/dev/sda disk DEMO-01\n/dev/sdb disk DEMO-01",
+                "/dev/sda",
+                "disk",
+            ),
+            ("/dev/sdb disk DEMO-01", "/dev/sda", "disk"),
+            ("/dev/sda disk DEMO-01", "/dev/sdb", "disk"),
+            ("/dev/sda disk DEMO-01", "/dev/sda", "disk\npart\nlvm"),
+        ] {
+            assert!(!run(disks, link, types));
+            assert!(!filename.exists());
+        }
+        assert!(run("/dev/sda disk DEMO-01", "/dev/sda", "disk\npart"));
+        let profile: Value =
+            serde_json::from_str(&std::fs::read_to_string(&filename).unwrap()).unwrap();
+        assert_eq!(profile["product"]["id"], "SLES");
+        assert_eq!(profile["user"]["hashedPassword"], true);
+        assert_eq!(profile["user"]["password"], target.password_hash);
+        assert_eq!(profile["storage"]["drives"].as_array().unwrap().len(), 1);
+        assert_eq!(profile["storage"]["boot"]["device"], "system");
+        let search = &profile["storage"]["drives"][0]["search"];
+        assert_eq!(search["condition"]["name"], link_path.to_str().unwrap());
+        assert_eq!(search["ifNotFound"], "error");
+        assert!(!run("/dev/sda disk WRONG", "/dev/sda", "disk"));
+        assert!(!filename.exists());
     }
 
     #[test]

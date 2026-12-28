@@ -562,7 +562,7 @@ export interface OperationCreee {
   action_id: string;
 }
 
-export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "proxmox-backup" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "oracle" | "alpine";
+export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "proxmox-backup" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "oracle" | "opensuse" | "sles" | "alpine";
 
 export interface SystemeResume {
   id: string;
@@ -1094,7 +1094,7 @@ export interface Systeme {
 export interface MediaImporte {
   /** Reprise telle quelle dans l’adresse de l’API : `proxmox/9.2-1/amd64`. */
   key: string;
-  family: "proxmox" | "proxmox-backup" | "rhel" | "windows";
+  family: "proxmox" | "proxmox-backup" | "rhel" | "sles" | "windows";
   title: string;
   version: string | null;
   arch: string;
@@ -1165,6 +1165,7 @@ export interface FamilleCatalogue {
 export interface Catalogue {
   families: FamilleCatalogue[];
   rhel_import: { versions: string[]; arches: string[] };
+  sles_import?: { versions: string[]; arches: string[] };
   refresh: { running: boolean; failed: boolean };
   auto: { enabled: boolean; interval_hours: number };
   proxmox_unavailable: boolean;
@@ -1218,7 +1219,7 @@ export interface OffresMedias {
 }
 
 export interface ImportMedia {
-  kind: "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
+  kind: "sles" | "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
   source: string;
   sha256: string;
   profile: string;

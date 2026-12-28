@@ -184,3 +184,40 @@ répond en HTTPS sur le port 8007. Après un changement d’adresse PXE, de cert
 ou de port HTTPS du serveur TWT Deploy, préparez le média de nouveau.
 
 [Installation automatique de Proxmox Backup Server](https://pbs.proxmox.com/docs/installation.html#install-proxmox-backup-server-unattended)
+
+## openSUSE Leap 16.1 et SUSE Linux Enterprise Server 16.0
+
+Dans **Systèmes → Catalogue**, choisissez openSUSE Leap 16.1 sur amd64 ou
+arm64. TWT Deploy récupère l’ISO hors ligne Build60.2 chez openSUSE et vérifie
+son SHA-512 officiel avant d’en extraire le noyau et l’initrd. [ISO openSUSE Leap](https://download.opensuse.org/distribution/leap/16.1/offline/)
+
+Pour SUSE Linux Enterprise Server, téléchargez l’ISO **Full** 16.0 de
+l’architecture voulue et relevez son SHA-256. Placez le fichier dans le dossier
+d’import du serveur, puis choisissez **Ajouter** dans la ligne SUSE Linux
+Enterprise Server. Saisissez son nom et son empreinte et confirmez que
+l’empreinte vient de SUSE. Avec l’ISO Full, vous pouvez enregistrer le système
+après l’installation pour accéder aux mises à jour. L’ISO Online requiert un
+code d’enregistrement et ce formulaire attend l’ISO Full. [Portail SUSE](https://www.suse.com/download/sles/)
+
+L’API expose `opensuse` et `sles_import` dans `GET /admin/api/catalog`. Après
+import, le DVD apparaît sous `sles` dans `GET /admin/api/systems`. Pour préparer
+le DVD, envoyez à `POST /admin/api/media` `kind: "sles"`, `source` (nom du fichier
+local), `sha256` et `confirmed: true`.
+
+Inventoriez votre appareil en UEFI. Choisissez un disque entier par numéro de
+série ou WWID, puis programmez l’installation. TWT Deploy sert la réponse
+seulement à la session PXE prévue. Sur le réseau PXE isolé, Agama vérifie de
+nouveau l’architecture, la carte réseau et le disque, puis charge le profil JSON
+qui contient le mot de passe haché. La présence d’un identifiant unique et d’un
+lien persistant vers le disque est nécessaire. Si le disque fait partie d’un
+assemblage visible, par exemple un RAID ou un LVM actif, la préparation du
+profil s’arrête. Le partitionnement par défaut
+d’Agama s’applique à ce seul disque. Le suivi distingue la fin de l’installation
+et le premier démarrage du système.
+
+Prévoyez la place pour l’ISO d’origine et sa copie publiée pendant la
+préparation. Le client charge l’ISO par HTTP en mémoire. L’installation
+complète, le chargement de l’ISO et le démarrage du système restent à essayer
+sur amd64 et arm64. La programmation est refusée si l’inventaire indique
+Secure Boot actif. Le démarrage PXE avec une chaîne signée et le démarrage
+sur disque avec Secure Boot restent à valider. [Installation automatique Agama](https://documentation.suse.com/sles/16.0/html/SLES-x86-64-agama-automated-installation/index.html)

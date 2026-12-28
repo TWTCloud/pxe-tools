@@ -461,6 +461,66 @@ def prepare_oracle(iso, boot_iso, root, version, arch):
     return size
 
 
+def prepare_agama(iso, destination, arch=None):
+    iso_type, listing = windows.iso_listing(iso)
+    records = {}
+    for block in listing.split("\n\n"):
+        fields = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
+        name, size = fields.get("Path", ""), fields.get("Size", "")
+        if name and size.isdecimal() and fields.get("Folder") != "+":
+            if name in records or fields.get("Symbolic Link") or fields.get("Hard Link"):
+                raise MediaError("L’ISO Agama contient des fichiers ambigus.")
+            records[name] = int(size)
+    # The full installer carries the live environment and the local package repository.
+    if not records.get("LiveOS/squashfs.img") or not records.get("install/repodata/repomd.xml"):
+        raise MediaError("Fournissez une ISO Agama complète avec ses paquets.")
+    if arch is None:
+        architectures = [
+            name for name, cpu in (("amd64", "x86_64"), ("arm64", "aarch64"))
+            if records.get(f"boot/{cpu}/loader/linux")
+        ]
+        if len(architectures) != 1 or not any(
+            re.fullmatch(r"install/.*/sles-release-16\.0[-.].*\.rpm", member, re.IGNORECASE)
+            for member in records
+        ):
+            raise MediaError("Fournissez l’ISO Full officielle de SUSE Linux Enterprise Server 16.0.")
+        arch = architectures[0]
+    cpu = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
+    if destination.is_symlink():
+        raise MediaError("Le répertoire du média Agama est invalide.")
+    if destination.exists():
+        manifest = destination / ".pxe-media.json"
+        if (not destination.is_symlink() and manifest.is_file()
+                and all((destination / name).is_file() and (destination / name).stat().st_size
+                        for name in ("source.iso", "linux", "initrd.gz"))):
+            return sum(path.stat().st_size for path in destination.iterdir() if path.is_file())
+        raise MediaError("Retirez le média incomplet avant de le préparer de nouveau.")
+    folder = destination.parent
+    size = iso.stat().st_size
+    with tempfile.TemporaryDirectory(prefix=".agama-image-", dir=folder) as scratch:
+        tree = Path(scratch)
+        for member, name in (("linux", "linux"), ("initrd", "initrd.gz")):
+            path = f"boot/{cpu}/loader/{member}"
+            expected = records.get(path, 0)
+            if not 0 < expected <= 1024**3:
+                raise MediaError("Le noyau ou l’initrd Agama est introuvable.")
+            with (tree / name).open("xb") as output:
+                subprocess.run(["7z", "x", "-so", "-spd", iso_type, iso, path], stdout=output,
+                               stderr=subprocess.DEVNULL, check=True)
+            if (tree / name).stat().st_size != expected:
+                raise MediaError("Le fichier d’amorçage extrait diffère de l’inventaire de l’ISO.")
+            size += expected
+        if shutil.disk_usage(tree).free < iso.stat().st_size:
+            raise MediaError("Espace insuffisant pour conserver l’ISO Agama.")
+        shutil.copyfile(iso, tree / "source.iso")
+        (tree / ".pxe-media.json").write_text(json.dumps({"arch": arch}), encoding="ascii")
+        for path in tree.iterdir():
+            path.chmod(0o444)
+        tree.chmod(0o755)
+        tree.rename(destination)
+    return size
+
+
 def prepare_image(source, stage, cache, name, digest):
     with source.open("rb") as stream:
         if stream.read(8) != b"MSWIM\0\0\0":
@@ -551,10 +611,12 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
             return load("proxmox_media", "proxmox-media.py").prepare(
                 request, root, download, windows.fingerprint, directory, sign_kernel, MediaError, progress, iso_storage,
             )
-    if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
+    if (kind not in ("sles", "rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
             or not (computed or published or SHA256.fullmatch(sha))
             or (not re.fullmatch(r"[a-z0-9-]{1,40}", profile) if kind == "winpe" else profile != "")):
         raise MediaError("Le type, l’identifiant ou l’empreinte du média est invalide.")
+    if kind == "sles" and (not request.get("confirmed") or request["remote"] or request.get("uploaded")):
+        raise MediaError("Indiquez le fichier ISO Full dans le dossier d’import et confirmez son empreinte officielle.")
     offline_token = request.get("redhat_token")
     if offline_token is not None and (kind != "rhel9" or request["remote"] or request["source"]
                                       or not re.fullmatch(r"[A-Za-z0-9._~-]{1,4096}", offline_token)):
@@ -679,6 +741,10 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
                 progress(95)
             message = prepare_rhel(source, stage, rhel)
             return f"{message} Empreinte publiée par Red Hat." if published else message
+        if kind == "sles":
+            progress(90)
+            prepare_agama(source, directory(root, "media/sles") / sha)
+            return "SUSE Linux Enterprise Server 16.0 prêt dans la console."
         if profile_path is not None:
             progress(90)
             with windows_step("Archive WinPE", "vérifiez les fichiers de l’archive et l’image d’installation associée."):
@@ -720,6 +786,14 @@ if __name__ == "__main__":
         if len(sys.argv) == 7 and sys.argv[1] == "--oracle":
             iso, boot_iso, root = map(Path, sys.argv[2:5])
             print(prepare_oracle(iso, boot_iso, root, *sys.argv[5:]))
+            sys.exit(0)
+        if len(sys.argv) == 6 and sys.argv[1] == "--agama":
+            iso, root = map(Path, sys.argv[2:4])
+            arch, version = sys.argv[4:]
+            if arch not in ("amd64", "arm64") or version != "16.1":
+                raise MediaError("Version ou architecture openSUSE Leap indisponible.")
+            folder = directory(root, f"netboot/opensuse/{version}")
+            print(prepare_agama(iso, folder / arch, arch))
             sys.exit(0)
         iso_storage = os.environ.get("PXE_ISO_STORAGE_PATH")
         uploads = os.environ.get("PXE_MEDIA_UPLOAD_DIR")

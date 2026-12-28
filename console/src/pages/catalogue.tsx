@@ -28,7 +28,8 @@ export function Catalogue() {
   const [processeur, setProcesseur] = useState<"amd64" | "arm64">("amd64");
   const [choisies, setChoisies] = useState<string[] | null>(null);
   // Une tâche Red Hat en échec renvoie ici : la fenêtre s’ouvre aussitôt.
-  const demande = useRoute().parametres.get("media") === "rhel" ? "rhel" : null;
+  const media = useRoute().parametres.get("media");
+  const demande = media === "rhel" || media === "sles" ? media : null;
   const [editeur, setEditeur] = useState<Editeur | null>(demande);
   const fermerEditeur = () => {
     setEditeur(null);
@@ -66,14 +67,14 @@ export function Catalogue() {
               {donnees.families.filter((f) => f.series.length > 0).map((f) => (
                 <LigneCatalogue key={f.code} famille={f} colonne={processeur === "amd64" ? 0 : 1} proxmoxPret={donnees.pxe_ready} selection={selection} telecharger={modifiable ? telecharger : null} />
               ))}
-              {modifiable && (["windows", "rhel"] as const).map((e) => (
+              {modifiable && (["windows", "rhel", "sles"] as const).filter((e) => e !== "sles" || donnees.sles_import).map((e) => (
                 <li key={e} className="flex flex-wrap items-center gap-4 border-t border-kumo-hairline px-4 py-4">
                   <Cadre><LogoFamille id={e} taille={24} /></Cadre>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline gap-x-2">
                       <h2 className="m-0 text-lg leading-6 font-medium">{famille(e).nom}</h2>
-                      {e === "rhel" && donnees.rhel_import.arches.includes(processeur) && (
-                        <span className="chiffres text-sm text-kumo-subtle">{donnees.rhel_import.versions.join(", ")}</span>
+                      {e !== "windows" && donnees[`${e}_import`]?.arches.includes(processeur) && (
+                        <span className="chiffres text-sm text-kumo-subtle">{donnees[`${e}_import`]?.versions.join(", ")}</span>
                       )}
                     </div>
                     <p className="m-0 text-base text-pretty text-kumo-subtle">{famille(e).usage}</p>

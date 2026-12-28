@@ -2,6 +2,7 @@
 
 pub(crate) mod oracle;
 pub(crate) mod proxmox;
+pub(crate) mod suse;
 
 use crate::{configured_database, connect};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
@@ -565,6 +566,7 @@ fn refresh_entries(
         ("almalinux", "AlmaLinux"),
         ("rocky", "Rocky Linux"),
         ("oracle", "Oracle Linux"),
+        ("opensuse", "openSUSE Leap"),
     ]
     .into_iter()
     .enumerate()
@@ -572,13 +574,14 @@ fn refresh_entries(
         publish(
             db,
             job,
-            (1 + index * 87 / 7) as u8,
+            (1 + index * 87 / 8) as u8,
             &format!("Lecture du catalogue {label}…"),
         );
         let entries = match code {
             "debian" => debian(&fetch),
             "ubuntu" => ubuntu(&fetch),
             "oracle" => oracle::entries(),
+            "opensuse" => suse::entries(),
             _ => rpm(code, &fetch),
         };
         if entries.is_empty() {

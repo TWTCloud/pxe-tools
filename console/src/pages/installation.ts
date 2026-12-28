@@ -74,7 +74,7 @@ export interface DisquePropose {
 function refusDuSysteme({ type, famille: id }: Systeme, { identity: { kind, value } }: DisqueAppareil): string | undefined {
   if (type === "debian") return undefined;
   if (!/^[A-Za-z0-9._-]+$/.test(value ?? "")) return "Son numéro de série contient un caractère que ce système ne sait pas relire.";
-  if (estProxmox(id) && kind === "single") return `${famille(id).nom} demande un disque avec un numéro de série ou un WWID.`;
+  if ((estProxmox(id) || id === "opensuse" || id === "sles") && kind === "single") return `${famille(id).nom} demande un disque avec un numéro de série ou un WWID.`;
   if (type === "windows" && kind === "wwid" && !value!.startsWith("NAA.6")) return "Windows ne reconnaît pas l’identifiant de ce disque.";
   return undefined;
 }

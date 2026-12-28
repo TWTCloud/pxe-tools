@@ -19,3 +19,12 @@ test("le_catalogue_annonce_l_import_de_rhel_10_avec_une_icone_generique", () => 
   expect(page).toContain(">9, 10</span>");
   expect(famille("rhel").logo).toBeUndefined();
 });
+
+test("le_catalogue_propose_le_media_sles_16_avec_une_icone_generique", () => {
+  const page = renderToStaticMarkup(<Catalogue />);
+  expect(page).toContain('aria-label="Ajouter SUSE Linux Enterprise Server"');
+  expect(page).toContain(">16.0</span>");
+  expect(page).toContain("Fournissez l’ISO Full officielle");
+  expect(famille("sles").logo).toBeUndefined();
+  expect(famille("opensuse").logo).toBeUndefined();
+});

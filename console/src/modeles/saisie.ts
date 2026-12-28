@@ -8,7 +8,7 @@ export const familleModele = (id: string): Famille => (id === "windows" ? "windo
 export const nomFamille = (id: string): string => famille(familleModele(id)).nom;
 
 /** Les familles qu’un modèle peut porter, dans l’ordre du menu. */
-export const FAMILLES_MODELE = ["debian", "ubuntu", "windows", "proxmox", "proxmox-backup", "fedora", "almalinux", "rocky", "centos", "rhel", "oracle"] as const;
+export const FAMILLES_MODELE = ["debian", "ubuntu", "windows", "proxmox", "proxmox-backup", "fedora", "almalinux", "rocky", "centos", "rhel", "oracle", "opensuse", "sles"] as const;
 
 export interface Saisie {
   nom: string;

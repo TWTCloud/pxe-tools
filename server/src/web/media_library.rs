@@ -34,7 +34,8 @@ pub(super) struct Item {
 pub(super) fn list(db: &Connection, root: &Path) -> Result<Vec<Item>, ErrorBox> {
     let mut items = proxmox(db, root, Product::Ve)?;
     items.extend(proxmox(db, root, Product::Backup)?);
-    items.extend(rhel(root));
+    items.extend(dvds(root, "rhel9"));
+    items.extend(dvds(root, "sles"));
     items.extend(windows(root));
     Ok(items)
 }
@@ -101,17 +102,22 @@ fn proxmox(db: &Connection, root: &Path, product: Product) -> Result<Vec<Item>, 
     Ok(items)
 }
 
-fn rhel(root: &Path) -> Vec<Item> {
-    let library = root.join("media/rhel9");
+fn dvds(root: &Path, kind: &str) -> Vec<Item> {
+    let library = root.join("media").join(kind);
     let mut items: Vec<_> = folders(&library)
         .into_iter()
         .filter(|name| media::digest(name))
         .filter_map(|sha256| {
             let folder = library.join(&sha256);
-            let (version, arch, ready) = linux_boot::rhel_media(&folder)?;
+            let (family, (version, arch, ready)) = if kind == "sles" {
+                let (arch, ready) = linux_boot::sles_media(&folder)?;
+                ("sles", (crate::catalog::suse::SLES.into(), arch, ready))
+            } else {
+                ("rhel", linux_boot::rhel_media(&folder)?)
+            };
             Some(Item {
-                key: MediaKey::Rhel(sha256),
-                title: format!("{} {version}", deployment_model::label("rhel")),
+                key: MediaKey::parse(&format!("{kind}/{sha256}"))?,
+                title: format!("{} {version}", deployment_model::label(family)),
                 version: Some(version),
                 arch,
                 editions: Vec::new(),

@@ -239,6 +239,63 @@ class ImageDownloadLimits(unittest.TestCase):
                 media.prepare_oracle('dvd.iso', 'boot.iso', self.root, '10.3', 'arm64')
             self.assertEqual((tree / 'linux').read_bytes(), b'boot-iso')
 
+    def test_agama_download_rejects_an_iso_with_a_wrong_or_missing_sha512(self):
+        image = self.root / 'leap.iso'
+        image.write_bytes(b'leap fixture')
+        digest = hashlib.sha512(image.read_bytes()).hexdigest()
+        script = (SCRIPTS / 'bootstrap-download-image-iso.sh').read_text(encoding='utf-8')
+        verify = re.search(r'^verify_downloaded_iso\(\) \{\n.*?^\}', script, re.M | re.S).group(0)
+        for expected, status in [(digest, 0), ('1' * 128, 1), ('', 1)]:
+            result = self.bash(f'distro=opensuse\niso_path={image}\n{verify}\nverify_downloaded_iso',
+                               OPENSUSE_ISO_SHA512=expected)
+            self.assertEqual(result.returncode, status, result.stderr)
+
+    def test_agama_import_verifies_the_full_sles_iso_before_preparation(self):
+        spec = importlib.util.spec_from_file_location('prepare_pxe_media', SCRIPTS / 'prepare-pxe-media.py')
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        iso = self.root / 'dvd.iso'
+        iso.write_bytes(b'SLES Full fixture')
+        files = {
+            'LiveOS/squashfs.img': b'live',
+            'install/repodata/repomd.xml': b'repomd',
+            'install/aarch64/sles-release-16.0-1.aarch64.rpm': b'sles',
+            'boot/aarch64/loader/linux': b'kernel',
+            'boot/aarch64/loader/initrd': b'initrd',
+        }
+        def directory(root, relative):
+            folder = root / relative
+            folder.mkdir(parents=True, exist_ok=True)
+            return folder
+
+        def listing(_):
+            return '-tIso', '\n\n'.join(f'Path = {path}\nSize = {len(data)}' for path, data in files.items())
+
+        def extract(args, *, stdout, **_):
+            stdout.write(files[args[-1]])
+
+        request = dict(kind='sles', source='dvd.iso', sha256='1' * 64, profile='', remote=False, confirmed=True)
+        with patch.object(media, 'directory', side_effect=directory), patch.object(media, 'make_private'), \
+                patch.object(media, 'local_file', return_value=iso), \
+                patch.object(media.windows, 'iso_listing', side_effect=listing) as list_iso, \
+                patch.object(media.subprocess, 'run', side_effect=extract):
+            with self.assertRaisesRegex(media.MediaError, 'ne correspond pas au média'):
+                media.prepare(request, self.root, Mock())
+            list_iso.assert_not_called()
+            digest = hashlib.sha256(iso.read_bytes()).hexdigest()
+            request['sha256'] = digest
+            manifest = self.root / 'media/sles' / digest
+            release = files.pop('install/aarch64/sles-release-16.0-1.aarch64.rpm')
+            with self.assertRaisesRegex(media.MediaError, 'ISO Full officielle'):
+                media.prepare(request, self.root, Mock())
+            self.assertFalse(manifest.exists())
+            files['install/aarch64/sles-release-16.0-1.aarch64.rpm'] = release
+            media.prepare(request, self.root, Mock())
+            self.assertEqual((manifest / 'linux').read_bytes(), b'kernel')
+            self.assertEqual((manifest / 'initrd.gz').read_bytes(), b'initrd')
+            self.assertEqual((manifest / 'source.iso').read_bytes(), iso.read_bytes())
+            self.assertEqual((manifest / '.pxe-media.json').read_text(), '{"arch": "arm64"}')
+
     def test_only_a_web_address_is_requested(self):
         for name in ('wget', 'curl'):
             self.tool(name, '#!/bin/sh\necho "$*" >> "$RECORD/requests"\nexit 1\n')

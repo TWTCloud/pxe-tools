@@ -64,6 +64,7 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
     let directory = storage::directory(&image, false)?;
     let ubuntu = image.strip_prefix(http)?.starts_with("netboot/ubuntu");
     let oracle = image.strip_prefix(http)?.starts_with("netboot/oracle");
+    let opensuse = image.strip_prefix(http)?.starts_with("netboot/opensuse");
     let retained = if ubuntu {
         match iso_storage::retained_directory(http, &image)? {
             Some(directory) => Some(directory),
@@ -72,9 +73,9 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
     } else {
         None
     };
-    let files = directory
-        .as_ref()
-        .map(|directory| ImageFiles::new(directory, job, ubuntu, oracle, retained.as_ref()));
+    let files = directory.as_ref().map(|directory| {
+        ImageFiles::new(directory, job, ubuntu, oracle, opensuse, retained.as_ref())
+    });
     if let Err(error) = remove_image(&db, database, id, job, http, &key, files.as_ref()) {
         if key.current(&db).is_ok_and(|matched| matched.is_some()) {
             if let Some(files) = files.as_ref() {
@@ -273,13 +274,17 @@ impl<'a> ImageFiles<'a> {
         job: i64,
         ubuntu: bool,
         oracle: bool,
+        opensuse: bool,
         retained: Option<&'a File>,
     ) -> Self {
         let root = storage::descriptor_path(directory);
         let pair = |root: &Path, name| (root.join(name), root.join(staged_name(name, job)));
         let mut files: Vec<_> = FILES.into_iter().map(|name| pair(&root, name)).collect();
-        if ubuntu {
+        if ubuntu || opensuse {
             files.push(pair(&root, "source.iso"));
+        }
+        if opensuse {
+            files.push(pair(&root, ".pxe-media.json"));
         }
         if oracle {
             files.push(pair(&root, crate::catalog::oracle::TREE));

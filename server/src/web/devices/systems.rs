@@ -63,7 +63,7 @@ pub(super) fn choose(
             let href = match system {
                 "debian" => format!("{base}/install"),
                 // Ce système se sélectionne dans le catalogue de la nouvelle console.
-                "proxmox-backup" => return None,
+                "proxmox-backup" | "opensuse" | "sles" => return None,
                 "windows" if uefi && device.arch.as_deref() == Some("amd64") => {
                     format!("{base}/install/windows")
                 }

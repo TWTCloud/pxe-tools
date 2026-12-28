@@ -133,3 +133,17 @@ test("la_verification_ne_repete_ni_mot_de_passe_ni_mandataire", () => {
     { libelle: "Proxy", valeur: "Défini" },
   ]);
 });
+
+test("agama_demande_un_disque_identifie", () => {
+  const options = { ...OPTIONS, disks: ["/dev/sda:10737418240", "/dev/sdb:DEMO-01"], tested_disks: null };
+  const disks = [
+    { ...DISQUE, path: "/dev/sda", identity: { ...DISQUE.identity, kind: "single" as const, value: "10737418240" } },
+    { ...DISQUE, path: "/dev/sdb" },
+  ];
+  for (const id of ["opensuse", "sles"] as const) {
+    const systeme: Systeme = { type: "linux", cle: id, famille: id, nom: id, image: { id, family: id, version: "16.0" } };
+    const [seul, serie] = disquesDe(disks, options, systeme);
+    expect(seul?.refus).toContain("numéro de série ou un WWID");
+    expect(serie?.refus).toBeUndefined();
+  }
+});

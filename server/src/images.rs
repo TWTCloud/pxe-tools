@@ -665,7 +665,12 @@ impl ImageKey {
                         .is_ok_and(|root| crate::catalog::oracle::ready(&root, &path))
             }));
         }
-        Ok(["linux", "initrd.gz"].iter().all(|name| {
+        let required = if self.distro == "opensuse" {
+            crate::catalog::suse::FILES
+        } else {
+            &["linux", "initrd.gz"]
+        };
+        Ok(required.iter().all(|name| {
             OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NONBLOCK)

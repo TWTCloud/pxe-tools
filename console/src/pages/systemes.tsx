@@ -316,7 +316,7 @@ function CartePreparation({ preparation: p }: { preparation: PreparationMedia })
   const moi = useMoi();
   return (
     <CarteSysteme
-      logo={<LogoFamille id={p.title === "Média Red Hat" ? "rhel" : "windows"} taille={26} />}
+      logo={<LogoFamille id={p.title === "Média Red Hat" ? "rhel" : p.title === "Média SUSE Linux Enterprise Server" ? "sles" : "windows"} taille={26} />}
       titre={p.title}
       precision={p.source ?? "Fichier à préparer"}
       etat={<Etat {...ETATS_PREPARATION[p.state]} />}

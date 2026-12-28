@@ -28,6 +28,7 @@ pub(crate) enum MediaKey {
         arch: String,
     },
     Rhel(String),
+    Sles(String),
     WindowsIso(String),
     WinPe(String),
     /// Une image `install.wim` ou `install.esd` qu’aucun autre média n’utilise.
@@ -52,6 +53,7 @@ impl MediaKey {
                     arch: arch.into(),
                 })
             }
+            ["sles", sha256] if media::digest(sha256) => Some(Self::Sles(sha256.into())),
             ["rhel9", sha256] if media::digest(sha256) => Some(Self::Rhel(sha256.into())),
             ["windows", sha256] if media::digest(sha256) => Some(Self::WindowsIso(sha256.into())),
             ["winpe", id] if deployment_model::edition(id) => Some(Self::WinPe(id.into())),
@@ -74,6 +76,9 @@ impl MediaKey {
             Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
                 let (product, version) = source.proxmox()?;
                 Self::parse(&format!("{}/{version}/{arch}", product.family()))
+            }
+            Source::Agama { distro, image } if distro == "sles" && media::digest(image) => {
+                Some(Self::Sles(image.clone()))
             }
             Source::Rhel9(path) => {
                 let sha256 = path.strip_prefix(media::RHEL_PREFIX)?.trim_end_matches('/');
@@ -99,6 +104,7 @@ impl MediaKey {
                 arch,
             ),
             Self::Rhel(sha256) => (root.join("media/rhel9"), sha256),
+            Self::Sles(sha256) => (root.join("media/sles"), sha256),
             Self::WindowsIso(sha256) => (root.join("media/windows"), sha256),
             Self::WinPe(id) => (root.join("winpe/amd64"), id),
             Self::WindowsImage(sha256) => (root.join("media/windows-cache"), sha256),
@@ -109,7 +115,7 @@ impl MediaKey {
     pub(crate) fn marks(&self) -> &'static [&'static str] {
         match self {
             Self::Proxmox { .. } => &[".managed-answer"],
-            Self::Rhel(_) => &[".pxe-media.json"],
+            Self::Rhel(_) | Self::Sles(_) => &[".pxe-media.json"],
             Self::WindowsIso(_) => &["media.json"],
             Self::WinPe(_) => &[".pxe-bundle-sha256"],
             Self::WindowsImage(_) => &["install.wim", "install.esd"],
@@ -186,6 +192,15 @@ impl MediaKey {
             Self::Rhel(sha256) => Ok(media::rhel_job_states(db)?
                 .get(sha256)
                 .is_some_and(|(_, status)| active(status))),
+            Self::Sles(sha256) => db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM init_jobs j JOIN settings s
+                 ON s.key='media_import_request_' || j.id
+                 WHERE j.job_type=?1 AND j.status IN ('pending','running')
+                 AND json_extract(s.value, '$.kind')='sles'
+                 AND json_extract(s.value, '$.sha256')=?2)",
+                rusqlite::params![media::JOB, sha256],
+                |row| row.get(0),
+            ),
             _ => {
                 let mut jobs = db.prepare(
                     "SELECT id FROM init_jobs WHERE job_type=?1 AND status IN ('pending','running')",
@@ -238,6 +253,7 @@ impl std::fmt::Display for MediaKey {
                 arch,
             } => write!(formatter, "{}/{version}/{arch}", product.family()),
             Self::Rhel(sha256) => write!(formatter, "rhel9/{sha256}"),
+            Self::Sles(sha256) => write!(formatter, "sles/{sha256}"),
             Self::WindowsIso(sha256) => write!(formatter, "windows/{sha256}"),
             Self::WinPe(id) => write!(formatter, "winpe/{id}"),
             Self::WindowsImage(sha256) => write!(formatter, "windows-image/{sha256}"),

@@ -69,9 +69,12 @@ pub(super) fn is_boot_path(path: &str) -> bool {
     let first = segments.next().unwrap_or_default();
     match percent_decode_str(first).decode_utf8().as_deref() {
         Ok("netboot" | "static-bin") => true,
-        Ok("pxe") => segments
-            .next()
-            .is_some_and(|part| percent_decode_str(part).decode_utf8().as_deref() == Ok("windows")),
+        Ok("pxe") => segments.next().is_some_and(|part| {
+            matches!(
+                percent_decode_str(part).decode_utf8().as_deref(),
+                Ok("windows" | "sles")
+            )
+        }),
         Ok(name) => segments.next().is_none() && (name == "MOK.der" || script_mime(name).is_some()),
         Err(_) => false,
     }
@@ -248,6 +251,21 @@ impl Assets {
                     "application/octet-stream",
                 )
             }
+            ["pxe", "sles", digest, name]
+                if path.starts_with(crate::catalog::suse::SLES_PREFIX)
+                    && crate::media::digest(digest)
+                    && crate::catalog::suse::FILES.contains(name) =>
+            {
+                (
+                    self.root.join("media/sles").join(digest),
+                    PathBuf::from(name),
+                    if *name == "source.iso" {
+                        "application/x-iso9660-image"
+                    } else {
+                        "application/octet-stream"
+                    },
+                )
+            }
             ["netboot", "alpine-service", version, arch, name @ ("modloop" | "service.apkovl.tar.gz")]
                 if crate::alpine::servable(version) && matches!(*arch, "amd64" | "arm64") =>
             {
@@ -299,7 +317,7 @@ impl Assets {
         headers: &HeaderMap,
         head: bool,
     ) -> Option<Reply> {
-        let result = if mime == "application/x-iso9660-image" {
+        let result = if mime == "application/x-iso9660-image" && base == self.root.join("netboot") {
             let root = self.root.clone();
             let image = base.join(path).parent()?.to_owned();
             match on_iso_thread(move || crate::iso_storage::open_retained(&root, &image)).await {

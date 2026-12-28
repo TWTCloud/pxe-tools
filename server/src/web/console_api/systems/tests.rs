@@ -349,6 +349,100 @@ async fn oracle_figure_au_catalogue_et_se_telecharge_par_la_selection_commune() 
 }
 
 #[tokio::test]
+async fn suse_leap_se_telecharge_et_sles_demande_le_media_full_et_son_empreinte() {
+    let bench = bench();
+    let db = bench.database.open();
+    for (id, arch) in [(31, "amd64"), (32, "arm64")] {
+        db.execute(
+            "INSERT INTO catalog_entries(id,distro,version_full,major,arch,extract_method,iso_url)
+             VALUES(?1,'opensuse','16.1',16,?2,'iso_extract','https://download.opensuse.org/leap.iso')",
+            rusqlite::params![id, arch],
+        ).unwrap();
+    }
+    let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    assert_eq!(
+        catalog["sles_import"],
+        serde_json::json!({"versions": ["16.0"], "arches": ["amd64", "arm64"]}),
+    );
+    let leap = catalog["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "opensuse")
+        .unwrap();
+    assert_eq!(leap["title"], "openSUSE Leap");
+    let cells = leap["series"][0]["versions"][0]["cells"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cells.len(), 2);
+    assert!(cells.iter().all(|cell| cell["state"] == "available"));
+    let selected = send(
+        &bench,
+        ROOT,
+        "POST",
+        "/admin/api/catalog/selection",
+        r#"{"images":["31","32"]}"#,
+    )
+    .await;
+    assert_eq!(selected.status, 202, "{}", selected.body);
+
+    let sha256 = "a".repeat(64);
+    for (source, digest, confirmed, status) in [
+        ("sles-full.iso", "", true, 422),
+        ("sles-full.iso", sha256.as_str(), false, 422),
+        ("https://example.test/sles.iso", sha256.as_str(), true, 422),
+        ("sles-full.iso", sha256.as_str(), true, 202),
+    ] {
+        let body = serde_json::json!({"kind":"sles", "source":source, "sha256":digest, "confirmed":confirmed});
+        let reply = send(&bench, ROOT, "POST", "/admin/api/media", &body.to_string()).await;
+        assert_eq!(reply.status, status, "{}", reply.body);
+    }
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    assert_eq!(
+        list["preparations"][0]["title"],
+        "Média SUSE Linux Enterprise Server"
+    );
+    let images = list["images"].as_array().unwrap();
+    assert_eq!(
+        images
+            .iter()
+            .filter(|image| image["distro"] == "opensuse" && image["state"] == "pending")
+            .count(),
+        2
+    );
+
+    let folder = bench.fixture.0.join("media/sles").join(&sha256);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".pxe-media.json"), r#"{"arch":"arm64"}"#).unwrap();
+    for file in ["linux", "initrd.gz", "source.iso"] {
+        std::fs::write(folder.join(file), b"x").unwrap();
+    }
+    let job = list["preparations"][0]["job"].as_str().unwrap();
+    db.execute("UPDATE init_jobs SET status='success' WHERE id=?1", [job])
+        .unwrap();
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let key = format!("sles/{sha256}");
+    let sles = list["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|medium| medium["key"] == key)
+        .unwrap();
+    assert_eq!(sles["family"], "sles");
+    assert_eq!(sles["arch"], "arm64");
+    assert_eq!(sles["state"], "ready");
+    let reply = send(
+        &bench,
+        ROOT,
+        "DELETE",
+        &format!("/admin/api/media/{key}"),
+        "{}",
+    )
+    .await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+}
+
+#[tokio::test]
 async fn proxmox_backup_a_son_catalogue_et_son_media() {
     let bench = bench();
     let db = bench.database.open();

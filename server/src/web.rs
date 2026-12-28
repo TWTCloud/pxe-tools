@@ -1537,7 +1537,8 @@ async fn dispatch(
         return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
     };
     let oracle_media = path.starts_with(crate::catalog::oracle::PREFIX);
-    if readable && (oracle_media || path.starts_with(crate::media::RHEL_PREFIX)) {
+    let sles_media = path.starts_with(crate::catalog::suse::SLES_PREFIX);
+    if readable && (oracle_media || sles_media || path.starts_with(crate::media::RHEL_PREFIX)) {
         let Ok(permit) = site.requests.try_acquire() else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
@@ -1558,6 +1559,10 @@ async fn dispatch(
         let head = parts.method == Method::HEAD;
         let reply = if oracle_media {
             site.assets.serve_oracle(path, &parts.headers, head).await
+        } else if sles_media {
+            site.assets
+                .serve(path, &parts.headers, head, None, network)
+                .await
         } else {
             site.assets.serve_rhel(path, &parts.headers, head).await
         };

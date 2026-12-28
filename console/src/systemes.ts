@@ -32,6 +32,8 @@ export const FAMILLES: FamilleSysteme[] = [
   { id: "rocky", nom: "Rocky Linux", logo: rocky, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "RESF", uefi: true },
   { id: "centos", nom: "CentOS Stream", logo: centos, usage: "La version de préparation de Red Hat Enterprise Linux.", editeur: "Projet CentOS", uefi: true },
   { id: "rhel", nom: "Red Hat Enterprise Linux", usage: "Pour les entreprises. Demande un compte Red Hat.", editeur: "Red Hat", uefi: true },
+  { id: "opensuse", nom: "openSUSE Leap", usage: "Distribution communautaire openSUSE.", editeur: "openSUSE", uefi: true },
+  { id: "sles", nom: "SUSE Linux Enterprise Server", usage: "Fournissez l’ISO Full officielle et son empreinte SHA-256.", editeur: "SUSE", uefi: true },
   { id: "oracle", nom: "Oracle Linux", usage: "Compatible avec Red Hat, avec les noyaux proposés par Oracle.", editeur: "Oracle", uefi: true },
 ];
 

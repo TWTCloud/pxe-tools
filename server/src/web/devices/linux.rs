@@ -42,6 +42,7 @@ const PROXMOX_SOLE_DISK: &str = "Proxmox demande un disque avec un numéro de s�
 fn selector(entry: &Entry) -> String {
     match &entry.source {
         Source::Ubuntu(version) => format!("ubuntu-{version}"),
+        Source::Agama { distro, image } => format!("{distro}-{image}"),
         Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
             format!("{}-{}", identity(entry).0, entry.version)
         }
@@ -62,7 +63,7 @@ pub(in crate::web) fn identity(entry: &Entry) -> (&str, &str) {
         Source::Ubuntu(_) => "ubuntu",
         Source::Proxmox(_) => Product::Ve.family(),
         Source::ProxmoxBackup(_) => Product::Backup.family(),
-        Source::Rpm { distro, .. } => distro,
+        Source::Rpm { distro, .. } | Source::Agama { distro, .. } => distro,
         Source::Rhel9(_) => "rhel",
     };
     (system, &entry.version)
@@ -78,8 +79,13 @@ fn compatible(entry: &Entry, system: &str, version: &str) -> bool {
 fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
     let hardware = &device.inventory["inventory"];
     if entry.unsigned && hardware["secure_boot"] == true {
+        if matches!(entry.source, Source::Agama { .. }) {
+            return Some("Secure Boot est actif. Le démarrage de cet installateur Agama avec Secure Boot reste à vérifier.".into());
+        }
         let remedy = match &entry.source {
-            Source::Ubuntu(_) | Source::Rpm { .. } => "Relancez son téléchargement.",
+            Source::Ubuntu(_) | Source::Rpm { .. } | Source::Agama { .. } => {
+                "Relancez son téléchargement."
+            }
             Source::Rhel9(url) if url.starts_with("http://") => {
                 "Il vient d’un dépôt externe : préparez plutôt le DVD RHEL depuis le catalogue."
             }
@@ -170,9 +176,10 @@ fn form(
     )?;
     entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
     let proxmox = Product::from_family(system).is_some();
+    let identified_disk = proxmox || matches!(system, "opensuse" | "sles");
     let disks: Vec<_> = device
         .install_disks()
-        .filter(|(_, _, identity)| !proxmox || identity != SOLE_DISK)
+        .filter(|(_, _, identity)| !identified_disk || identity != SOLE_DISK)
         .collect();
     let mut blockers = readiness::device(db, id, device, None)?;
     if disks.is_empty() {
@@ -540,6 +547,12 @@ pub(in crate::web) fn schedule(
     let proxmox = entry.source.proxmox().is_some();
     if proxmox && disk_identity == SOLE_DISK {
         return Ok(Err(Refusal::conflict("disk", PROXMOX_SOLE_DISK)));
+    }
+    if matches!(entry.source, Source::Agama { .. }) && disk_identity == SOLE_DISK {
+        return Ok(Err(Refusal::conflict(
+            "disk",
+            "Pour Agama, choisissez un disque avec un numéro de série ou un WWID.",
+        )));
     }
     if distro == "rhel" && version.starts_with("10.") && disk_identity == SOLE_DISK {
         return Ok(Err(Refusal::conflict(
@@ -1023,6 +1036,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn agama_refuse_secure_boot_actif_et_un_disque_sans_identifiant() {
+        let install = |extra: &str, disk| {
+            let media = Media::new();
+            let folder = media.0.join("netboot/opensuse/16.1/amd64");
+            std::fs::create_dir_all(&folder).unwrap();
+            for name in ["linux", "initrd.gz", "source.iso"] {
+                std::fs::write(folder.join(name), b"fixture").unwrap();
+            }
+            install_from(
+                media,
+                &RhelRepositories::default(),
+                &format!(
+                    "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+                     VALUES('opensuse','16','16.1','amd64','iso_extract',1,'downloaded');{extra}"
+                ),
+                &[("image", "opensuse-16.1"), ("disk", disk)],
+            )
+        };
+        let (status, page) = install(
+            r#"UPDATE machines SET inventory_json=json_patch(inventory_json,'{"inventory":{"secure_boot":true}}');"#,
+            "/dev/sda:DEMO-01",
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(page.contains("Secure Boot est actif"), "{page}");
+        let (status, page) = install(
+            r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json('[{"name":"sda","size_bytes":137438953472}]'));"#,
+            "/dev/sda:137438953472",
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(page.contains("numéro de série ou un WWID"), "{page}");
+        assert_eq!(install("", "/dev/sda:DEMO-01").0, StatusCode::SEE_OTHER);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use super::{bytes, plain, ErrorBox, Reply, Site};
 use crate::{
     catalog::proxmox::Product,
-    catalog::oracle,
+    catalog::{oracle, suse},
     configured_database, connect,
     imported_media::{self, MediaKey},
     install,
@@ -311,7 +311,9 @@ pub(super) fn menu(
         arch,
         &authority,
     )?;
-    entries.retain(|entry| entry.source.proxmox().is_none());
+    entries.retain(|entry| {
+        entry.source.proxmox().is_none() && !matches!(entry.source, Source::Agama { .. })
+    });
     let mut proxmox = proxmox(site.assets.http_root(), arch, Product::Ve)?;
     let removing = imported_media::removing(&db)?;
     proxmox.retain(|media| {
@@ -434,6 +436,7 @@ pub(super) fn available(
         entries.push(rhel_entry("9", host.as_str(), base, url));
     }
     entries.extend(imported_rhel(root, arch, authority)?);
+    entries.extend(agama(db, root, arch, authority)?);
     for product in Product::ALL {
         for media in proxmox(root, arch, product)?
             .into_iter()
@@ -471,6 +474,81 @@ pub(super) fn available(
     Ok(entries)
 }
 
+fn agama(
+    db: &Connection,
+    root: &Path,
+    arch: &str,
+    authority: &str,
+) -> Result<Vec<Entry>, ErrorBox> {
+    if !matches!(arch, "amd64" | "arm64") {
+        return Ok(Vec::new());
+    }
+    let entry = |distro: &str, version: &str, image: &str, base: String| {
+        Entry {
+        title: format!("{} {version}", crate::deployment_model::label(distro)),
+        version: version.into(),
+        source: Source::Agama { distro: distro.into(), image: image.into() },
+        authority: authority.into(),
+        kernel: format!("{base}/linux"),
+        initrd: format!("{base}/initrd.gz"),
+        arguments: format!(
+            "ip=dhcp rd.neednet=1 rd.live.image root=live:http://{authority}{base}/source.iso inst.self_update=0 inst.finish=reboot"
+        ),
+        unsigned: true,
+    }
+    };
+    let mut entries = Vec::new();
+    let leap = suse::LEAP;
+    let base = format!("netboot/opensuse/{leap}/{arch}");
+    let folder = root.join(&base);
+    if ready(root, &folder, suse::FILES)
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM os_images WHERE distro='opensuse' AND arch=?1
+          AND version_full=?2 AND extract_method='iso_extract' AND enabled=1 AND status='downloaded'
+          AND NOT EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
+                         AND status IN ('pending','running')))",
+            [arch, leap],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        entries.push(entry("opensuse", leap, leap, format!("/{base}")));
+    }
+    let library = root.join("media/sles");
+    if library.canonicalize().is_ok_and(|path| path == library) {
+        for item in fs::read_dir(library)? {
+            let item = item?;
+            let name = item.file_name();
+            let Some(digest) = name.to_str().filter(|value| crate::media::digest(value)) else {
+                continue;
+            };
+            if item.file_type()?.is_dir()
+                && sles_media(&item.path())
+                    .is_some_and(|(media_arch, ready)| ready && media_arch == arch)
+            {
+                entries.push(entry(
+                    "sles",
+                    suse::SLES,
+                    digest,
+                    format!("{}{digest}", suse::SLES_PREFIX),
+                ));
+            }
+        }
+    }
+    entries.sort_by(|a, b| a.kernel.cmp(&b.kernel));
+    Ok(entries)
+}
+
+#[derive(Deserialize)]
+struct SlesMedia {
+    arch: String,
+}
+
+pub(super) fn sles_media(folder: &Path) -> Option<(String, bool)> {
+    let media: SlesMedia = read_manifest(folder).ok()??;
+    matches!(media.arch.as_str(), "amd64" | "arm64")
+        .then(|| (media.arch, ready(folder, folder, suse::FILES)))
+}
+
 fn rhel_entry(version: &str, authority: &str, base: &str, url: String) -> Entry {
     Entry {
         title: format!("Red Hat Enterprise Linux {version}"),
@@ -500,7 +578,7 @@ pub(super) const RHEL_DVD_FILES: &[&str] = &[
     "AppStream/repodata/repomd.xml",
 ];
 
-fn read_rhel_manifest(folder: &Path) -> io::Result<Option<RhelMedia>> {
+fn read_manifest<T: serde::de::DeserializeOwned>(folder: &Path) -> io::Result<Option<T>> {
     const LIMIT: u64 = 512;
     let marker = folder.join(".pxe-media.json");
     if !fs::symlink_metadata(&marker).is_ok_and(|info| info.is_file() && info.len() <= LIMIT) {
@@ -518,9 +596,11 @@ fn read_rhel_manifest(folder: &Path) -> io::Result<Option<RhelMedia>> {
     if raw.len() as u64 > LIMIT {
         return Ok(None);
     }
-    Ok(serde_json::from_slice::<RhelMedia>(&raw)
-        .ok()
-        .filter(|media| {
+    Ok(serde_json::from_slice(&raw).ok())
+}
+
+fn read_rhel_manifest(folder: &Path) -> io::Result<Option<RhelMedia>> {
+    Ok(read_manifest::<RhelMedia>(folder)?.filter(|media| {
             media
                 .version
                 .split_once('.')
@@ -702,6 +782,10 @@ pub(super) fn automatic(
                     let iso = format!(" newc:/proxmox.iso:(http,{authority}){base}/source.iso");
                     entry.initrd.push_str(&iso);
                 }
+                Source::Agama { .. } => write!(
+                    entry.arguments,
+                    " inst.remote=0 systemd.mask=sshd.service inst.script={seed}agama.sh inst.auto=file:///run/twt-deploy-profile.json"
+                )?,
                 Source::Ubuntu(_) => write!(
                     entry.arguments,
                     " autoinstall 'ds=nocloud-net;s={seed}' ---"
@@ -714,6 +798,7 @@ pub(super) fn automatic(
             render_grub_entry(&entry)
         }
         (Source::Ubuntu(_), "user-data")
+        | (Source::Agama { .. }, "agama.sh")
         | (Source::Rhel9(_) | Source::Rpm { .. }, "kickstart.cfg") => {
             let Some(configuration) =
                 plan.configuration(&mac, &token, server, site.http_port, &entry.version)
@@ -854,6 +939,125 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn agama_profile_is_bound_to_the_boot_session_and_tracks_first_boot() {
+        use super::super::testing::{send_request, RoutingFixture};
+
+        let fixture = RoutingFixture::new();
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        let client = Ipv4Addr::new(192, 0, 2, 50);
+        let wrong_client = Ipv4Addr::new(192, 0, 2, 51);
+        let site = fixture.site_with(Some(server), super::super::admin::Console::new());
+        let database = RoutingFixture::finish_setup(&site.database);
+        let db = database.open();
+        let mac = "02:00:00:00:00:07";
+        let key = "a".repeat(32);
+        let token = "b".repeat(64);
+        db.execute_batch(&format!(r#"
+            INSERT INTO settings(key,value) VALUES('pxe_enabled','on'),('pxe_subnet','192.0.2.0/24');
+            INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+            VALUES('opensuse','16','16.1','arm64','iso_extract',1,'downloaded');
+            INSERT INTO machines(id,mac,status,boot_arch,install_config_json)
+            VALUES(7,'{mac}','configured','arm64','{{"distro":"opensuse","_pending_action_id":1,
+              "linux_deployment":{{"source":{{"Agama":{{"distro":"opensuse","image":"16.1"}}}},
+              "arch":"arm64","boot_mac":"{mac}","client":"{client}","disk":"/dev/sda",
+              "serial":"DEMO-01","hostname":"node-test","login":"admin","password_hash":"$6$essai"}}}}');
+            INSERT INTO actions(id,machine_id,type,status,token) VALUES(1,7,'install_only','pending','{token}');
+            INSERT INTO boot_sessions(id,machine_id,action_id,mac,client_ip,token,default_menu,selected_menu)
+            VALUES(1,7,1,'{mac}','{client}','{key}','install','install');
+        "#)).unwrap();
+        let folder = fixture.0.join("netboot/opensuse/16.1/arm64");
+        fs::create_dir_all(&folder).unwrap();
+        for name in ["linux", "initrd.gz"] {
+            fs::write(folder.join(name), b"x").unwrap();
+        }
+        let request = async |client, method: &str, path: &str, headers: &str| {
+            send_request(&site, false, (server, client), &format!(
+                "{method} {path} HTTP/1.1\r\nHost: {server}:8080\r\nConnection: close\r\nContent-Length: 0\r\n{headers}\r\n"
+            )).await
+        };
+        let base = format!("/pxe/linux/auto/1/{key}");
+        let grub = format!("{base}/grub.cfg");
+        let answer = format!("{base}/agama.sh");
+        assert_eq!(request(client, "GET", &grub, "").await.status, 404);
+        fs::write(folder.join("source.iso"), b"x").unwrap();
+        let boot = request(client, "GET", &grub, "").await;
+        assert_eq!(boot.status, 200, "{}", boot.body);
+        assert!(boot
+            .body
+            .contains("root=live:http://192.0.2.1:8080/netboot/opensuse/16.1/arm64/source.iso"));
+        assert!(boot
+            .body
+            .contains("inst.auto=file:///run/twt-deploy-profile.json"));
+        assert!(boot.body.contains(&answer));
+        assert_eq!(request(wrong_client, "GET", &answer, "").await.status, 404);
+        let seen =
+            |checkpoint| {
+                db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id=1 AND checkpoint=?1)",
+            [checkpoint], |row| row.get::<_, bool>(0),
+        ).unwrap()
+            };
+        assert_eq!(request(client, "HEAD", &answer, "").await.status, 200);
+        assert!(!seen("preseed_loaded_install"));
+        let script = request(client, "GET", &answer, "").await;
+        assert_eq!(script.status, 200, "{}", script.body);
+        assert!(script.headers.contains("cache-control: no-store"));
+        assert!(script.body.contains(r#""id":"openSUSE_Leap""#));
+        assert!(script.body.contains(r#""hashedPassword":true"#));
+        assert!(seen("preseed_loaded_install"));
+
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        let end = format!("/api/install-end?mac={mac}&status=success");
+        let request_body = format!("POST {end} HTTP/1.1\r\nHost: {server}:8080\r\nConnection: close\r\n{auth}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\n\r\nfirst_boot=1");
+        assert_eq!(
+            send_request(&site, false, (server, client), &request_body)
+                .await
+                .status,
+            200
+        );
+        assert!(seen("os_first_boot_expected"));
+        assert!(!seen("os_first_boot"));
+        let checkpoint = format!("/api/internal/checkpoint?mac={mac}&code=os_first_boot&ack=1");
+        assert_eq!(
+            request(client, "POST", &checkpoint, &auth).await.body,
+            "accepted\n"
+        );
+        assert!(seen("os_first_boot"));
+
+        let digest = "f".repeat(64);
+        let sles = fixture.0.join("media/sles").join(&digest);
+        fs::create_dir_all(&sles).unwrap();
+        fs::write(sles.join(".pxe-media.json"), r#"{"arch":"arm64"}"#).unwrap();
+        for name in ["linux", "initrd.gz", "source.iso"] {
+            fs::write(sles.join(name), b"x").unwrap();
+        }
+        let entries = available(
+            &db,
+            &fixture.0,
+            &site.rhel_repositories,
+            "arm64",
+            "192.0.2.1:8080",
+        )
+        .unwrap();
+        assert!(entries
+            .iter()
+            .any(|entry| entry.title == "SUSE Linux Enterprise Server 16.0"));
+        let uri = format!("/pxe/sles/{digest}/source.iso");
+        assert_eq!(request(client, "GET", &uri, "").await.status, 200);
+        assert_eq!(
+            request(
+                client,
+                "GET",
+                &format!("/pxe/sles/{digest}/.pxe-media.json"),
+                ""
+            )
+            .await
+            .status,
+            404
+        );
     }
 
     #[tokio::test]

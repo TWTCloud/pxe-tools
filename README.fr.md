@@ -23,6 +23,8 @@ seulement. Aucun essai sur une machine physique n’est encore consigné.
 | Windows Server | 2022 et 2025, x86-64 | 2025 sur amd64 (édition d’évaluation) |
 | AlmaLinux, Rocky Linux | 8, 9, 10 | AlmaLinux 10 sur amd64 |
 | CentOS Stream | 9, 10 | Non essayé |
+| openSUSE Leap | 16.1, amd64 et arm64 | Non essayé |
+| SUSE Linux Enterprise Server | 16.0, amd64 et arm64 | Non essayé |
 | Oracle Linux | 9.9 et 10.3, amd64 et arm64 | Non essayé |
 | Proxmox VE | 9.2 et suivantes | Non essayé |
 | Proxmox Backup Server | À partir de 4.1 dans la série 4, amd64 | Non essayé |
@@ -40,6 +42,13 @@ installation complète n’est consignée.
   DVD officiel avec son empreinte SHA-256 relevée sur le portail Red Hat.
   Choisissez le disque cible par numéro de série ou WWID. RHEL 10 demande
   x86-64-v3 sur amd64. Secure Boot reste à essayer sur les deux architectures.
+- Pour openSUSE Leap, choisissez l’installateur hors ligne officiel dans le
+  catalogue. Pour SUSE Linux Enterprise Server, fournissez l’ISO **Full**
+  officielle et son SHA-256 relevé sur le portail SUSE. L’ISO Full permet
+  l’installation sans enregistrement. L’ISO Online nécessite une clé
+  d’enregistrement et suit un autre parcours. Avec Agama, choisissez le disque
+  par numéro de série ou WWID. Les démarrages PXE et sur disque avec Secure Boot
+  restent à essayer.
 - Pour Windows 10 et 11, fournissez l’ISO ou un lien Microsoft. Pour Windows
   Server, TWT Deploy peut télécharger l’ISO d’évaluation.
 - Une installation efface le disque choisi. Avec la version v0.1.0-beta71 et les

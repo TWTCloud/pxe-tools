@@ -476,13 +476,16 @@ impl Import {
         let computed_digest = self.sha256.is_empty()
             && (self.kind == "rhel9"
                 || self.kind == "windows-iso" && self.remote && evaluation_link(&self.source));
+        if self.kind == "sles" && (self.remote || !self.confirmed) {
+            return false;
+        }
         let vouched = self.kind != "rhel9"
             || self.confirmed
             || computed_digest
             || RHEL_DVDS.iter().any(|dvd| dvd.sha256 == self.sha256);
         matches!(
             self.kind.as_str(),
-            "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe"
+            "sles" | "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe"
         ) && (digest(&self.sha256) || computed_digest)
             && vouched
             && (if self.kind == "winpe" {
@@ -887,6 +890,7 @@ fn preparation_output(
                 "proxmox-backup" => proxmox_progress(pct, Product::Backup),
                 kind if windows_kind(kind) => windows_progress(kind, pct),
                 "rhel9" if redhat => redhat_progress(pct),
+                "sles" => Some("Vérification et préparation de l’ISO Agama"),
                 _ => None,
             };
             if let Some(message) = message {

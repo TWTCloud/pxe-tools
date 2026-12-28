@@ -318,6 +318,7 @@ pub fn serve(
         "local" => {
             let local = render(LOCAL, menu, machine.as_ref());
             let loader = match (config["distro"].as_str().and_then(efi_folder), arch) {
+                (Some(folder @ ("opensuse" | "sles")), _) => format!("/EFI/{folder}/shim.efi"),
                 (Some(folder), "arm64") => format!("/EFI/{folder}/shimaa64.efi"),
                 (Some(folder), _) => format!("/EFI/{folder}/shimx64.efi"),
                 (None, "arm64") => "/EFI/debian/grubaa64.efi".into(),
@@ -351,6 +352,8 @@ fn efi_folder(distro: &str) -> Option<&'static str> {
         "proxmox" | "proxmox-backup" => Some("proxmox"),
         "rhel" | "oracle" => Some("redhat"),
         "rocky" => Some("rocky"),
+        "opensuse" => Some("opensuse"),
+        "sles" => Some("sles"),
         "ubuntu" => Some("ubuntu"),
         _ => None,
     }
@@ -622,6 +625,10 @@ mod tests {
             ("rhel", "amd64", "/EFI/redhat/shimx64.efi"),
             ("oracle", "amd64", "/EFI/redhat/shimx64.efi"),
             ("oracle", "arm64", "/EFI/redhat/shimaa64.efi"),
+            ("opensuse", "amd64", "/EFI/opensuse/shim.efi"),
+            ("opensuse", "arm64", "/EFI/opensuse/shim.efi"),
+            ("sles", "amd64", "/EFI/sles/shim.efi"),
+            ("sles", "arm64", "/EFI/sles/shim.efi"),
             ("ubuntu", "amd64", "/EFI/ubuntu/shimx64.efi"),
             ("ubuntu", "arm64", "/EFI/ubuntu/shimaa64.efi"),
             ("proxmox", "amd64", "/EFI/proxmox/shimx64.efi"),

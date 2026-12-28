@@ -33,6 +33,26 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
     let Some((distro, version, arch, method)) = image else {
         return Ok(());
     };
+    let mut leap_sha512 = None;
+    if distro == "opensuse" {
+        let Some((url, sha512)) =
+            crate::catalog::suse::leap(&version, &arch).filter(|_| method == "iso_extract")
+        else {
+            fail(
+                &tx,
+                id,
+                "pending",
+                "Version ou architecture openSUSE Leap indisponible",
+            )?;
+            tx.commit()?;
+            return Ok(());
+        };
+        tx.execute(
+            "UPDATE os_images SET iso_url=?2, kernel_url=NULL, initrd_url=NULL, firmware_url=NULL WHERE id=?1",
+            params![id, url],
+        )?;
+        leap_sha512 = Some(sha512);
+    }
     let oracle = if distro == "oracle" {
         let Some(media) =
             crate::catalog::oracle::media(&version, &arch).filter(|_| method == "iso_extract")
@@ -134,6 +154,10 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
         command
             .env("ORACLE_BOOT_URL", media.boot)
             .env("ORACLE_CHECKSUM_URL", media.checksums);
+    }
+    command.env_remove("OPENSUSE_ISO_SHA512");
+    if let Some(sha512) = leap_sha512 {
+        command.env("OPENSUSE_ISO_SHA512", sha512);
     }
     let result = command.status();
     let exit = match result {

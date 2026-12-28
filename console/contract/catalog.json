@@ -19,6 +19,7 @@
       ]
     }
   ],
+  "sles_import": { "versions": ["16.0"], "arches": ["amd64", "arm64"] },
   "rhel_import": { "versions": ["9", "10"], "arches": ["amd64", "arm64"] },
   "refresh": { "running": false, "failed": false },
   "auto": { "enabled": false, "interval_hours": 168 },

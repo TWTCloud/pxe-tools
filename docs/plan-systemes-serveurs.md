@@ -1,7 +1,7 @@
 # Plan : systèmes serveurs à compléter et à ajouter
 
 Décidé le 27 décembre 2026 : ajouter tous les systèmes de ce plan, XCP-ng et SUSE compris.
-Le propriétaire a levé l’attente de la nouvelle console. L'ordre des lots va du moins au plus de travail.
+Le propriétaire a levé l’attente de la nouvelle console. Le lot 6 passe avant XCP-ng.
 
 ## Ce qui existe
 
@@ -24,6 +24,8 @@ Aucun essai sur une machine physique n'est encore consigné.
 | AlmaLinux 8, Rocky Linux 8 et 10 | Automatique | Non consigné |
 | Fedora Server | Automatique | Oui, Fedora 44, version de test, amd64 |
 | CentOS Stream 9 et 10 | Automatique | Non consigné |
+| openSUSE Leap 16.1 | Automatique, amd64 et arm64 | Non essayé |
+| SUSE Linux Enterprise Server 16.0 | ISO Full et SHA-256 à fournir, amd64 et arm64 | Non essayé |
 | Oracle Linux 9.9 et 10.3 | Automatique | Non essayé |
 | Windows Server 2025 | Évaluation de 180 jours, ou ISO à fournir | Oui, version de test |
 | Windows Server 2022 | Évaluation de 180 jours, ou ISO à fournir | Non consigné |
@@ -52,8 +54,8 @@ Pour AlmaLinux, Rocky Linux, CentOS Stream et Fedora, cet écart se réduit avec
 | 2 | Red Hat Enterprise Linux 10 | Même installateur que la version 9 |
 | 3 | Proxmox Backup Server 4 | Même index signé et même outil de préparation que Proxmox VE |
 | 4 | Oracle Linux 9 et 10 | Même Kickstart qu'AlmaLinux, autre source de médias |
-| 5 | XCP-ng 8.3 | Fichier de réponses et démarrage différents |
 | 6 | openSUSE Leap 16, puis SUSE Linux Enterprise Server 16 | Nouvel installateur (Agama), nouveau format de réponses |
+| 5 | XCP-ng 8.3 | Fichier de réponses et démarrage différents |
 
 Chaque lot livre le téléchargement vérifié, l'installation automatique d'une machine, le suivi jusqu'au premier
 démarrage, les deux architectures quand l'éditeur les publie, et la ligne du README.

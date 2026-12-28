@@ -2,7 +2,7 @@
 # bootstrap-download-image-iso — Téléchargement ISO + extraction kernel/initrd.
 #
 # Spec catalogue v2 (mai 2026) — utilisé pour les distros dont extract_method
-# = 'iso_extract' (Debian, Ubuntu, Oracle Linux). Le worker utilise ce script via
+# = 'iso_extract' (Debian, Ubuntu, Oracle Linux, openSUSE Leap). Le worker utilise ce script via
 # `run_image_download` en lisant os_images.extract_method.
 #
 # Input : env IMAGE_ID (row os_images).
@@ -60,7 +60,7 @@ fi
 
 label="$distro $version_full $arch"
 dest_dir="$HTTP_ROOT/netboot/$distro/$version_full/$arch"
-if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
+if [ "${PXE_SERVICE_MANAGER:-}" = systemd ] && [ "$distro" != opensuse ]; then
     python3 "$(dirname "${BASH_SOURCE[0]}")/validate-native-runtime.py" http-tree "$HTTP_ROOT" "netboot/$distro/$version_full/$arch"
 fi
 stage_dir=$(mktemp -d /var/tmp/pxe-image.XXXXXXXX)
@@ -134,6 +134,7 @@ iso_paths_for() {
             echo "casper/vmlinuz casper/initrd"
             ;;
         oracle) echo "images/pxeboot/vmlinuz images/pxeboot/initrd.img" ;;
+        opensuse) echo "Agama" ;;
         *) return 1 ;;
     esac
 }
@@ -150,7 +151,7 @@ initrd_in_iso=$(awk '{print $2}' <<< "$iso_paths")
 # ------------------------------------------------------------------------
 publish "$label · préparation du téléchargement…" 1
 iso_protocols=()
-if [ "$distro" = oracle ]; then
+if [[ "$distro" = oracle || "$distro" = opensuse ]]; then
     iso_protocols=(--disable --proto '=https' --proto-redir '=https')
 fi
 iso_size=$(curl "${iso_protocols[@]}" -ILs --max-time 10 "$iso_url" 2>/dev/null \
@@ -174,7 +175,7 @@ fi
 # ------------------------------------------------------------------------
 publish "$label · téléchargement…" 2
 # Les DVD Oracle contiennent les dépôts de paquets complets.
-if [ "$distro" = oracle ]; then
+if [[ "$distro" = oracle || "$distro" = opensuse ]]; then
     ( bounded_download 67108864 43200 curl --disable -fsSL --proto '=https' --proto-redir '=https' \
         --retry 3 --connect-timeout 10 -o "$iso_path" "$iso_url" ) &
 else
@@ -223,7 +224,15 @@ echo "[download-image-iso]   ✓ ISO téléchargé ($(human_size "$iso_real_size
 #     en clair (Oracle), puis SHA256 de l'ISO.
 # ------------------------------------------------------------------------
 publish "$label · vérification d'intégrité…" 52
-if ! verify_iso_gpg "$iso_path" "$iso_url" "$distro"; then
+verify_downloaded_iso() {
+    if [ "$distro" = opensuse ]; then
+        [[ "${OPENSUSE_ISO_SHA512:-}" =~ ^[0-9a-f]{128}$ ]] \
+            && printf '%s  %s\n' "$OPENSUSE_ISO_SHA512" "$iso_path" | sha512sum --strict -c -
+    else
+        verify_iso_gpg "$iso_path" "$iso_url" "$distro"
+    fi
+}
+if ! verify_downloaded_iso; then
     rm -f "$iso_path"
     publish_error "Vérification d'intégrité de l'image échouée (signature ou somme de contrôle invalide) — image rejetée."
     echo "[download-image-iso] ✗ id=$IMAGE_ID intégrité ISO INVALIDE" >&2
@@ -253,6 +262,21 @@ if [ "$distro" = oracle ]; then
     if ! wait "$extract_pid"; then
         error=$(cat "$size_file")
         publish_error "${error:-Échec de la préparation du média Oracle Linux.}"
+        exit 1
+    fi
+    size=$(cat "$size_file")
+    [[ "$size" =~ ^[1-9][0-9]*$ ]] || exit 1
+elif [ "$distro" = opensuse ]; then
+    size_file="$stage_dir/agama-size"
+    python3 "$(dirname "${BASH_SOURCE[0]}")/prepare-pxe-media.py" --agama \
+        "$iso_path" "$HTTP_ROOT" "$arch" "$version_full" >"$size_file" &
+    extract_pid=$!
+    while kill -0 "$extract_pid" 2>/dev/null; do
+        publish "$label · préparation du média Agama…" 65
+        sleep 5
+    done
+    if ! wait "$extract_pid"; then
+        publish_error "$(cat "$size_file")"
         exit 1
     fi
     size=$(cat "$size_file")

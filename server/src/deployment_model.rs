@@ -15,6 +15,8 @@ pub const SYSTEMS: &[(&str, &str)] = &[
     ("almalinux", "AlmaLinux"),
     ("rocky", "Rocky Linux"),
     ("oracle", "Oracle Linux"),
+    ("opensuse", "openSUSE Leap"),
+    ("sles", "SUSE Linux Enterprise Server"),
     ("rhel", "Red Hat Enterprise Linux"),
     ("proxmox", "Proxmox VE"),
     ("proxmox-backup", "Proxmox Backup Server"),

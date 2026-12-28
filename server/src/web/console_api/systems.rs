@@ -541,6 +541,7 @@ fn imported_value(
     let family = match &item.key {
         MediaKey::Proxmox { product, .. } => product.family(),
         MediaKey::Rhel(_) => "rhel",
+        MediaKey::Sles(_) => "sles",
         _ => "windows",
     };
     Ok(json!({
@@ -679,10 +680,12 @@ fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> 
 fn preparations(db: &Connection) -> Result<Vec<Value>, ErrorBox> {
     let jobs = db
         .prepare(
-            "SELECT id, job_type, status, message, progress_percent FROM init_jobs
-             WHERE job_type IN (?1,?2) AND (status IN ('pending','running')
-                OR (status='failed' AND id=(SELECT MAX(id) FROM init_jobs WHERE job_type=?1)))
-             ORDER BY id DESC",
+            "SELECT j.id, j.job_type, j.status, j.message, j.progress_percent,
+                    COALESCE(json_extract(s.value, '$.kind')='sles',0)
+             FROM init_jobs j LEFT JOIN settings s ON s.key='media_import_request_' || j.id AND json_valid(s.value)
+             WHERE j.job_type IN (?1,?2) AND (j.status IN ('pending','running')
+                OR (j.status='failed' AND j.id=(SELECT MAX(id) FROM init_jobs WHERE job_type=?1)))
+             ORDER BY j.id DESC",
         )?
         .query_map([media::JOB, media::REDHAT_JOB], |row| {
             Ok((
@@ -691,19 +694,20 @@ fn preparations(db: &Connection) -> Result<Vec<Value>, ErrorBox> {
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, bool>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut preparations = Vec::new();
-    for (id, kind, status, message, phase) in jobs {
+    for (id, kind, status, message, phase, sles) in jobs {
         let windows = media::WindowsJob::load(db, id)?;
-        // Seul un média Windows garde son échec à l’écran.
-        if status == "failed" && windows.is_none() {
+        if status == "failed" && windows.is_none() && !sles {
             continue;
         }
         let title = match &windows {
             Some(windows) => windows.title(),
             None if kind == media::REDHAT_JOB => "Média Red Hat",
+            None if sles => "Média SUSE Linux Enterprise Server",
             None => "Média d’installation",
         };
         let transfer = windows
@@ -827,7 +831,7 @@ fn media_usages(
     let models = if models {
         let mut query = db.prepare(
             "SELECT id,name,distro,COALESCE(version_full,'') FROM presets
-             WHERE distro IN ('proxmox','proxmox-backup','rhel','windows') ORDER BY name,id",
+             WHERE distro IN ('proxmox','proxmox-backup','rhel','sles','windows') ORDER BY name,id",
         )?;
         let rows = query.query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
@@ -840,6 +844,7 @@ fn media_usages(
                     family == product.family() && item.version.as_deref() == Some(&version)
                 }
                 MediaKey::Rhel(_) => family == "rhel" && item.version.as_deref() == Some(&version),
+                MediaKey::Sles(_) => family == "sles" && item.version.as_deref() == Some(&version),
                 _ => family == "windows" && MediaKey::of_edition(&version).as_ref() == Some(key),
             };
             if used {
@@ -869,7 +874,7 @@ fn media_usages(
     )?)
 }
 
-const FAMILIES: [(&str, &str); 9] = [
+const FAMILIES: [(&str, &str); 10] = [
     ("debian", "Debian"),
     ("ubuntu", "Ubuntu Server"),
     ("proxmox", "Proxmox VE"),
@@ -879,6 +884,7 @@ const FAMILIES: [(&str, &str); 9] = [
     ("almalinux", "AlmaLinux"),
     ("rocky", "Rocky Linux"),
     ("oracle", "Oracle Linux"),
+    ("opensuse", "openSUSE Leap"),
 ];
 
 fn catalog(db: &Connection, profile: Option<&str>) -> Result<Reply, ErrorBox> {
@@ -910,6 +916,7 @@ fn catalog(db: &Connection, profile: Option<&str>) -> Result<Reply, ErrorBox> {
         StatusCode::OK,
         json!({
             "families": families,
+            "sles_import": { "versions": [crate::catalog::suse::SLES], "arches": ["amd64", "arm64"] },
             "rhel_import": {
                 "versions": media::RHEL_DVD_MAJORS,
                 "arches": ["amd64", "arm64"],
