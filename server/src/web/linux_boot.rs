@@ -2,6 +2,7 @@
 
 use super::{bytes, plain, ErrorBox, Reply, Site};
 use crate::{
+    catalog::oracle,
     configured_database, connect,
     imported_media::{self, MediaKey},
     install,
@@ -224,7 +225,8 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
     }
     let mut query = db.prepare(
         "SELECT distro,version_full FROM os_images
-         WHERE distro IN ('fedora','centos','almalinux','rocky') AND arch=? AND extract_method='direct'
+         WHERE arch=? AND ((distro IN ('fedora','centos','almalinux','rocky') AND extract_method='direct')
+                       OR (distro='oracle' AND extract_method='iso_extract'))
          AND enabled=1 AND status='downloaded' AND version_full IS NOT NULL
          AND NOT EXISTS(SELECT 1 FROM init_jobs j WHERE j.job_type='image:delete:' || os_images.id
                         AND j.status IN ('pending','running'))
@@ -236,6 +238,25 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
     let mut entries = Vec::new();
     for row in rows {
         let (distro, version) = row?;
+        if distro == "oracle" {
+            if let Some(media) = oracle::media(&version, arch) {
+                let folder = netboot.join("oracle").join(&version).join(arch);
+                if oracle::ready(&netboot, &folder) {
+                    let base = media.path;
+                    entries.push(Entry {
+                        title: format!("Oracle Linux {version}"),
+                        version: version.clone(),
+                        source: Source::Rpm { distro, version },
+                        authority: authority.to_owned(),
+                        kernel: format!("{base}/linux"),
+                        initrd: format!("{base}/initrd.gz"),
+                        arguments: format!("ip=dhcp inst.stage2=http://{authority}{base}/boot/ inst.repo=http://{authority}{base}/repo/"),
+                        unsigned: !signed(root, &folder.join(oracle::TREE).join("linux")),
+                    });
+                }
+            }
+            continue;
+        }
         let Some(repo) = crate::catalog::rpm_repository(&distro, &version, arch) else {
             continue;
         };
@@ -803,6 +824,107 @@ mod tests {
     impl Drop for TestRoot {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn oracle_serves_only_the_boot_images_and_installation_tree() {
+        let root = TestRoot::new();
+        let base = root.0.join("netboot/oracle/9.9/arm64/oracle-install");
+        for path in [
+            "boot/images/install.img",
+            "repo/.treeinfo",
+            "repo/AppStream/Packages/fixture.rpm",
+            "repo/AppStream/.private",
+            "repo/.private",
+        ] {
+            let file = base.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"fixture").unwrap();
+        }
+        let assets = crate::web::assets::Assets::new(root.0.clone()).unwrap();
+        for (path, allowed) in [
+            ("boot/images/install.img", true),
+            ("repo/.treeinfo", true),
+            ("repo/AppStream/Packages/fixture.rpm", true),
+            ("repo/AppStream/.private", false),
+            ("repo/AppStream/%2e%2e/.private", false),
+            ("repo/.private", false),
+        ] {
+            let response = assets
+                .serve_oracle(
+                    &format!("/pxe/oracle/9.9/arm64/{path}"),
+                    &hyper::HeaderMap::new(),
+                    true,
+                )
+                .await;
+            assert_eq!(
+                response.map(|reply| reply.status()),
+                allowed.then_some(StatusCode::OK),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn oracle_boot_and_kickstart_use_the_verified_local_media() {
+        let root = TestRoot::new();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        for arch in ["amd64", "arm64"] {
+            db.execute(
+                "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+                 VALUES('oracle','10.3','10.3',?1,'iso_extract',1,'downloaded')",
+                [arch],
+            ).unwrap();
+            let tree = root
+                .0
+                .join(format!("netboot/oracle/10.3/{arch}/oracle-install"));
+            for name in [
+                "linux",
+                "initrd.gz",
+                "boot/.treeinfo",
+                "boot/images/install.img",
+                "repo/.treeinfo",
+                "repo/BaseOS/repodata/repomd.xml",
+                "repo/AppStream/repodata/repomd.xml",
+            ] {
+                let file = tree.join(name);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, CERTIFICATE).unwrap();
+            }
+            let entries = rpm(&db, &root.0, arch, "192.0.2.1:8080").unwrap();
+            let [entry] = entries.as_slice() else {
+                panic!("Oracle media missing");
+            };
+            assert!(!entry.unsigned);
+            let base = format!("/pxe/oracle/10.3/{arch}");
+            let url = format!("http://192.0.2.1:8080{base}");
+            let menu = render_grub_entry(entry);
+            assert!(menu.contains(&format!("(http,192.0.2.1:8080){base}/linux")));
+            assert!(menu.contains(&format!("inst.stage2={url}/boot/ inst.repo={url}/repo/")));
+
+            let plan: Plan = serde_json::from_value(serde_json::json!({
+                "source": entry.source, "arch": arch, "boot_mac": "02:00:00:00:00:07",
+                "client": "192.0.2.50", "disk": "/dev/sda", "serial": "DEMO-01",
+                "hostname": "srv-demo", "login": "exploitant", "password_hash": format!("$6$saltsalt${}", "a".repeat(86))
+            })).unwrap();
+            let kickstart = plan
+                .configuration(
+                    &plan.boot_mac,
+                    &"a".repeat(64),
+                    "192.0.2.1".parse().unwrap(),
+                    8080,
+                )
+                .unwrap();
+            assert!(kickstart.contains(&format!("url --url={url}/repo/")));
+            assert!(kickstart.contains("ignoredisk --only-use=sda"));
+            assert!(kickstart.contains("clearpart --all --initlabel --drives=sda"));
+            assert!(kickstart.contains("DEMO-01"));
+            assert!(kickstart.contains("first_boot"));
+            fs::remove_file(tree.join("boot/images/install.img")).unwrap();
+            assert!(rpm(&db, &root.0, arch, "192.0.2.1").unwrap().is_empty());
         }
     }
 

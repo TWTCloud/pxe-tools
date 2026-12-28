@@ -657,6 +657,14 @@ impl ImageKey {
 
     fn available(&self, root: &Path) -> Result<bool, ErrorBox> {
         let path = self.path(root)?;
+        if self.distro == "oracle" {
+            return Ok(self.version_full.as_deref().is_some_and(|version| {
+                crate::catalog::oracle::media(version, &self.arch).is_some()
+                    && root
+                        .canonicalize()
+                        .is_ok_and(|root| crate::catalog::oracle::ready(&root, &path))
+            }));
+        }
         Ok(["linux", "initrd.gz"].iter().all(|name| {
             OpenOptions::new()
                 .read(true)

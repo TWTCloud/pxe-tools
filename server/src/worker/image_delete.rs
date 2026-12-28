@@ -11,7 +11,10 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     net::Shutdown,
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::{fs::MetadataExt, net::UnixStream},
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
@@ -60,6 +63,7 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
     }
     let directory = storage::directory(&image, false)?;
     let ubuntu = image.strip_prefix(http)?.starts_with("netboot/ubuntu");
+    let oracle = image.strip_prefix(http)?.starts_with("netboot/oracle");
     let retained = if ubuntu {
         match iso_storage::retained_directory(http, &image)? {
             Some(directory) => Some(directory),
@@ -70,7 +74,7 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
     };
     let files = directory
         .as_ref()
-        .map(|directory| ImageFiles::new(directory, job, ubuntu, retained.as_ref()));
+        .map(|directory| ImageFiles::new(directory, job, ubuntu, oracle, retained.as_ref()));
     if let Err(error) = remove_image(&db, database, id, job, http, &key, files.as_ref()) {
         if key.current(&db).is_ok_and(|matched| matched.is_some()) {
             if let Some(files) = files.as_ref() {
@@ -264,12 +268,21 @@ fn staged_name(name: &str, job: i64) -> String {
 }
 
 impl<'a> ImageFiles<'a> {
-    fn new(directory: &'a File, job: i64, ubuntu: bool, retained: Option<&'a File>) -> Self {
+    fn new(
+        directory: &'a File,
+        job: i64,
+        ubuntu: bool,
+        oracle: bool,
+        retained: Option<&'a File>,
+    ) -> Self {
         let root = storage::descriptor_path(directory);
         let pair = |root: &Path, name| (root.join(name), root.join(staged_name(name, job)));
         let mut files: Vec<_> = FILES.into_iter().map(|name| pair(&root, name)).collect();
         if ubuntu {
             files.push(pair(&root, "source.iso"));
+        }
+        if oracle {
+            files.push(pair(&root, crate::catalog::oracle::TREE));
         }
         let iso = retained.map(|retained| {
             // The record is what makes the ISO reachable: staging it is enough.
@@ -310,17 +323,21 @@ impl<'a> ImageFiles<'a> {
         if let Some((volume, (iso, staged))) = &self.iso {
             // The same version may have been prepared again since: its record is then back,
             // and the ISO belongs to it.
-            if local.last() == Some(&(false, true)) && exists(iso)? {
+            if local.last() == Some(&(false, true)) && exists(iso, false)? {
                 fs::remove_file(iso)?;
             }
-            if exists(staged)? {
+            if exists(staged, false)? {
                 fs::remove_file(staged)?;
             }
             volume.sync_all()?;
         }
-        for ((_, staged), (_, reserved)) in self.files.iter().zip(local) {
+        for ((original, staged), (_, reserved)) in self.files.iter().zip(local) {
             if reserved {
-                fs::remove_file(staged)?;
+                if original.ends_with(crate::catalog::oracle::TREE) {
+                    fs::remove_dir_all(staged)?;
+                } else {
+                    fs::remove_file(staged)?;
+                }
             }
         }
         self.directory.sync_all()
@@ -330,7 +347,10 @@ impl<'a> ImageFiles<'a> {
 fn entries(files: &[(PathBuf, PathBuf)]) -> io::Result<Vec<(bool, bool)>> {
     files
         .iter()
-        .map(|(original, staged)| Ok((exists(original)?, exists(staged)?)))
+        .map(|(original, staged)| {
+            let directory = original.ends_with(crate::catalog::oracle::TREE);
+            Ok((exists(original, directory)?, exists(staged, directory)?))
+        })
         .collect()
 }
 
@@ -347,11 +367,19 @@ fn restore(files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
     Ok(())
 }
 
-fn exists(path: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(info) if storage::protected_file(&info) => Ok(true),
-        Ok(_) => Err(storage::invalid("Artefact d’image non protégé")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+fn exists(path: &Path, directory: bool) -> io::Result<bool> {
+    let info = match fs::symlink_metadata(path) {
+        Ok(info) => info,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let protected = if directory {
+        info.is_dir() && info.uid() == 0 && info.mode() & 0o022 == 0
+    } else {
+        storage::protected_file(&info)
+    };
+    if !protected {
+        return Err(storage::invalid("Artefact d’image non protégé"));
     }
+    Ok(true)
 }

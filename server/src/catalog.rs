@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+pub(crate) mod oracle;
 pub(crate) mod proxmox;
 
 use crate::{configured_database, connect};
@@ -32,6 +33,7 @@ pub(crate) fn rpm_label(distro: &str) -> Option<&'static str> {
         "centos" => Some("CentOS Stream"),
         "almalinux" => Some("AlmaLinux"),
         "rocky" => Some("Rocky Linux"),
+        "oracle" => Some("Oracle Linux"),
         _ => None,
     }
 }
@@ -79,9 +81,14 @@ pub(crate) fn rpm_marker(folder: &Path) -> Option<String> {
 
 /// Le niveau x86-64 exigé par la distribution ; Fedora et EL8 acceptent tout processeur 64 bits.
 pub(crate) fn rpm_cpu_level(distro: &str, version: &str) -> u64 {
+    let version = if distro == "oracle" {
+        version.split_once('.').map_or(version, |(major, _)| major)
+    } else {
+        version
+    };
     match (distro, version.parse::<u32>()) {
-        ("almalinux" | "centos" | "rocky", Ok(9)) => 2,
-        ("almalinux" | "centos" | "rocky", Ok(10..)) => 3,
+        ("almalinux" | "centos" | "rocky" | "oracle", Ok(9)) => 2,
+        ("almalinux" | "centos" | "rocky", Ok(10..)) | ("oracle", Ok(10)) => 3,
         _ => 1,
     }
 }
@@ -557,6 +564,7 @@ fn refresh_entries(
         ("centos", "CentOS Stream"),
         ("almalinux", "AlmaLinux"),
         ("rocky", "Rocky Linux"),
+        ("oracle", "Oracle Linux"),
     ]
     .into_iter()
     .enumerate()
@@ -564,12 +572,13 @@ fn refresh_entries(
         publish(
             db,
             job,
-            (1 + index * 99 / 6) as u8,
+            (1 + index * 87 / 7) as u8,
             &format!("Lecture du catalogue {label}…"),
         );
         let entries = match code {
             "debian" => debian(&fetch),
             "ubuntu" => ubuntu(&fetch),
+            "oracle" => oracle::entries(),
             _ => rpm(code, &fetch),
         };
         if entries.is_empty() {

@@ -342,14 +342,15 @@ def claim_upload(directory, name, target):
         os.close(parent)
 
 
-def rhel_members(iso):
+def rhel_members(iso, *, extra_files=(), prefixes=RHEL_PREFIXES, boot_only=False):
     listing = subprocess.check_output(["7z", "l", "-slt", "-ba", "-sccUTF-8", iso], text=True)
     files = {}
     total = 0
+    allowed = {".treeinfo", *RHEL_BOOT} if boot_only else RHEL_FILES.union(extra_files)
     for block in listing.split("\n\n"):
         fields = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
         name = fields.get("Path", "")
-        if name not in RHEL_FILES and not name.startswith(RHEL_PREFIXES):
+        if name not in allowed and not name.startswith(prefixes):
             continue
         if (not all(re.fullmatch(r"[A-Za-z0-9_.+~^-]{1,255}", part)
                     and part not in (".", "..") for part in name.split("/"))
@@ -363,10 +364,12 @@ def rhel_members(iso):
         files[name] = int(fields["Size"])
         total += files[name]
         if total > MAX_MEDIA:
-            raise MediaError("L’arbre RHEL extrait dépasse la limite de préparation.")
-    required = [".treeinfo", *RHEL_BOOT, "BaseOS/repodata/repomd.xml", "AppStream/repodata/repomd.xml"]
+            raise MediaError("L’arbre d’installation extrait dépasse la limite de préparation.")
+    required = [".treeinfo", *RHEL_BOOT]
+    if not boot_only:
+        required += ["BaseOS/repodata/repomd.xml", "AppStream/repodata/repomd.xml"]
     if any(not files.get(name) for name in required):
-        raise MediaError("Le DVD doit contenir les dépôts BaseOS et AppStream et les images de démarrage.")
+        raise MediaError("Des images de démarrage ou des dépôts de paquets manquent dans l’ISO.")
     return files, total
 
 
@@ -391,11 +394,10 @@ def sign_kernel(kernel):
         raise MediaError("Le noyau n’a pas pu être signé avec la clé Secure Boot de ce serveur.")
 
 
-def prepare_rhel(iso, stage, location):
-    selected, size = rhel_members(iso)
+def extract_rpm_iso(iso, tree, selected, size):
+    stage = tree.parent
     if shutil.disk_usage(stage).free < size:
         raise MediaError("Espace insuffisant pour préparer les dépôts du DVD.")
-    tree = stage / "rhel-tree"
     tree.mkdir()
     listing = stage / "rhel-files.txt"
     listing.write_text("\n".join(selected) + "\n", encoding="utf-8")
@@ -414,13 +416,49 @@ def prepare_rhel(iso, stage, location):
             raise MediaError("Les fichiers extraits diffèrent de l’inventaire du DVD.")
     if extracted != selected.keys():
         raise MediaError("Il manque des fichiers dans les dépôts extraits du DVD.")
+    tree.chmod(0o755)
+
+
+def prepare_rhel(iso, stage, location):
+    tree = stage / "rhel-tree"
+    extract_rpm_iso(iso, tree, *rhel_members(iso))
     details = rhel_info(tree)
     sign_kernel(tree / RHEL_KERNEL)
     (tree / ".pxe-media.json").write_text(json.dumps(details), encoding="utf-8")
     (tree / ".pxe-media.json").chmod(0o444)
-    tree.chmod(0o755)
     tree.rename(location)
     return f"RHEL {details['version']} {details['arch']} prêt dans le menu PXE."
+
+
+def prepare_oracle(iso, boot_iso, root, version, arch):
+    folder = directory(root, f"netboot/oracle/{version}/{arch}")
+    destination = folder / "oracle-install"
+    keys = ("RPM-GPG-KEY-oracle", "RPM-GPG-KEY-oracle-ol9", "RPM-GPG-KEY-oracle-ol10")
+    dvd_members = rhel_members(iso, extra_files=keys, prefixes=(*RHEL_PREFIXES, "UEK/", "UEKR7/", "UEKR8/"))
+    boot_members = rhel_members(boot_iso, prefixes=(), boot_only=True)
+    with tempfile.TemporaryDirectory(prefix=".oracle-image-", dir=folder) as scratch:
+        tree = Path(scratch) / "oracle-install"
+        tree.mkdir(mode=0o755)
+        extract_rpm_iso(iso, tree / "repo", *dvd_members)
+        extract_rpm_iso(boot_iso, tree / "boot", *boot_members)
+        (tree / "boot" / RHEL_KERNEL).rename(tree / "linux")
+        (tree / "boot/images/pxeboot/initrd.img").rename(tree / "initrd.gz")
+        (tree / "rhel-files.txt").unlink()
+        sign_kernel(tree / "linux")
+        tree.chmod(0o755)
+        size = sum(path.stat().st_size for path in tree.rglob("*") if path.is_file())
+        previous = tree.with_name("previous")
+        if destination.exists():
+            if destination.is_symlink() or not destination.is_dir():
+                raise MediaError("Le répertoire du média Oracle Linux est invalide.")
+            destination.rename(previous)
+        try:
+            tree.rename(destination)
+        except OSError:
+            if previous.exists():
+                previous.rename(destination)
+            raise
+    return size
 
 
 def prepare_image(source, stage, cache, name, digest):
@@ -679,6 +717,10 @@ if __name__ == "__main__":
     try:
         if os.geteuid() != 0:
             raise MediaError("La préparation doit être exécutée par le worker TWT Deploy.")
+        if len(sys.argv) == 7 and sys.argv[1] == "--oracle":
+            iso, boot_iso, root = map(Path, sys.argv[2:5])
+            print(prepare_oracle(iso, boot_iso, root, *sys.argv[5:]))
+            sys.exit(0)
         iso_storage = os.environ.get("PXE_ISO_STORAGE_PATH")
         uploads = os.environ.get("PXE_MEDIA_UPLOAD_DIR")
         print(prepare(

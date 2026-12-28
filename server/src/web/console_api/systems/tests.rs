@@ -235,6 +235,67 @@ async fn un_transfert_muet_se_signale_et_se_relance() {
 }
 
 #[tokio::test]
+async fn oracle_figure_au_catalogue_et_se_telecharge_par_la_selection_commune() {
+    let bench = bench();
+    let db = bench.database.open();
+    for (id, version, arch, major) in [
+        (31, "9.9", "amd64", 9),
+        (32, "9.9", "arm64", 9),
+        (33, "10.3", "amd64", 10),
+        (34, "10.3", "arm64", 10),
+    ] {
+        let iso = crate::catalog::oracle::media(version, arch).unwrap().dvd;
+        db.execute(
+            "INSERT INTO catalog_entries(id,distro,version_full,major,arch,extract_method,iso_url)
+             VALUES(?1,'oracle',?2,?3,?4,'iso_extract',?5)",
+            rusqlite::params![id, version, major, arch, iso],
+        )
+        .unwrap();
+    }
+    let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    let oracle = catalog["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "oracle")
+        .unwrap();
+    assert_eq!(oracle["title"], "Oracle Linux");
+    let series = oracle["series"].as_array().unwrap();
+    assert_eq!(series.len(), 2);
+    for (index, version) in ["10.3", "9.9"].iter().enumerate() {
+        let release = &series[index]["versions"][0];
+        assert_eq!(release["version"], *version);
+        assert!(release["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|cell| cell["state"] == "available"));
+    }
+    let selected = send(
+        &bench,
+        ROOT,
+        "POST",
+        "/admin/api/catalog/selection",
+        r#"{"images":["31","32","33","34"]}"#,
+    )
+    .await;
+    assert_eq!(selected.status, 202, "{}", selected.body);
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let oracle: Vec<_> = list["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|image| image["distro"] == "oracle")
+        .collect();
+    assert_eq!(oracle.len(), 4);
+    assert!(oracle.iter().all(|image| image["state"] == "pending"
+        && image["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("Oracle Linux ")));
+}
+
+#[tokio::test]
 async fn le_catalogue_se_lit_et_se_choisit() {
     let bench = bench();
     let catalog = get(&bench, ROOT, "/admin/api/catalog").await;

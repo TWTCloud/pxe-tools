@@ -1536,7 +1536,8 @@ async fn dispatch(
     let Some(server) = server else {
         return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
     };
-    if readable && path.starts_with(crate::media::RHEL_PREFIX) {
+    let oracle_media = path.starts_with(crate::catalog::oracle::PREFIX);
+    if readable && (oracle_media || path.starts_with(crate::media::RHEL_PREFIX)) {
         let Ok(permit) = site.requests.try_acquire() else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
@@ -1554,11 +1555,13 @@ async fn dispatch(
         if !allowed {
             return plain(StatusCode::FORBIDDEN, "Client hors du sous-réseau PXE\n");
         }
-        return site
-            .assets
-            .serve_rhel(path, &parts.headers, parts.method == Method::HEAD)
-            .await
-            .unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Page introuvable\n"));
+        let head = parts.method == Method::HEAD;
+        let reply = if oracle_media {
+            site.assets.serve_oracle(path, &parts.headers, head).await
+        } else {
+            site.assets.serve_rhel(path, &parts.headers, head).await
+        };
+        return reply.unwrap_or_else(|| plain(StatusCode::NOT_FOUND, "Page introuvable\n"));
     }
     if readable && path.starts_with(linux_boot::PREFIX) {
         let Ok(permit) = site.requests.try_acquire() else {
@@ -1861,6 +1864,7 @@ fn setup_navigation(path: &str, headers: &HeaderMap) -> bool {
             acme::PREFIX,
             linux_boot::PREFIX,
             crate::media::RHEL_PREFIX,
+            crate::catalog::oracle::PREFIX,
             proxmox::PREFIX,
         ]
         .iter()

@@ -33,7 +33,28 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
     let Some((distro, version, arch, method)) = image else {
         return Ok(());
     };
-    if crate::catalog::rpm_label(&distro).is_some() {
+    let oracle = if distro == "oracle" {
+        let Some(media) =
+            crate::catalog::oracle::media(&version, &arch).filter(|_| method == "iso_extract")
+        else {
+            fail(
+                &tx,
+                id,
+                "pending",
+                "Version ou architecture Oracle Linux indisponible",
+            )?;
+            tx.commit()?;
+            return Ok(());
+        };
+        tx.execute(
+            "UPDATE os_images SET iso_url=?2, kernel_url=NULL, initrd_url=NULL, firmware_url=NULL WHERE id=?1",
+            params![id, media.dvd],
+        )?;
+        Some(media)
+    } else {
+        None
+    };
+    if oracle.is_none() && crate::catalog::rpm_label(&distro).is_some() {
         let Some(repo) =
             crate::catalog::rpm_repository(&distro, &version, &arch).filter(|_| method == "direct")
         else {
@@ -108,6 +129,11 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
         .env_remove(iso_storage::ENV);
     if let Some(storage) = storage {
         command.env(iso_storage::ENV, storage);
+    }
+    if let Some(media) = oracle {
+        command
+            .env("ORACLE_BOOT_URL", media.boot)
+            .env("ORACLE_CHECKSUM_URL", media.checksums);
     }
     let result = command.status();
     let exit = match result {

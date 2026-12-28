@@ -21,6 +21,7 @@
 : "${DEBIAN_ARCHIVE_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg}"
 : "${DEBIAN_CD_KEYRING:=/usr/share/keyrings/pxe/pxe-debian-cd.gpg}"
 : "${UBUNTU_CD_KEYRING:=/usr/share/keyrings/pxe/pxe-ubuntu-cd.gpg}"
+: "${ORACLE_CD_KEYRING:=/usr/share/keyrings/pxe/pxe-oracle-ol9.gpg}"
 
 # Téléchargement robuste : suit les redirects, retries, -fsS échoue sur HTTP≥400.
 _iv_fetch() { ( bounded_download 16384 600 curl -fsSL --retry 3 --retry-delay 2 --max-time 120 -o "$2" "$1" ); }
@@ -117,8 +118,8 @@ verify_debian_netboot() {
 }
 
 # verify_iso_gpg <iso_path> <iso_url> <distro>
-# SHA256SUMS du dossier de l'ISO + sa signature détachée (.sign Debian / .gpg
-# Ubuntu) vérifiée vs le keyring CD officiel de la distro, puis SHA256 de l'ISO.
+# SHA256SUMS à signature détachée (Debian, Ubuntu) ou empreintes signées en
+# clair (Oracle), vérifiés avec le trousseau officiel, puis SHA256 de l'ISO.
 verify_iso_gpg() {
     local iso_path="$1" iso_url="$2" distro="$3" tmp
     tmp="$(mktemp -d)" || return 1
@@ -131,18 +132,27 @@ verify_iso_gpg() {
         case "$distro" in
             debian) sig_url="$dir/SHA256SUMS.sign"; keyring="$DEBIAN_CD_KEYRING" ;;
             ubuntu) sig_url="$dir/SHA256SUMS.gpg";  keyring="$UBUNTU_CD_KEYRING" ;;
+            oracle) keyring="$ORACLE_CD_KEYRING" ;;
             *) echo "[verify] distro ISO non couverte par la vérif : $distro" >&2; exit 2 ;;
         esac
 
-        _iv_fetch "$sums_url" "$tmp/SHA256SUMS"     || { echo "[verify] SHA256SUMS ISO injoignable ($sums_url)" >&2; exit 1; }
-        _iv_fetch "$sig_url"  "$tmp/SHA256SUMS.sig" || { echo "[verify] signature SHA256SUMS injoignable ($sig_url)" >&2; exit 1; }
-        _iv_gpgv "$keyring" "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS" \
-            || { echo "[verify] signature SHA256SUMS ISO INVALIDE (clé CD $distro)" >&2; exit 1; }
+        if [ "$distro" = oracle ]; then
+            [ -n "${ORACLE_CHECKSUM_URL:-}" ] && \
+                ( bounded_download 128 120 curl --disable -fsS --proto '=https' --retry 3 \
+                    -o "$tmp/oracle.checksum" "$ORACLE_CHECKSUM_URL" ) && \
+                _iv_gpgv "$keyring" --homedir "$tmp" --output "$tmp/SHA256SUMS" "$tmp/oracle.checksum" \
+                || { echo "[verify] fichier d’empreintes Oracle absent ou signature invalide" >&2; exit 1; }
+        else
+            _iv_fetch "$sums_url" "$tmp/SHA256SUMS"     || { echo "[verify] SHA256SUMS ISO injoignable ($sums_url)" >&2; exit 1; }
+            _iv_fetch "$sig_url"  "$tmp/SHA256SUMS.sig" || { echo "[verify] signature SHA256SUMS injoignable ($sig_url)" >&2; exit 1; }
+            _iv_gpgv "$keyring" "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS" \
+                || { echo "[verify] signature SHA256SUMS ISO INVALIDE (clé CD $distro)" >&2; exit 1; }
+        fi
 
         # Ligne du fichier : "<sha>  name" ou "<sha> *name" (marqueur binaire) ; tolère ./.
         local want have
         want="$(awk -v f="$base" '{n=$2; sub(/^[*]/,"",n); sub(/^\.\//,"",n); if(n==f){print $1; exit}}' "$tmp/SHA256SUMS")"
-        [ -n "$want" ] || { echo "[verify] $base absent du SHA256SUMS signé" >&2; exit 1; }
+        [[ "$want" =~ ^[0-9a-f]{64}$ ]] || { echo "[verify] empreinte SHA-256 invalide ou absente pour $base" >&2; exit 1; }
         have="$(_iv_sha256 "$iso_path")"
         [ "$have" = "$want" ] \
             || { echo "[verify] hash ISO ≠ upstream signé (attendu $want, obtenu ${have:-vide})" >&2; exit 1; }

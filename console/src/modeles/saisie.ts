@@ -7,8 +7,8 @@ import type { Famille } from "../api/types.ts";
 export const familleModele = (id: string): Famille => (id === "windows" ? "windows" : familleImage(id));
 export const nomFamille = (id: string): string => famille(familleModele(id)).nom;
 
-/** Les neuf familles qu’un modèle peut porter, dans l’ordre du menu. */
-export const FAMILLES_MODELE = ["debian", "ubuntu", "windows", "proxmox", "fedora", "almalinux", "rocky", "centos", "rhel"] as const;
+/** Les familles qu’un modèle peut porter, dans l’ordre du menu. */
+export const FAMILLES_MODELE = ["debian", "ubuntu", "windows", "proxmox", "fedora", "almalinux", "rocky", "centos", "rhel", "oracle"] as const;
 
 export interface Saisie {
   nom: string;

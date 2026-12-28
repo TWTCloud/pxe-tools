@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """An image comes from a web address, within the size and the time planned for it."""
+import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -8,6 +10,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'docker/worker/scripts'
 TRANSFER = '#!/bin/bash\n[[ "$*" == *" -o "* || "$*" == *" -O "* ]] || exit 0\nulimit -f > "$RECORD/size"\nexit 1\n'
@@ -91,6 +94,75 @@ class ImageDownloadLimits(unittest.TestCase):
                                   'trap \'_iv_fetch https://mirror.example/SHA256SUMS "$RECORD/list"\' EXIT')
         self.assertLessEqual(size, 64 * 1024)
         self.assertLessEqual(delay, 3600)
+
+    def test_oracle_uses_only_the_verified_cleartext_and_the_exact_iso_name(self):
+        image = 'OracleLinux-R10-U3-aarch64-boot-uek.iso'
+        contents = b'oracle-boot-fixture'
+        checksum_url = 'https://linux.oracle.com/security/gpg/checksum/OracleLinux-R10-U3-Server-aarch64.checksum'
+        keyring = SCRIPTS.parents[1] / 'pxe-tools/keyrings/pxe-oracle-ol9.gpg'
+        (self.root / image).write_bytes(contents)
+        digest = hashlib.sha256(contents).hexdigest()
+        self.tool('timeout', '#!/bin/bash\nshift\nexec "$@"\n')
+        self.tool('curl', '#!/bin/bash\nset -eu\n'
+                  'while [[ "$1" != -o ]]; do shift; done\n'
+                  '[[ "$3" = "$ORACLE_CHECKSUM_URL" ]]\n'
+                  'printf "empreintes signees" > "$2"\n')
+        self.tool('gpgv', '#!/bin/bash\nset -eu\n'
+                  '[[ "$1" = --keyring && "$2" = "$ORACLE_CD_KEYRING" && -s "$2" ]]\n'
+                  '[[ "$3" = --homedir && "$5" = --output && "$#" = 7 ]]\n'
+                  '[[ "$(cat "$7")" = "empreintes signees" ]]\n'
+                  'printf "%s\\n" "$ORACLE_VERIFIED" > "$6"\n'
+                  'exit "$ORACLE_SIGNATURE_STATUS"\n')
+        for signature, name, sha, success in [
+            (0, image, digest, True),
+            (1, image, digest, False),
+            (0, image.replace('boot-uek', 'dvd'), digest, False),
+            (0, image, '0' * 64, False),
+        ]:
+            with self.subTest(signature=signature, filename=name, digest=sha):
+                result = self.bash(f'source "{SCRIPTS}/lib-image-verify.sh"\n'
+                                   f'verify_iso_gpg "{image}" "https://yum.oracle.com/{image}" oracle',
+                                   ORACLE_CHECKSUM_URL=checksum_url, ORACLE_CD_KEYRING=str(keyring),
+                                   ORACLE_VERIFIED=f'{sha}  {name}', ORACLE_SIGNATURE_STATUS=str(signature))
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+
+    def test_oracle_preparation_takes_the_boot_kernel_and_the_dvd_packages(self):
+        source = SCRIPTS / 'prepare-pxe-media.py'
+        spec = importlib.util.spec_from_file_location('prepare_pxe_media', source)
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        common = {'.treeinfo': b'fixture', **dict.fromkeys(media.RHEL_BOOT, b'boot-iso')}
+        dvd = {**common, media.RHEL_KERNEL: b'dvd-kernel',
+               'BaseOS/repodata/repomd.xml': b'base', 'AppStream/repodata/repomd.xml': b'appstream'}
+        images = {'dvd.iso': dvd, 'boot.iso': common}
+        folder = self.root / 'netboot/oracle/10.3/arm64'
+        folder.mkdir(parents=True)
+
+        def seven_zip_listing(args, **_):
+            return '\n\n'.join(f'Path = {path}\nSize = {len(data)}\nFolder = -'
+                               for path, data in images[args[-1]].items())
+
+        def seven_zip_extract(args, **_):
+            selected = Path(args[-1][1:]).read_text().splitlines()
+            tree = Path(next(arg[2:] for arg in args if arg.startswith('-o')))
+            for path in selected:
+                file = tree / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(images[args[-2]][path])
+
+        with patch.object(media, 'directory', return_value=folder), patch.object(media, 'sign_kernel') as sign, \
+                patch.object(media.subprocess, 'check_output', side_effect=seven_zip_listing), \
+                patch.object(media.subprocess, 'run', side_effect=seven_zip_extract):
+            media.prepare_oracle('dvd.iso', 'boot.iso', self.root, '10.3', 'arm64')
+            tree = folder / 'oracle-install'
+            self.assertEqual((tree / 'linux').read_bytes(), b'boot-iso')
+            self.assertEqual((tree / 'boot/images/install.img').read_bytes(), b'boot-iso')
+            self.assertEqual((tree / 'repo/AppStream/repodata/repomd.xml').read_bytes(), b'appstream')
+            self.assertEqual(sign.call_count, 1)
+            common.pop(media.RHEL_KERNEL)
+            with self.assertRaises(media.MediaError):
+                media.prepare_oracle('dvd.iso', 'boot.iso', self.root, '10.3', 'arm64')
+            self.assertEqual((tree / 'linux').read_bytes(), b'boot-iso')
 
     def test_only_a_web_address_is_requested(self):
         for name in ('wget', 'curl'):

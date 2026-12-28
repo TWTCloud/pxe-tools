@@ -323,7 +323,15 @@ pub fn serve(
                 (None, "arm64") => "/EFI/debian/grubaa64.efi".into(),
                 (None, _) => "/EFI/debian/shimx64.efi".into(),
             };
-            body.push_str(&local.replace("/EFI/debian/shimx64.efi", &loader));
+            let mut local = local.replace("/EFI/debian/shimx64.efi", &loader);
+            if config["distro"] == "oracle" {
+                let oracle = loader.replace("/redhat/", "/oracle/");
+                let search = format!("    if search --no-floppy --file --set=root {loader}; then");
+                local = local.replace(&search, &format!(
+                    "    if search --no-floppy --file --set=root {oracle}; then\n        if chainloader {oracle}; then\n            boot\n        fi\n    fi\n{search}"
+                ));
+            }
+            body.push_str(&local);
         }
         _ => body.push_str(&render(DISCOVERY, menu, machine.as_ref())),
     }
@@ -341,7 +349,7 @@ fn efi_folder(distro: &str) -> Option<&'static str> {
         "centos" => Some("centos"),
         "fedora" => Some("fedora"),
         "proxmox" => Some("proxmox"),
-        "rhel" => Some("redhat"),
+        "rhel" | "oracle" => Some("redhat"),
         "rocky" => Some("rocky"),
         "ubuntu" => Some("ubuntu"),
         _ => None,
@@ -612,6 +620,8 @@ mod tests {
             ("almalinux", "amd64", "/EFI/almalinux/shimx64.efi"),
             ("rocky", "arm64", "/EFI/rocky/shimaa64.efi"),
             ("rhel", "amd64", "/EFI/redhat/shimx64.efi"),
+            ("oracle", "amd64", "/EFI/redhat/shimx64.efi"),
+            ("oracle", "arm64", "/EFI/redhat/shimaa64.efi"),
             ("ubuntu", "amd64", "/EFI/ubuntu/shimx64.efi"),
             ("ubuntu", "arm64", "/EFI/ubuntu/shimaa64.efi"),
             ("proxmox", "amd64", "/EFI/proxmox/shimx64.efi"),
@@ -629,7 +639,21 @@ mod tests {
                 serve(&mut db, Some(client.into()), "02:00:00:00:00:44", arch, None).unwrap();
             let body = String::from_utf8(response.into_reader().into_inner()).unwrap();
             assert!(body.contains(&format!("if chainloader {loader}; then")), "{body}");
-            assert_eq!(body.matches("/EFI/").count(), body.matches(loader).count(), "{body}");
+            let fallback = if distro == "oracle" {
+                let oracle = loader.replace("/redhat/", "/oracle/");
+                assert!(
+                    body.contains(&format!("if chainloader {oracle}; then")),
+                    "{body}"
+                );
+                body.matches(&oracle).count()
+            } else {
+                0
+            };
+            assert_eq!(
+                body.matches("/EFI/").count(),
+                body.matches(loader).count() + fallback,
+                "{body}"
+            );
         }
     }
 

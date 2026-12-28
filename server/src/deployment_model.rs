@@ -13,6 +13,7 @@ pub const SYSTEMS: &[(&str, &str)] = &[
     ("centos", "CentOS Stream"),
     ("almalinux", "AlmaLinux"),
     ("rocky", "Rocky Linux"),
+    ("oracle", "Oracle Linux"),
     ("rhel", "Red Hat Enterprise Linux"),
     ("proxmox", "Proxmox VE"),
     ("windows", "Windows"),
@@ -29,7 +30,10 @@ pub fn system(id: &str) -> Option<&'static str> {
 
 /// Les systèmes installés par un Kickstart.
 pub fn kickstart(id: &str) -> bool {
-    matches!(id, "fedora" | "centos" | "almalinux" | "rocky" | "rhel")
+    matches!(
+        id,
+        "fedora" | "centos" | "almalinux" | "rocky" | "rhel" | "oracle"
+    )
 }
 
 pub fn label(id: &str) -> &str {

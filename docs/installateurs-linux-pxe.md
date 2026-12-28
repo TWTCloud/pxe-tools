@@ -84,6 +84,26 @@ La programmation est refusée avant tout effacement dans deux cas :
 Si le contrôle du disque ou l’installateur échoue, l’installation passe en échec
 dans la console et ses événements donnent la raison transmise par l’appareil.
 
+## Oracle Linux 9 et 10
+
+Dans **Systèmes → Catalogue**, choisissez Oracle Linux 9.9 ou 10.3, sur
+amd64 ou arm64. TWT Deploy télécharge depuis Oracle le DVD et l’ISO de
+démarrage de la même version. Il vérifie leurs SHA-256 dans le fichier signé
+avec la clé publique livrée, puis prépare l’installateur et les dépôts de
+paquets sur le serveur PXE. Prévoyez l’espace pour les deux ISO et le contenu
+extrait pendant la préparation.
+
+Sur amd64, l’ISO `boot` démarre le noyau compatible Red Hat (RHCK). Sur arm64,
+Oracle publie l’ISO `boot-uek`, qui démarre UEK. Oracle Linux 10 demande
+x86-64-v3 sur amd64. Le Kickstart vérifie le disque entier choisi et le
+suivi attend le premier démarrage sur ce disque.
+
+Pour Secure Boot, utilisez la chaîne PXE signée de TWT Deploy pour
+l’architecture du client et enrôlez la clé du serveur. Le démarrage sur
+disque passe ensuite par le shim installé par Oracle. L’installation
+complète et le démarrage Secure Boot restent à essayer sur les deux
+architectures.
+
 ## Proxmox VE
 
 Dans **Images → Ajouter des images → Proxmox VE**, cochez les versions et

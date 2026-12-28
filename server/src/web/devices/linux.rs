@@ -92,6 +92,9 @@ fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
     let Source::Rpm { distro, version } = &entry.source else {
         return None;
     };
+    if distro == "oracle" && device.arch.as_deref() != Some("amd64") {
+        return None;
+    }
     let required = catalog::rpm_cpu_level(distro, version);
     hardware["cpu_level"]
         .as_u64()
@@ -896,6 +899,51 @@ mod tests {
         }
         // Fedora still runs on every 64-bit processor.
         assert_eq!(scheduled("fedora", "45", CERTIFICATE, r#"{"cpu_level":1}"#).0, StatusCode::SEE_OTHER);
+    }
+
+    #[test]
+    fn oracle_x86_64_v3_is_required_for_version_10_on_amd64() {
+        for (version, arch, level, refused) in [
+            ("10.3", "amd64", 2, true),
+            ("10.3", "amd64", 3, false),
+            ("9.9", "amd64", 2, false),
+            ("10.3", "arm64", 2, false),
+        ] {
+            let media = Media::new();
+            let tree = media
+                .0
+                .join(format!("netboot/oracle/{version}/{arch}/oracle-install"));
+            for name in [
+                "linux",
+                "initrd.gz",
+                "boot/.treeinfo",
+                "boot/images/install.img",
+                "repo/.treeinfo",
+                "repo/BaseOS/repodata/repomd.xml",
+                "repo/AppStream/repodata/repomd.xml",
+            ] {
+                let file = tree.join(name);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, CERTIFICATE).unwrap();
+            }
+            let (status, page) = install_from(
+                media,
+                &RhelRepositories::default(),
+                &format!(
+                    "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+                     VALUES('oracle','{version}','{version}','{arch}','iso_extract',1,'downloaded');
+                     UPDATE machines SET boot_arch='{arch}',
+                       inventory_json=json_patch(inventory_json,'{{\"inventory\":{{\"cpu_level\":{level}}}}}');"
+                ),
+                &[("image", &format!("oracle-{version}"))],
+            );
+            if refused {
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert!(page.contains("demande un processeur x86-64-v3"));
+            } else {
+                assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+            }
+        }
     }
 
     #[test]

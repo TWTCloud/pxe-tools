@@ -45,6 +45,9 @@ impl Plan {
     pub fn valid(&self) -> bool {
         matches!(self.arch.as_str(), "amd64" | "arm64")
             && match &self.source {
+                Source::Rpm { distro, version } if distro == "oracle" => {
+                    crate::catalog::oracle::media(version, &self.arch).is_some()
+                }
                 Source::Rpm { distro, version } => {
                     crate::catalog::rpm_repository(distro, version, &self.arch).is_some()
                 }
@@ -159,6 +162,10 @@ impl Plan {
                         format!("http://{authority}{repo}")
                     }
                     Source::Rhel9(repo) => repo.clone(),
+                    Source::Rpm { distro, version } if distro == "oracle" => {
+                        let media = crate::catalog::oracle::media(version, &self.arch)?;
+                        format!("http://{authority}{}/repo/", media.path)
+                    }
                     Source::Rpm { distro, version } => {
                         crate::catalog::rpm_repository(distro, version, &self.arch)?
                     }

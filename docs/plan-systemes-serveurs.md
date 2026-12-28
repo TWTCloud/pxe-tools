@@ -1,7 +1,7 @@
 # Plan : systèmes serveurs à compléter et à ajouter
 
-Décidé le 27 décembre 2026 : ajouter tous les systèmes de ce plan, XCP-ng et SUSE compris. Le code commence
-après la nouvelle console. L'ordre des lots va du moins au plus de travail.
+Décidé le 27 décembre 2026 : ajouter tous les systèmes de ce plan, XCP-ng et SUSE compris.
+Le propriétaire a levé l’attente de la nouvelle console. L'ordre des lots va du moins au plus de travail.
 
 ## Ce qui existe
 
@@ -23,6 +23,7 @@ Aucun essai sur une machine physique n'est encore consigné.
 | AlmaLinux 8, Rocky Linux 8 et 10 | Automatique | Non consigné |
 | Fedora Server | Automatique | Oui, Fedora 44, version de test, amd64 |
 | CentOS Stream 9 et 10 | Automatique | Non consigné |
+| Oracle Linux 9.9 et 10.3 | Automatique | Non essayé |
 | Windows Server 2025 | Évaluation de 180 jours, ou ISO à fournir | Oui, version de test |
 | Windows Server 2022 | Évaluation de 180 jours, ou ISO à fournir | Non consigné |
 | Red Hat Enterprise Linux 9 | Jeton Red Hat ou DVD à fournir | 9.9, avec une ancienne bêta |
@@ -62,8 +63,8 @@ démarrage, les deux architectures quand l'éditeur les publie, et la ligne du R
   [documentée par Proxmox](https://pbs.proxmox.com/docs/installation.html). Contrôler `prepare-iso --pxe` sur cette ISO
   et le signal de premier démarrage, qui attend aujourd'hui `pveproxy` sur le port 8006.
 - **Oracle Linux** : les ISO sont [publiques](https://yum.oracle.com/oracle-linux-isos.html) et leurs empreintes signées.
-  Les dépôts `BaseOS` essayés ne publient pas de `.treeinfo` : prendre le noyau dans l'ISO, comme pour le DVD Red Hat.
-  Choisir entre le noyau UEK et le noyau compatible Red Hat.
+  Les dépôts `BaseOS` relevés ne publient pas de `.treeinfo`. Le lot 4 prend l’environnement de démarrage
+  dans l’ISO RHCK sur amd64 et l’ISO UEK sur arm64, et les dépôts de paquets dans le DVD correspondant.
 - **XCP-ng** : [fichier de réponses XML](https://docs.xcp-ng.org/appendix/answerfile), démarrage de Xen avant Linux.
   Vérifier le démarrage UEFI par GRUB et ce que Secure Boot permet, avant de promettre l'un ou l'autre.
 - **SUSE** : [profil JSON d'Agama](https://documentation.suse.com/sles/16.0/html/SLES-x86-64-agama-automated-installation/index.html).

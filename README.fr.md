@@ -23,6 +23,7 @@ seulement. Aucun essai sur une machine physique n’est encore consigné.
 | Windows Server | 2022 et 2025, x86-64 | 2025 sur amd64 (édition d’évaluation) |
 | AlmaLinux, Rocky Linux | 8, 9, 10 | AlmaLinux 10 sur amd64 |
 | CentOS Stream | 9, 10 | Non essayé |
+| Oracle Linux | 9.9 et 10.3, amd64 et arm64 | Non essayé |
 | Proxmox VE | 9.2 et suivantes | Non essayé |
 
 « Non essayé » signifie que la fonction est dans la console, mais qu’aucune
@@ -30,9 +31,9 @@ installation complète n’est consignée.
 
 - Debian s’installe en mode BIOS ou UEFI. Les autres systèmes demandent un
   client en mode UEFI et un disque qui indique un numéro de série.
-- Pour Secure Boot avec Debian, enrôlez d’abord la clé de votre serveur sur
-  chaque client x86. Désactivez Secure Boot sur les clients arm64, et sur les
-  clients qui installent un autre système Linux.
+- Pour Secure Boot avec Debian ou Oracle Linux, enrôlez d’abord la clé de votre
+  serveur sur le client. Le serveur doit fournir une chaîne PXE signée pour
+  l’architecture du client. Consultez le guide des installateurs Linux.
 - Pour RHEL, fournissez le DVD ou un jeton Red Hat. Pour Windows 10 et 11,
   fournissez l’ISO ou un lien Microsoft. Pour Windows Server, TWT Deploy peut
   télécharger l’ISO d’évaluation.

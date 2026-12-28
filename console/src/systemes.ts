@@ -14,7 +14,7 @@ import type { Famille } from "./api/types.ts";
 export interface FamilleSysteme {
   id: Famille;
   nom: string;
-  logo: string;
+  logo?: string;
   /** Une phrase pour quelqu'un qui ne connaît pas ce système. */
   usage: string;
   editeur: string;
@@ -32,6 +32,7 @@ export const FAMILLES: FamilleSysteme[] = [
   { id: "rocky", nom: "Rocky Linux", logo: rocky, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "RESF", uefi: true },
   { id: "centos", nom: "CentOS Stream", logo: centos, usage: "La version de préparation de Red Hat Enterprise Linux.", editeur: "Projet CentOS", uefi: true },
   { id: "rhel", nom: "Red Hat Enterprise Linux", logo: redhat, usage: "Pour les entreprises. Demande un compte Red Hat.", editeur: "Red Hat", uefi: true },
+  { id: "oracle", nom: "Oracle Linux", usage: "Compatible avec Red Hat, avec les noyaux proposés par Oracle.", editeur: "Oracle", uefi: true },
 ];
 
 export const famille = (id: Famille): FamilleSysteme =>

@@ -1,5 +1,5 @@
 import { Badge, Button, Input, LayerCard, LayerDialog, Loader, Table, Text, Tooltip, cn } from "@cloudflare/kumo";
-import { CheckIcon, CopySimpleIcon, DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
+import { CheckIcon, CopySimpleIcon, DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, TerminalWindowIcon, type Icon } from "@phosphor-icons/react";
 import { useRef, useState, type ComponentProps, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { SessionTerminee } from "./api/client.ts";
 import type { AppareilResume, EtatAppareil, Famille, GenreOperation, Issue } from "./api/types.ts";
@@ -181,7 +181,9 @@ export function LogoFamille({ id, taille = 20, className }: { id: Famille; taill
   const sombre = id === "fedora" || id === "centos" || id === "alpine";
   return (
     <span className={cn("inline-flex shrink-0 items-center justify-center overflow-hidden", className)} style={{ width: taille, height: taille }}>
-      {windows ? (
+      {!logo ? (
+        <TerminalWindowIcon size={taille} aria-hidden />
+      ) : windows ? (
         // Le fichier contient le symbole et le nom : on ne montre que le symbole (135 px sur 1000).
         <span className="size-full" style={{ backgroundImage: `url(${logo})`, backgroundSize: `${taille * 0.86 * (1000 / 137)}px auto`, backgroundPosition: `${-(133 / 1000) * taille * 0.86 * (1000 / 137) + taille * 0.07}px ${-(133 / 1000) * taille * 0.86 * (1000 / 137) + taille * 0.07}px` }} />
       ) : (

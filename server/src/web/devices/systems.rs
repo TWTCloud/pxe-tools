@@ -185,7 +185,8 @@ mod tests {
         assert!(page.find(">Red Hat Enterprise Linux</a>") < page.find(">Debian</a>"));
         assert!(page.find(">Debian</a>") < page.find(">Ubuntu</a>"));
         assert_eq!(page.matches("Image prête").count(), 1);
-        assert_eq!(page.matches("Aucune image").count(), 8);
+        assert!(row(&page, "Oracle Linux").contains("Aucune image"));
+        assert_eq!(page.matches("Aucune image").count(), 9);
 
         // The same image does not fit another architecture.
         let page = choices(&folder, "arm64", "UEFI");
