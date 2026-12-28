@@ -410,7 +410,7 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
         }
         _ => None,
     };
-    let Some(payload) = payload else {
+    let Some(mut payload) = payload else {
         return Ok(import_form(Some("Modèle JSON invalide ou trop volumineux")));
     };
     let mut db = connect(
@@ -418,7 +418,7 @@ fn import(path: &Path, body: &[u8], manage_ansible: bool) -> Result<Reply, Error
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    match ingest_in(&tx, &payload, manage_ansible)? {
+    match super::console_api::presets::store(&tx, &mut payload, None, manage_ansible)? {
         Ok(id) => {
             tx.commit()?;
             Ok(redirect(StatusCode::SEE_OTHER, format!("{ROUTE}/{id}")))

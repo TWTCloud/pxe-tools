@@ -302,6 +302,32 @@ async fn import_de_meme_nom_met_a_jour() {
 }
 
 #[tokio::test]
+async fn la_page_d_import_garde_ce_que_l_export_retire() {
+    let bench = bench();
+    seed(&bench, r#"UPDATE presets SET ansible_role='baseline',ansible_extra_vars='{"site":"demo"}',
+        advanced_config_json='{"mirror":{"proxy":"http://nom:secret-fictif@proxy.example:3128"}}' WHERE id=1;"#);
+    for user in [EDITOR, ROOT] {
+        let mut file = get(&bench, user, "/presets/1.json").await;
+        file["description"] = user.into();
+        let form = form_urlencoded::Serializer::new(String::new())
+            .append_pair("preset_json_raw", &file.to_string())
+            .finish();
+        let headers = format!(
+            "{}Content-Type: application/x-www-form-urlencoded\r\n{ORIGIN}",
+            bench.cookie(user)
+        );
+        let imported = bench.send("POST", "/presets/import", &headers, &form).await;
+        assert_eq!(imported.status, 303, "{}", imported.body);
+        assert_eq!(stored(&bench, "description", 1).as_deref(), Some(user));
+        assert_eq!(stored(&bench, "admin_user_pwhash", 1).as_deref(), Some("empreinte-fictive"));
+        assert_eq!(stored(&bench, "admin_user_password_cipher", 1).as_deref(), Some("chiffre-fictif"));
+        assert_eq!(stored(&bench, "ansible_role", 1).as_deref(), Some("baseline"));
+        assert!(stored(&bench, "ansible_extra_vars", 1).unwrap().contains("demo"));
+        assert!(stored(&bench, "advanced_config_json", 1).unwrap().contains("secret-fictif"));
+    }
+}
+
+#[tokio::test]
 async fn le_depot_git_se_commande_depuis_la_console() {
     let bench = bench();
     let pull = "/admin/api/presets/git/pull";

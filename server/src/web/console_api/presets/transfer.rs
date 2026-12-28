@@ -127,7 +127,6 @@ pub(super) fn import(path: &Path, upload: &Upload, ansible: bool) -> Result<Repl
     }
     let name = text(&payload, "name").to_owned();
     let family = text(&payload, "distro").to_owned();
-    let variant = payload["variant"].as_str().unwrap_or("debian").to_owned();
     let password = upload.password.as_deref().filter(|password| !password.is_empty());
     if !matches!(family.as_str(), "windows" | "proxmox")
         && !preseed::technical_account(text(&payload, "admin_user_login"))
@@ -148,12 +147,33 @@ pub(super) fn import(path: &Path, upload: &Upload, ansible: bool) -> Result<Repl
 
     let mut target = writable(path)?;
     let tx = target.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let previous = existing(&tx, &name)?;
+    let replaced = existing(&tx, &name)?.is_some();
+    let id = match store(&tx, &mut payload, password, ansible)? {
+        Ok(id) => id,
+        Err(refusal) => return Ok(refused(refusal)),
+    };
+    tx.commit()?;
+    json_reply(
+        StatusCode::CREATED,
+        json!({"id": id.to_string(), "replaced": replaced}),
+    )
+}
+
+/// Enregistre le modèle du fichier. Ce que l’export retire reste celui du modèle en place.
+pub(in crate::web) fn store(
+    tx: &Connection,
+    payload: &mut Value,
+    password: Option<&str>,
+    ansible: bool,
+) -> Result<Result<i64, Refusal>, ErrorBox> {
+    let family = text(payload, "distro").to_owned();
+    let variant = payload["variant"].as_str().unwrap_or("debian").to_owned();
+    let previous = existing(tx, text(payload, "name"))?;
     let same = previous
         .as_ref()
         .filter(|previous| previous.family == family && previous.variant == variant);
 
-    let carried = text(&payload, "admin_user_pwhash").to_owned();
+    let carried = text(payload, "admin_user_pwhash").to_owned();
     if let Some(password) = password {
         payload["admin_user_pwhash"] = preseed::hash_installation_password(password)?.into();
         payload["admin_user_password_cipher"] = match same {
@@ -167,7 +187,7 @@ pub(super) fn import(path: &Path, upload: &Upload, ansible: bool) -> Result<Repl
             payload["admin_user_pwhash"] = previous.hash.clone().into();
         }
         // Le mot de passe chiffré ne vaut que pour l’empreinte dont il est la source.
-        if text(&payload, "admin_user_pwhash") == previous.hash && !previous.cipher.is_empty() {
+        if text(payload, "admin_user_pwhash") == previous.hash && !previous.cipher.is_empty() {
             payload["admin_user_password_cipher"] = previous.cipher.clone().into();
         }
     }
@@ -188,10 +208,9 @@ pub(super) fn import(path: &Path, upload: &Upload, ansible: bool) -> Result<Repl
         .filter(|_| !ansible || silent)
         .map(|previous| (previous.role.clone(), previous.vars.clone()));
 
-    let replaced = previous.is_some();
-    let id = match pages::ingest_in(&tx, &payload, ansible)? {
+    let id = match pages::ingest_in(tx, payload, ansible)? {
         Ok(id) => id,
-        Err(refusal) => return Ok(refused(refusal)),
+        Err(refusal) => return Ok(Err(refusal)),
     };
     if let Some((role, vars)) = kept {
         tx.execute(
@@ -199,9 +218,5 @@ pub(super) fn import(path: &Path, upload: &Upload, ansible: bool) -> Result<Repl
             params![id, role, vars],
         )?;
     }
-    tx.commit()?;
-    json_reply(
-        StatusCode::CREATED,
-        json!({"id": id.to_string(), "replaced": replaced}),
-    )
+    Ok(Ok(id))
 }

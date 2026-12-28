@@ -7,7 +7,7 @@
 mod tests;
 mod transfer;
 
-pub(in crate::web) use transfer::export;
+pub(in crate::web) use transfer::{export, store};
 
 use super::{
     device_actions::read, devices::device_id, error, method_not_allowed, not_found,
