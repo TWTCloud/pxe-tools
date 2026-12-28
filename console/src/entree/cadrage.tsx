@@ -4,6 +4,7 @@ import { ArrowLeftIcon, CaretRightIcon, CheckCircleIcon } from "@phosphor-icons/
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import marque from "../assets/marque.svg";
 import { Cadre } from "../composants.tsx";
+import { Mention } from "../mention.tsx";
 
 /** De quel serveur il s’agit : plusieurs consoles peuvent être ouvertes côte à côte. */
 export const SERVEUR = <>Serveur <span className="donnee">{typeof window === "undefined" ? "" : window.location.hostname}</span></>;
@@ -27,6 +28,7 @@ export function Cadrage({ titre, sousTitre, etapes, pied, children }: { titre: s
         </div>
         <div className="relative max-lg:order-first max-lg:pb-3 lg:pt-7">{etapes}</div>
       </main>
+      <footer className="relative shrink-0 px-4 pb-5 text-center"><Mention /></footer>
     </div>
   );
 }

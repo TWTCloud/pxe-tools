@@ -699,11 +699,17 @@ tbody tr:hover { background: var(--hover-surface); }
   padding: var(--frame-gap);
 }
 .console-body {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--console-frame);
 }
+.console-body > .console-main { flex: 1 0 auto; }
+.credit { padding: var(--space-2) var(--space-4) var(--space-4); color: var(--muted); font-size: .8125rem; text-align: center; }
+.credit a { color: inherit; text-decoration: none; }
+.credit a:hover { text-decoration: underline; }
 .sidebar {
   position: sticky;
   top: var(--frame-gap);
@@ -2741,6 +2747,7 @@ form:not(:has(#install-network option[value="reservation"]:checked)) .install-dh
 }
 .auth-main { display: grid; place-items: center; min-width: 0; padding: clamp(2rem, 6vw, 5.5rem); }
 .auth-content { width: min(100%, 27rem); }
+.auth-layout > .credit { grid-area: 1 / 2; align-self: end; }
 .auth-content h1 { margin: 0 0 .68rem; font-size: clamp(2rem, 4vw, 3.35rem); }
 .auth-content > p { margin: .35rem 0 1.9rem; color: var(--muted); }
 .auth-content form { margin-top: var(--space-5); }

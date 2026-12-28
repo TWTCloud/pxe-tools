@@ -15,6 +15,7 @@ import type { Moi, Notification } from "./api/types.ts";
 import marque from "./assets/marque.svg";
 import { iconeAppareil, nomAppareil } from "./composants.tsx";
 import { rubriques, useMoi } from "./droits.ts";
+import { Mention } from "./mention.tsx";
 import { ouvrirRecherche } from "./recherche.tsx";
 import { aller, lien, useRoute } from "./route.ts";
 import { quand } from "./temps.ts";
@@ -450,7 +451,7 @@ function BarreHaut({ moi }: { moi: Moi | undefined }) {
 
 /* ------------------------------------------------------------------ Pied de page */
 
-function PiedDePage({ version }: { version: string | null | undefined }) {
+export function PiedDePage({ version }: { version: string | null | undefined }) {
   const classe = "text-sm text-kumo-subtle no-underline hover:text-kumo-default hover:underline";
   return (
     <footer className="mt-auto flex min-h-12 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-kumo-hairline px-4 py-2 md:px-8">
@@ -460,9 +461,11 @@ function PiedDePage({ version }: { version: string | null | undefined }) {
       {version && (
         <>
           <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
-          <a className={classe} href={lien("/reglages/mises-a-jour")}>Version {version}</a>
+          <a className={classe} href={lien("/reglages/mises-a-jour")}>PXE Tools {version}</a>
         </>
       )}
+      <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
+      <Mention />
       {source.Commandes && <source.Commandes />}
     </footer>
   );

@@ -266,6 +266,8 @@ pub(super) fn wizard_reset_failed(setup_available: bool) -> Reply {
     )
 }
 
+const CREDIT: &str = r#"<footer class="credit"><a href="https://www.twtcloud.com" target="_blank" rel="noopener noreferrer">Propulsé par TWT Cloud</a></footer>"#;
+
 fn wizard_document(
     step: Option<WizardStep>,
     title: &str,
@@ -322,7 +324,7 @@ fn wizard_document(
     escape(&mut layout, title);
     layout.push_str("</h1>");
     layout.push_str(content);
-    layout.push_str("</section></main>");
+    write!(layout, "</section></main>{CREDIT}").expect("write to String");
     document("wizard", title, &layout, status, script, "")
 }
 
@@ -949,7 +951,7 @@ fn console(
         Heading::Shared(header) => header.render(&mut layout),
     }
     layout.push_str(content);
-    layout.push_str("</main></div></div>");
+    write!(layout, "</main>{CREDIT}</div></div>").expect("write to String");
     layout.push_str(&search);
     document(
         "console",
@@ -987,7 +989,7 @@ fn guest_layout(title: &str, content: &str) -> String {
     escape(&mut layout, title);
     layout.push_str("</h1>");
     layout.push_str(content);
-    layout.push_str("</div></main></div>");
+    write!(layout, "</div></main>{CREDIT}</div>").expect("write to String");
     layout
 }
 
@@ -1106,6 +1108,22 @@ pub(super) fn asset(path: &str, head: bool) -> Option<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn every_layout_names_twt_cloud_once() {
+        let pages = [
+            guest("Connexion", "", StatusCode::OK),
+            wizard_document(None, "Bienvenue", "", StatusCode::OK, None),
+            page(ConsoleSection::Overview, "Vue d’ensemble", ""),
+        ];
+        for page in pages {
+            let html = page.into_body().collect().await.unwrap().to_bytes();
+            let html = std::str::from_utf8(&html).unwrap();
+            assert_eq!(html.matches("Propulsé par TWT Cloud").count(), 1);
+            assert!(html.contains(r#"<a href="https://www.twtcloud.com" target="_blank""#));
+        }
+    }
 
     #[test]
     fn navigation_looks_up_page_elements_only_after_the_document_is_parsed() {
