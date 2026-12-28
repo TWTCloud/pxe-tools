@@ -107,7 +107,7 @@ python3 /usr/lib/pxe-tools/app/cli/recovery-backup.py restore \
 
 Le chemin d'entrée désigne la copie de l'archive transférée sur cette machine.
 La restauration vérifie son authentification et l'intégrité SQLite avant de
-publier le répertoire. Elle révoque les jetons d'actions et de sessions de boot,
+publier le répertoire. Elle révoque les jetons d'actions, de sessions de boot et de l'API, efface les codes à usage unique,
 interrompt les opérations en attente, désactive le DHCP proxy et impose une
 nouvelle confirmation de l'assistant réseau. Elle désactive également Ansible
 et son webhook en conservant l'URL du dépôt pour une éventuelle réactivation explicite. Elle
@@ -118,6 +118,12 @@ remplace pas un chemin existant et ne démarre aucun service.
 Si les fichiers HTTP n'ont pas été sélectionnés, les images enregistrées sont
 désactivées et marquées en échec pour éviter d'annoncer des fichiers absents ;
 elles doivent être vérifiées et retéléchargées avant utilisation.
+
+Créez ensuite de nouveaux jetons d'API pour les outils qui s'en servent. Les comptes
+reprennent leur état et leur mot de passe du jour de la sauvegarde : refaites les
+changements de mot de passe, les suppressions et désactivations de comptes, les
+retraits de droits, de groupes et d'identités liées intervenus depuis. Avant de
+réactiver le webhook Ansible, générez un nouveau secret.
 
 Vérifiez le manifeste et les fichiers sélectionnés dans `standby`. Pour les
 chemins natifs par défaut, et uniquement si les deux répertoires créés ci-dessus
