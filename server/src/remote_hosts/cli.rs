@@ -30,7 +30,7 @@ Usage : pxe-tools remote COMMANDE
   log NOM [TÂCHE]           le journal de la dernière, ou de celle indiquée
   remove NOM                retire la fiche et affiche la commande de nettoyage du serveur
   public-key                la clé publique de PXE Tools pour les serveurs distants
-  renew-key                 remplace cette clé et affiche quoi lancer sur chaque serveur
+  renew-key                 remplace cette clé ; chaque serveur est alors à préparer de nouveau
   vault                     lit le mot de passe Vault sur l’entrée standard
 
 Les variables et le mot de passe entrent par l’entrée standard, jamais en argument :
@@ -194,18 +194,13 @@ pub(super) fn execute(
             key => format!("{key}\n"),
         },
         "renew-key" => {
-            let hosts = list(&tx)?;
-            let old = renew_key(&tx, actor)?;
+            renew_key(&tx, actor)?;
             let mut shown = String::from(
-                "# Clé remplacée. Gardez ce texte : l’ancienne clé reste autorisée sur chaque serveur\n\
-                 # tant que sa commande n’y a pas été lancée.\n",
+                "Clé remplacée. Préparez de nouveau chaque serveur : l’ancienne clé y reste autorisée jusque-là.\n\
+                 Reprenez les options --from, --console ou --no-console de la première préparation.\n\n",
             );
-            for host in &hosts {
-                shown += &format!(
-                    "\n# {name} : lancez ceci sur le serveur, puis « sudo pxe-tools remote prepare {name} » ici.\n{command}",
-                    name = host.name,
-                    command = prepare::revocation(host, &old),
-                );
+            for host in list(&tx)? {
+                shown += &format!("sudo pxe-tools remote prepare {}\n", host.name);
             }
             shown
         }
@@ -258,7 +253,7 @@ pub(super) fn execute(
                     pretty(&find(&tx, &host.name)?.describe())
                 }
                 _ => {
-                    let cleanup = prepare::revocation(&host, &super::key::public(&tx)?);
+                    let cleanup = prepare::revocation(&tx, &host)?;
                     remove(&tx, &host, actor)?;
                     format!(
                         "# Fiche retirée. La clé reste autorisée sur le serveur tant que cette commande n’y a pas été lancée.\n{cleanup}"

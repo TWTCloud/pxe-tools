@@ -18,6 +18,9 @@ use super::Failure;
 /// Clé privée chiffrée par la clé maître, ouverte par le worker pour le compte SSH des serveurs distants.
 pub(crate) const PRIVATE: &str = "remote_ssh_key";
 const PUBLIC: &str = "remote_ssh_pubkey";
+/// Les clés publiques remplacées, une par ligne : un serveur accepte encore la sienne tant que
+/// sa préparation n’a pas été relancée.
+const REPLACED: &str = "remote_ssh_replaced_pubkeys";
 const COMMENT: &str = "pxe-tools-remote";
 const HOST_KEY_TYPES: &[&str] = &[
     "ssh-ed25519",
@@ -39,21 +42,32 @@ pub(super) fn create_if_absent(db: &Connection) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Une clé neuve prend la place de la précédente, que rien ne permet de retrouver ensuite.
-pub(super) fn create(db: &Connection) -> Result<(), Failure> {
+pub(super) fn replace(db: &Connection) -> Result<(), Failure> {
+    let replaced = format!("{}{}\n", setting(db, REPLACED)?, public(db)?);
+    save(db, REPLACED, &replaced)?;
+    create(db)
+}
+
+/// Toutes les clés publiques qu’un serveur peut encore accepter, celle en service d’abord.
+pub(super) fn issued(db: &Connection) -> rusqlite::Result<String> {
+    Ok(format!("{}\n{}", public(db)?, setting(db, REPLACED)?))
+}
+
+fn save(db: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+fn create(db: &Connection) -> Result<(), Failure> {
     let mut seed = Zeroizing::new([0; 32]);
     File::open("/dev/urandom")?.read_exact(seed.as_mut())?;
     let (private, public) = generate(&seed)?;
-    for (key, value) in [
-        (PRIVATE, instance_secrets::seal(private.as_bytes())?),
-        (PUBLIC, public),
-    ] {
-        db.execute(
-            "INSERT INTO settings(key,value) VALUES(?1,?2)
-             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            params![key, value],
-        )?;
-    }
+    save(db, PRIVATE, &instance_secrets::seal(private.as_bytes())?)?;
+    save(db, PUBLIC, &public)?;
     Ok(())
 }
 

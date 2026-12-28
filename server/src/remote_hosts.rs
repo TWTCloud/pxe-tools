@@ -541,9 +541,9 @@ pub(crate) fn requester(db: &Connection, host: &Host, job: i64) -> rusqlite::Res
     .optional()
 }
 
-/// Remplace la clé de tous les serveurs distants et rend l’ancienne clé publique, à retirer de
-/// chacun. Aucun ne reçoit de playbook avant d’être préparé et vérifié avec la nouvelle.
-pub(crate) fn renew_key(db: &Connection, actor: &str) -> Outcome<String> {
+/// Remplace la clé de tous les serveurs distants. Aucun ne reçoit de playbook avant d’être préparé
+/// et vérifié de nouveau : la préparation pose la nouvelle clé et retire les anciennes.
+pub(crate) fn renew_key(db: &Connection, actor: &str) -> Outcome<()> {
     let old = key::public(db)?;
     if old.is_empty() {
         return Err("La clé est créée à l’ajout du premier serveur distant.".into());
@@ -553,7 +553,7 @@ pub(crate) fn renew_key(db: &Connection, actor: &str) -> Outcome<String> {
             return Err(format!("Une tâche de {} est en attente ou en cours. Recommencez quand elle est finie.", host.name).into());
         }
     }
-    key::create(db)?;
+    key::replace(db)?;
     db.execute(
         "UPDATE remote_hosts SET state=CASE state WHEN 'blocked' THEN state ELSE 'unverified' END,
            code_cipher=NULL,code_expires_at=NULL,checks_json=NULL,checked_at=NULL",
@@ -561,7 +561,7 @@ pub(crate) fn renew_key(db: &Connection, actor: &str) -> Outcome<String> {
     )?;
     let fingerprint = old.rsplit_once(' ').and_then(|(key, _)| key::fingerprint(key)).unwrap_or_default();
     record(db, actor, "remote.renew_key", &format!("ancienne clé · {fingerprint}"))?;
-    Ok(old)
+    Ok(())
 }
 
 /// L’historique reste. La clé reste aussi sur le serveur : l’appelant donne la commande de retrait.
