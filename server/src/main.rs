@@ -2,6 +2,7 @@
 
 mod alpine;
 mod ansible_hosts;
+mod applications;
 mod apt_updates;
 mod bios;
 mod boot_networks;

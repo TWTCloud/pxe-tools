@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use crate::{instance_secrets, setting};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    error::Error,
+    fs::OpenOptions,
+    io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
+use zeroize::Zeroizing;
+
+type Outcome<T> = Result<T, Box<dyn Error + Send + Sync>>;
+pub(crate) const ROOT: &str = "/usr/share/pxe-tools/applications";
+const FILES: &str = include_str!("../../modules/applications/files.sha256");
+
+/// Only the verified bytes are sent to the worker. Ansible never opens the installed tree.
+pub(crate) fn bundle(root: &Path) -> Outcome<Vec<(&'static str, String)>> {
+    FILES
+        .lines()
+        .map(|line| {
+            let (digest, name) = line
+                .split_once("  ")
+                .expect("compiled applications file list");
+            let refused =
+                || io::Error::other(format!("Fichier d’application absent ou modifié : {name}."));
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(root.join(name))
+                .map_err(|_| refused())?;
+            if !file.metadata()?.is_file() {
+                return Err(refused().into());
+            }
+            let mut bytes = Vec::new();
+            file.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+            if bytes.len() > 1024 * 1024 {
+                return Err(refused().into());
+            }
+            let actual: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            if actual != digest {
+                return Err(refused().into());
+            }
+            Ok((name, String::from_utf8(bytes)?))
+        })
+        .collect()
+}
+
+// The API and console will call these entry points in lots 3 and 4.
+#[allow(dead_code)]
+pub(crate) fn catalogue(root: &Path) -> Outcome<Vec<Value>> {
+    bundle(root)?
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("catalogue/") && name.ends_with("/application.json"))
+        .map(|(_, text)| Ok(serde_json::from_str(&text)?))
+        .collect()
+}
+
+#[allow(dead_code)]
+pub(crate) enum Target {
+    Machine { id: i64, action: i64 },
+    Remote(i64),
+}
+
+#[allow(dead_code)]
+pub(crate) struct Request<'a> {
+    pub(crate) target: Target,
+    pub(crate) application: &'a str,
+    pub(crate) version: Option<&'a str>,
+    pub(crate) settings: &'a Map<String, Value>,
+    pub(crate) facade: &'a Value,
+}
+
+/// The caller may queue applications in the same transaction as the OS installation.
+#[allow(dead_code)]
+pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) -> Outcome<i64> {
+    if setting(tx, "ansible_enabled")? != "on" {
+        return Err("Activez le module Ansible avant de programmer une application.".into());
+    }
+    let manifest = catalogue(root)?
+        .into_iter()
+        .find(|app| app["id"] == request.application)
+        .ok_or("Choisissez une application du catalogue.")?;
+    let version = request
+        .version
+        .or_else(|| manifest["version"].as_str())
+        .filter(|version| manifest["images"]["web"].get(version).is_some())
+        .ok_or("Choisissez une version du catalogue.")?;
+    let fields = manifest["fields"]
+        .as_array()
+        .ok_or("Catalogue illisible.")?;
+    let facade = request
+        .facade
+        .as_object()
+        .filter(|fields| {
+            fields
+                .keys()
+                .all(|key| matches!(key.as_str(), "mode" | "bind"))
+        })
+        .ok_or("Vérifiez les réglages de la façade.")?;
+    let has_bind = facade.get("bind").is_some_and(|bind| !bind.is_null());
+    let valid_bind = facade
+        .get("bind")
+        .and_then(Value::as_str)
+        .is_some_and(|bind| bind.parse::<std::net::Ipv4Addr>().is_ok());
+    if !match facade.get("mode").and_then(Value::as_str) {
+        Some("public") => !has_bind,
+        Some("lan") => valid_bind,
+        Some("behind") => !has_bind || valid_bind,
+        _ => false,
+    } {
+        return Err("Vérifiez les réglages de la façade.".into());
+    }
+    let mut settings = Map::new();
+    let mut secrets = Map::new();
+    for (name, value) in request.settings {
+        let field = fields
+            .iter()
+            .find(|field| field["name"] == *name)
+            .ok_or("Les réglages contiennent un champ inconnu.")?;
+        if field["secret"] == true {
+            secrets.insert(name.clone(), value.clone());
+        } else {
+            settings.insert(name.clone(), value.clone());
+        }
+    }
+    let cipher = if secrets.is_empty() {
+        None
+    } else {
+        Some(instance_secrets::seal(&Zeroizing::new(
+            serde_json::to_vec(&secrets)?,
+        ))?)
+    };
+    let (machine, action, remote, fingerprint) = match request.target {
+        Target::Machine { id, action } => {
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM actions WHERE id=?2 AND machine_id=?1
+                 AND type IN ('install_only','reinstall') AND status<>'cancelled')",
+                params![id, action],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err("Choisissez une installation système de cette machine.".into());
+            }
+            (Some(id), Some(action), None, None)
+        }
+        Target::Remote(id) => {
+            let fingerprint: String = tx.query_row(
+                "SELECT fingerprint FROM remote_hosts WHERE id=?1 AND state='ready' AND fingerprint IS NOT NULL",
+                [id], |row| row.get(0),
+            ).optional()?.ok_or("Vérifiez d’abord l’identité du serveur distant.")?;
+            (None, None, Some(id), Some(fingerprint))
+        }
+    };
+    Ok(tx.query_row(
+        "INSERT INTO application_installs(machine_id,machine_action_id,remote_host_id,remote_fingerprint,
+         application,version,settings_json,settings_cipher,facade_json)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) RETURNING id",
+        params![machine, action, remote, fingerprint, request.application, version, serde_json::to_string(&settings)?,
+                cipher, serde_json::to_string(request.facade)?],
+        |row| row.get(0),
+    )?)
+}
+
+#[allow(dead_code)]
+pub(crate) fn retry(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    Ok(db.execute(
+        "UPDATE application_installs SET status='pending',reason=NULL,step=NULL,step_status=NULL,
+         started_at=NULL,ended_at=NULL,updated_at=CURRENT_TIMESTAMP
+         WHERE id=?1 AND status IN ('failed','interrupted')",
+        [id],
+    )? == 1)
+}
+
+const SUMMARY: &str =
+    "SELECT json_object('id',id,'machine_id',machine_id,'machine_action_id',machine_action_id,
+         'remote_host_id',remote_host_id,'application',application,'version',version,'address',address,
+         'settings',json(settings_json),'facade',json(facade_json),'step',step,'step_status',step_status,
+         'status',status,'reason',reason,'created_at',created_at,'started_at',started_at,
+         'updated_at',updated_at,'ended_at',ended_at,
+         'initial_access_available',json(CASE WHEN status='success' AND access_expires_at>unixepoch()
+             THEN 'true' ELSE 'false' END))
+     FROM application_installs";
+
+#[allow(dead_code)]
+pub(crate) fn get(db: &Connection, id: i64) -> Outcome<Option<Value>> {
+    let details = db
+        .query_row(&format!("{SUMMARY} WHERE id=?1"), [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?;
+    Ok(details.as_deref().map(serde_json::from_str).transpose()?)
+}
+
+#[allow(dead_code)]
+pub(crate) fn list(db: &Connection, target: Target) -> Outcome<Vec<Value>> {
+    let (filter, id) = match target {
+        Target::Machine { id, .. } => ("machine_id", id),
+        Target::Remote(id) => ("remote_host_id", id),
+    };
+    let mut statement = db.prepare(&format!("{SUMMARY} WHERE {filter}=?1 ORDER BY id"))?;
+    let rows = statement.query_map([id], |row| row.get::<_, String>(0))?;
+    rows.map(|row| Ok(serde_json::from_str(&row?)?)).collect()
+}
+
+#[allow(dead_code)]
+pub(crate) struct InitialAccess {
+    pub(crate) login: String,
+    pub(crate) password: Zeroizing<String>,
+}
+
+#[allow(dead_code)]
+pub(crate) fn take_access(db: &mut Connection, id: i64) -> Outcome<Option<InitialAccess>> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let cipher = tx
+        .query_row(
+            "SELECT access_cipher FROM application_installs
+         WHERE id=?1 AND status='success' AND access_expires_at>unixepoch()",
+            [id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    let Some(cipher) = cipher else {
+        return Ok(None);
+    };
+    #[derive(Deserialize)]
+    struct Access {
+        login: String,
+        password: String,
+    }
+    let Access { login, password } = serde_json::from_slice(&instance_secrets::open(&cipher)?)?;
+    tx.execute(
+        "UPDATE application_installs SET access_cipher=NULL,access_expires_at=NULL WHERE id=?1",
+        [id],
+    )?;
+    tx.commit()?;
+    Ok(Some(InitialAccess {
+        login,
+        password: Zeroizing::new(password),
+    }))
+}
+
+pub(crate) fn expire(db: &Connection, now: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE application_installs SET access_cipher=NULL,access_expires_at=NULL
+         WHERE access_expires_at<=?1",
+        [now],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn interrupt(db: &Connection) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE application_installs SET status='interrupted',
+         reason='Le worker a redémarré. Vérifiez la cible avant de relancer.',
+         updated_at=CURRENT_TIMESTAMP,ended_at=CURRENT_TIMESTAMP WHERE status='running'",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Only the worker calls this, after its existing Ansible dispatcher.
+pub(crate) fn claim(db: &mut Connection) -> rusqlite::Result<Option<i64>> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id = tx.query_row(
+        "UPDATE application_installs SET status='running',started_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+         WHERE id=(
+           SELECT app.id FROM application_installs app LEFT JOIN actions a ON a.id=app.machine_action_id
+           WHERE app.status='pending'
+           AND NOT EXISTS(SELECT 1 FROM application_installs WHERE status='running')
+           AND (app.remote_host_id IS NOT NULL OR (
+               a.status IN ('success','failed','cancelled')
+               AND NOT EXISTS(SELECT 1 FROM actions busy WHERE busy.machine_id=app.machine_id
+                              AND busy.status IN ('pending','running'))
+           ))
+           AND NOT EXISTS(SELECT 1 FROM init_jobs WHERE status IN ('pending','running') AND job_type IN (
+               'remote:provision:'||app.remote_host_id, 'remote:verify:'||app.remote_host_id,
+               'machine:ansible_redeploy:'||app.machine_id, 'action:ansible_retry:'||app.machine_action_id))
+           ORDER BY app.id LIMIT 1
+         ) RETURNING id",
+        [], |row| row.get(0),
+    ).optional()?;
+    tx.commit()?;
+    Ok(id)
+}
+
+pub(crate) fn fail(db: &Connection, id: i64, reason: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE application_installs SET status='failed',reason=?2,ended_at=CURRENT_TIMESTAMP,
+         updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='running'",
+        params![id, reason],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

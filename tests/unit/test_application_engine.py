@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+import contextlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+NATIVE = ROOT / 'packaging/native'
+sys.path[:0] = [str(ROOT / 'app'), str(NATIVE)]
+import crypto
+import remote_hosts
+import worker
+
+spec = importlib.util.spec_from_file_location('application_package', NATIVE / 'build-local-applications-package.py')
+package = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package)
+
+
+class Engine(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        key = self.root / 'key'
+        key.write_bytes(bytes(range(32)))
+        self.enterContext(patch.dict(os.environ, PXE_MASTER_KEY_PATH=str(key), PXE_ANSIBLE_MODE='system'))
+        self.enterContext(patch.object(worker, 'DB_PATH', str(self.root / 'db.sqlite')))
+        with worker.db_connect() as db:
+            db.executescript((ROOT / 'app/db/schema.sqlite.sql').read_text())
+            db.executescript("""
+                INSERT INTO settings(key,value) VALUES ('ansible_enabled','on');
+                INSERT INTO machines(id,mac) VALUES(7,'02:00:00:00:00:07');
+                INSERT INTO actions(id,machine_id,type,status,token) VALUES(8,7,'install_only','success','fixture');
+                INSERT INTO installations(machine_id,action_id,install_status,ansible_status)
+                    VALUES(7,8,'success','no_role');
+                INSERT INTO remote_hosts(id,name,address,account,playbook,state,fingerprint,created_by)
+                    VALUES(9,'debian','192.0.2.9','technique','base','ready','fixture','test');
+            """)
+
+    def test_pxe_target_uses_the_installer_fingerprint_and_boot_address(self):
+        key = 'SHA256:' + 'A' * 43
+        with worker.db_connect() as db:
+            db.execute("INSERT INTO machine_events(machine_id,action_id,level,message) VALUES (7,8,'info',?)",
+                       (f'Empreinte SSH déclarée par Debian Installer : {key}',))
+            db.execute("INSERT INTO machine_events(machine_id,action_id,level,checkpoint,message) "
+                       "VALUES (7,8,'info','os_first_boot',?)",
+                       ('checkpoint:os_first_boot {"_observed_remote_ip":"192.0.2.7"}',))
+        job = {'machine_action_id': 8, 'machine_id': 7}
+        with patch.object(worker, 'ansible_execution_identity', return_value=(1, 1, {})),                 patch.object(remote_hosts, 'presented_keys', return_value={'SHA256:other': 'wrong-key'}),                 patch.object(remote_hosts, 'SCAN_ATTEMPTS', 1),                 patch.object(remote_hosts, 'session') as opened:
+            with self.assertRaises(remote_hosts.HostKeyChanged), worker.application_machine_session(job):
+                pass
+            opened.assert_not_called()
+        with worker.db_connect() as db:
+            db.execute("UPDATE installations SET ansible_status='failed'")
+        with self.assertRaisesRegex(worker.RemoteRefused, 'configuration Ansible'), worker.application_machine_session(job):
+            pass
+
+    def test_a_remote_request_cannot_follow_a_changed_identity(self):
+        with patch.object(remote_hosts, 'accepted_key') as scan:
+            with self.assertRaisesRegex(worker.RemoteRefused, 'identité'), worker.remote_session(9, 'obsolete'):
+                pass
+            scan.assert_not_called()
+
+    def test_worker_stores_only_real_steps_and_encrypts_private_result(self):
+        with worker.db_connect() as db:
+            db.execute("INSERT INTO application_installs(remote_host_id,remote_fingerprint,application,version,"
+                       "settings_json,settings_cipher,facade_json,status) VALUES (9,'fixture','nextcloud','1.2.3',"
+                       "'{\"hostname\":\"app.example.test\"}',?,'{\"mode\":\"behind\"}','running')",
+                       (crypto.encrypt(json.dumps({'smtp_password': 'fixture-secret'})),))
+        opened = remote_hosts.Session(
+            {'name': 'debian', 'address': '192.0.2.9', 'account': 'technique', 'port': 22, 'host_group': None},
+            str(self.root), {})
+        Path(opened.inventory).parent.mkdir()
+
+        def run(command, report, *, env, **_):
+            variables = json.loads(command[-1])
+            request = Path(variables['applications_request'])
+            self.assertEqual(request.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(request.read_text())['settings']['smtp_password'], 'fixture-secret')
+            self.assertNotIn('fixture-secret', ' '.join(command))
+            self.assertEqual(env['ANSIBLE_INVENTORY'], opened.inventory)
+            self.assertEqual(Path(env['ANSIBLE_CONFIG']).read_text(), '[defaults]\n')
+            inventory = json.loads(Path(opened.inventory).read_text())
+            self.assertEqual(list(inventory['all']['hosts']), ['debian'])
+            report('unrelated output with fixture-secret')
+            report('    "msg": "PXE_APPLICATION_STEP base en_cours"\n')
+            with worker.db_connect() as db:
+                self.assertEqual(tuple(db.execute("SELECT step,step_status FROM application_installs").fetchone()),
+                                 ('base', 'en_cours'))
+            report('    "msg": "PXE_APPLICATION_STEP controle ok"\n')
+            result = Path(variables['applications_result'])
+            result.write_text(json.dumps({'address': 'https://app.example.test', 'version': '1.2.3',
+                                          'access': {'login': 'technique', 'password': 'fixture-password'}}))
+            result.chmod(0o600)
+            return 0
+
+        with patch.object(worker, 'is_ansible_enabled', return_value=True), \
+                patch.object(worker, 'remote_identity', return_value=(os.getuid(), os.getgid(), {})), \
+                patch.object(worker, 'resolve_ansible_runtime', return_value=('ansible-playbook', os.getuid(), os.getgid(), {})), \
+                patch.object(worker, 'remote_session', return_value=contextlib.nullcontext(opened)), \
+                patch.object(remote_hosts.Session, 'transport', return_value=contextlib.nullcontext()), \
+                patch.object(os, 'chown'), patch.object(worker, 'run_limited_playbook', side_effect=run):
+            worker.run_application(1, [('applications.yml', '---\n')])
+        with worker.db_connect() as db:
+            row = db.execute("SELECT *,access_expires_at-unixepoch() AS remaining FROM application_installs").fetchone()
+        self.assertEqual((row['status'], row['step'], row['address']), ('success', 'controle', 'https://app.example.test'))
+        self.assertGreaterEqual(row['remaining'], 86395)
+        self.assertNotIn('fixture-password', row['access_cipher'])
+        self.assertEqual(json.loads(crypto.decrypt(row['access_cipher']))['password'], 'fixture-password')
+
+    def test_real_ansible_prints_the_progress_marker(self):
+        executable = shutil.which('ansible-playbook')
+        if not executable:
+            self.skipTest('ansible-playbook indisponible')
+        with socket.socket(socket.AF_UNIX) as probe:
+            try:
+                probe.bind(str(self.root / 'rpc-test'))
+            except PermissionError:
+                self.skipTest('socket local interdit dans le bac à sable')
+        playbook = self.root / 'progress.yml'
+        source = (ROOT / 'modules/applications/applications.yml').read_text()
+        task = source.split('        - name: Journal de progression\n', 1)[1].split('\n\n', 1)[0]
+        events = 'eyJldGFwZSI6ICJjb250cm9sZSIsICJldGF0IjogIm9rIn0K'
+        playbook.write_text(
+            '---\n- hosts: localhost\n  gather_facts: false\n'
+            f'  vars:\n    application_progress:\n      content: {events}\n'
+            '  tasks:\n    - name: Journal de progression\n' +
+            '\n'.join(line[4:] for line in task.splitlines()) + '\n')
+        config = self.root / 'ansible.cfg'
+        config.write_text('[defaults]\n')
+        run = subprocess.run([executable, '-i', 'localhost,', '-c', 'local', playbook],
+                                env={**os.environ, 'HOME': str(self.root), 'ANSIBLE_NOCOLOR': '1',
+                                     'ANSIBLE_CONFIG': str(config), 'ANSIBLE_STDOUT_CALLBACK': 'default'},
+                                cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        steps = [match.groups() for line in run.stdout.splitlines() if (match := worker.APPLICATION_STEP.fullmatch(line))]
+        self.assertEqual(steps, [('controle', 'ok')])
+
+    def test_only_a_running_application_blocks_a_native_upgrade(self):
+        spec = importlib.util.spec_from_file_location('upgrade_lifecycle', NATIVE / 'upgrade-lifecycle.py')
+        upgrade_lifecycle = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(upgrade_lifecycle)
+        with worker.db_connect() as db:
+            db.execute("INSERT INTO application_installs(remote_host_id,remote_fingerprint,application,version,"
+                       "settings_json,facade_json) VALUES (9,'fixture','nextcloud','1.2.3','{}','{}')")
+            self.assertEqual(upgrade_lifecycle.Lifecycle.blockers(db), [])
+            db.execute("UPDATE application_installs SET status='running'")
+            self.assertEqual(upgrade_lifecycle.Lifecycle.blockers(db), [{'source': 'application_installs', 'id': 1}])
+
+
+class Package(unittest.TestCase):
+    def test_checked_sources_and_control(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'candidate.deb'
+            staged = {}
+
+            def inspect(command, *, check):
+                self.assertEqual(command[:3], ['dpkg-deb', '--build', '--root-owner-group'])
+                root, archive = command[3:]
+                control = (root / 'DEBIAN/control').read_text()
+                self.assertIn('Package: pxe-tools-applications\n', control)
+                self.assertIn('Architecture: all\n', control)
+                self.assertIn('Depends: pxe-tools-ansible, twt-deploy (>= 0.1.0~beta74)\n', control)
+                self.assertEqual(sorted(path.name for path in (root / 'DEBIAN').iterdir()), ['control'])
+                staged.update((path.relative_to(root / package.PAYLOAD).as_posix(), path.read_bytes())
+                              for path in (root / package.PAYLOAD).rglob('*') if path.is_file())
+                archive.write_bytes(b'fixture')
+
+            files = package.sources()
+            with patch.object(package, 'subprocess', subprocess):
+                original = subprocess.run
+                with patch.object(subprocess, 'run', side_effect=lambda command, **kwargs:
+                                  inspect(command, **kwargs) if command[0] == 'dpkg-deb' else original(command, **kwargs)):
+                    package.build(output, '0.1.0~beta74')
+            self.assertEqual(staged, files)
+            self.assertIn('catalogue/docuseal/application.json', staged)
+            with self.assertRaises(FileExistsError):
+                package.build(output, '0.1.0~beta74')
+            altered = self.enterContext(tempfile.TemporaryDirectory())
+            copy = Path(altered)
+            shutil.copytree(package.MODULE, copy, dirs_exist_ok=True)
+            (copy / 'applications.yml').write_text('# fichier modifié\n')
+            with patch.object(package, 'MODULE', copy), \
+                    patch.object(package, 'checked_file', side_effect=lambda _, path, __: path):
+                with self.assertRaisesRegex(ValueError, 'input changed'):
+                    package.sources()
+
+    @unittest.skipUnless(shutil.which('dpkg-deb'), 'dpkg-deb indisponible')
+    def test_real_debian_package(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'applications.deb'
+            package.build(output, '0.1.0~beta74')
+            self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', output, 'Package'], text=True).strip(),
+                             package.PACKAGE)
+            for line in subprocess.check_output(['dpkg-deb', '-c', output], text=True).splitlines():
+                self.assertEqual(line.split()[1], 'root/root')
+
+
+if __name__ == '__main__':
+    unittest.main()

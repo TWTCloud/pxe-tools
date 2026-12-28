@@ -139,7 +139,13 @@ pub fn serve(
     {
         return Ok(reply(503, "# ERREUR : jeton d'action invalide\n"));
     }
-    let seed = match Profile::new(&tx, &machine, &config, &mac) {
+    let applications: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM application_installs
+         WHERE machine_action_id=?1 AND machine_id=?2 AND status='pending')",
+        rusqlite::params![action_id, machine.id],
+        |row| row.get(0),
+    )?;
+    let seed = match Profile::new(&tx, &machine, &config, &mac, applications) {
         Ok(profile) => profile,
         Err(ProfileError::Db(error)) => return Err(error),
         Err(ProfileError::Invalid(reason)) => {
@@ -192,7 +198,7 @@ pub(crate) fn validate_plan(
     machine: &Machine,
     config: &Value,
 ) -> rusqlite::Result<Result<(), &'static str>> {
-    match Profile::new(db, machine, config, &machine.mac) {
+    match Profile::new(db, machine, config, &machine.mac, false) {
         Ok(_) => Ok(Ok(())),
         Err(ProfileError::Invalid(message)) => Ok(Err(message)),
         Err(ProfileError::Db(error)) => Err(error),
@@ -224,6 +230,7 @@ impl Profile {
         machine: &Machine,
         config: &Value,
         boot: &str,
+        applications: bool,
     ) -> Result<Self, ProfileError> {
         let invalid = ProfileError::Invalid;
         let distro = distro_codename(config);
@@ -330,9 +337,10 @@ impl Profile {
                 .then(|| url.to_owned())
             })
             .collect();
-        let ansible_requested = config["ansible_role"]
-            .as_str()
-            .is_some_and(|role| !php_trim(role).is_empty())
+        let ansible_requested = (applications
+            || config["ansible_role"]
+                .as_str()
+                .is_some_and(|role| !php_trim(role).is_empty()))
             && setting(db, "ansible_enabled")? == "on";
         let ansible = if ansible_requested {
             let key = setting(db, "ansible_ssh_pubkey")?;
@@ -1030,6 +1038,34 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_application_opens_ssh_even_without_a_personal_playbook() {
+        for with_application in [false, true] {
+            let mut db = device();
+            db.execute_batch(
+                "INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),
+                 ('ansible_ssh_pubkey','ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif');
+                 INSERT INTO actions(id,machine_id,type,status,token)
+                 VALUES(2,1,'install_only','pending',
+                        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+                 UPDATE machines SET install_config_json=json_set(install_config_json,'$._pending_action_id',2)
+                 WHERE id=1;",
+            )
+            .unwrap();
+            if with_application {
+                db.execute(
+                    "INSERT INTO application_installs(machine_id,machine_action_id,application,version,
+                     settings_json,facade_json) VALUES(1,2,'nextcloud','1.2.3','{}','{}')",
+                    [],
+                )
+                .unwrap();
+            }
+            let (status, body) = request(&mut db, PRIMARY);
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body.contains("/home/ansible/.ssh/authorized_keys"), with_application);
+        }
+    }
+
+    #[test]
     fn an_unrecorded_or_shared_card_receives_nothing() {
         let mut db = device();
         let (status, body) = request(&mut db, "02:00:00:00:00:03");
@@ -1108,7 +1144,7 @@ mod tests {
             "partition_custom_json": plan.to_string(),
             "advanced": {"bootloader": {"bootdev": bootdev}},
         });
-        let Ok(profile) = Profile::new(&db, &machine, &config, &machine.mac) else {
+        let Ok(profile) = Profile::new(&db, &machine, &config, &machine.mac, false) else {
             panic!("RAID profile refused");
         };
         profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)

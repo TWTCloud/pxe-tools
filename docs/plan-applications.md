@@ -1,6 +1,6 @@
 # Plan : installer une application avec le système
 
-Date : 27 décembre 2026. État du code lu : `main` au commit `eac6c849`. Rien n'est encore codé.
+Date : 27 décembre 2026. État du code lu au départ : `main` au commit `eac6c849`.
 
 ## Le besoin
 
@@ -97,7 +97,7 @@ DocuSeal garde sa mention d'origine à l'écran : sa licence l'exige.
 ### Où vit le code
 
 Dans ce dépôt, sous `modules/applications/`, livré par un paquet facultatif `pxe-tools-applications` qui dépend de
-`twt-deploy-ansible`. L’utilisateur n'a aucun dépôt Git à créer.
+`pxe-tools-ansible`. L’utilisateur n'a aucun dépôt Git à créer.
 
 Ces fichiers sont signés avec le reste du logiciel. Ils n'ont donc pas à passer par l'approbation des sources, qui
 reste entière pour les playbooks de l'utilisateur. Un playbook personnel et des applications fournies peuvent se
@@ -135,14 +135,14 @@ L'API reprend les contrôles de la console, comme décidé dans [plan-api.md](pl
 
 ## Lots
 
-| Lot | Contenu | Dépend de |
-|---|---|---|
-| 1. Installations | Les trois applications et leur façade web, avec sauvegarde, restauration et mise à jour, essayées dans la CI. Sans paquet ni écran. | aucune |
-| 2. Moteur | Plusieurs applications par machine, inventaire créé par TWT Deploy, description des réglages, suivi par étapes, paquet facultatif | 1 |
-| 3. API | Les routes ci-dessus, sur une machine installée ou un serveur existant | 2, et le lot 4 de [plan-api.md](plan-api.md) |
-| 4. Console | Étape « Applications » de l'assistant, liste sur la fiche de la machine | 2 |
-| 5. Autres systèmes | Ansible après Ubuntu, puis après les systèmes RPM | 2 |
-| 6. Machine créée sur demande | Copie d'un modèle de machine virtuelle, puis installation de l'application | 3, et le raccordement à un hyperviseur |
+| Lot | Contenu | Dépend de | État |
+|---|---|---|---|
+| 1. Installations | Les trois applications et leur façade web, avec sauvegarde, restauration et mise à jour. Sans paquet ni écran. | aucune | Codé, à essayer |
+| 2. Moteur | Plusieurs applications par machine, inventaire créé par TWT Deploy, description des réglages, suivi par étapes, paquet facultatif | 1 | Codé, à essayer |
+| 3. API | Les routes ci-dessus, sur une machine installée ou un serveur existant | 2, et le lot 4 de [plan-api.md](plan-api.md) | À faire |
+| 4. Console | Étape « Applications » de l'assistant, liste sur la fiche de la machine | 2 | À faire |
+| 5. Autres systèmes | Ansible après Ubuntu, puis après les systèmes RPM | 2 | À faire |
+| 6. Machine créée sur demande | Copie d'un modèle de machine virtuelle, puis installation de l'application | 3, et le raccordement à un hyperviseur | À faire |
 
 **Le lot 1 peut commencer avant la fin de la nouvelle console.**
 
