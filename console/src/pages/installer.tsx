@@ -495,6 +495,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
   const suivre = reprise ? "Comme la dernière fois" : manuel && !modele ? "Valeur par défaut" : "Suivre le modèle";
   const windows = systeme.type === "windows";
   const proxmox = estProxmox(systeme.famille);
+  const xcpNg = systeme.famille === "xcp-ng";
   const serveur = estServeurWindows(systeme);
   const prepare = prepareWindows(saisie);
   // Hors Debian et Windows, un modèle apporte son compte et son mot de passe.
@@ -577,10 +578,10 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
           <>
             {proxmox ? (
               <Input label="Adresse e-mail" type="email" value={r.courriel} onChange={(e) => changer({ courriel: e.target.value })} placeholder="admin@exemple.test" autoComplete="off" {...montrer(erreurs.courriel)} />
-            ) : (
+            ) : !xcpNg && (
               <Input label="Compte à créer" value={r.compte} onChange={(e) => changer({ compte: e.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} {...montrer(erreurs.compte)} />
             )}
-            {motDePasse(proxmox ? "Mot de passe du compte root" : "Mot de passe", "12 caractères au minimum. TWT Deploy ne vous le remontrera pas.")}
+            {motDePasse(proxmox || xcpNg ? "Mot de passe du compte root" : "Mot de passe", "12 caractères au minimum. TWT Deploy ne vous le remontrera pas.")}
             <SensitiveInput label="Le même mot de passe" value={r.motDePasse2} onValueChange={(v) => changer({ motDePasse2: v })} autoComplete="new-password" {...montrer(erreurs.motDePasse2)} />
           </>
         )}

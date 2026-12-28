@@ -1538,7 +1538,10 @@ async fn dispatch(
     };
     let oracle_media = path.starts_with(crate::catalog::oracle::PREFIX);
     let sles_media = path.starts_with(crate::catalog::suse::SLES_PREFIX);
-    if readable && (oracle_media || sles_media || path.starts_with(crate::media::RHEL_PREFIX)) {
+    let xcp_media = path.starts_with(crate::catalog::xcp_ng::PREFIX);
+    if readable
+        && (oracle_media || sles_media || xcp_media || path.starts_with(crate::media::RHEL_PREFIX))
+    {
         let Ok(permit) = site.requests.try_acquire() else {
             return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
         };
@@ -1559,6 +1562,8 @@ async fn dispatch(
         let head = parts.method == Method::HEAD;
         let reply = if oracle_media {
             site.assets.serve_oracle(path, &parts.headers, head).await
+        } else if xcp_media {
+            site.assets.serve_xcp_ng(path, &parts.headers, head).await
         } else if sles_media {
             site.assets
                 .serve(path, &parts.headers, head, None, network)
@@ -1870,6 +1875,7 @@ fn setup_navigation(path: &str, headers: &HeaderMap) -> bool {
             linux_boot::PREFIX,
             crate::media::RHEL_PREFIX,
             crate::catalog::oracle::PREFIX,
+            crate::catalog::xcp_ng::PREFIX,
             proxmox::PREFIX,
         ]
         .iter()

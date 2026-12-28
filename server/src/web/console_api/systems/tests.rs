@@ -349,6 +349,56 @@ async fn oracle_figure_au_catalogue_et_se_telecharge_par_la_selection_commune() 
 }
 
 #[tokio::test]
+async fn xcp_ng_catalog_and_selection_only_offer_8_3_amd64() {
+    let bench = bench();
+    let db = bench.database.open();
+    for (id, version, major, arch) in [
+        (31, "8.3", 8, "amd64"),
+        (32, "8.3", 8, "arm64"),
+        (33, "9.0", 9, "amd64"),
+    ] {
+        db.execute(
+            "INSERT INTO catalog_entries(id,distro,version_full,major,arch,extract_method,iso_url)
+             VALUES(?1,'xcp-ng',?2,?3,?4,'iso_extract',?5)",
+            rusqlite::params![id, version, major, arch, crate::catalog::xcp_ng::ISO],
+        )
+        .unwrap();
+    }
+    let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    let family = catalog["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "xcp-ng")
+        .unwrap();
+    assert_eq!(family["title"], "XCP-ng");
+    let series = family["series"].as_array().unwrap();
+    assert_eq!(series.len(), 1);
+    let version = &series[0]["versions"][0];
+    assert_eq!(version["version"], "8.3");
+    assert_eq!(version["cells"][0]["state"], "available");
+    assert!(version["cells"][1].is_null());
+    let selected = send(
+        &bench,
+        ROOT,
+        "POST",
+        "/admin/api/catalog/selection",
+        r#"{"images":["31"]}"#,
+    )
+    .await;
+    assert_eq!(selected.status, 202, "{}", selected.body);
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let image = list["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["distro"] == "xcp-ng")
+        .unwrap();
+    assert_eq!(image["title"], "XCP-ng 8.3");
+    assert_eq!(image["state"], "pending");
+}
+
+#[tokio::test]
 async fn suse_leap_se_telecharge_et_sles_demande_le_media_full_et_son_empreinte() {
     let bench = bench();
     let db = bench.database.open();

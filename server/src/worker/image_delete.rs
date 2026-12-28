@@ -63,7 +63,13 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
     }
     let directory = storage::directory(&image, false)?;
     let ubuntu = image.strip_prefix(http)?.starts_with("netboot/ubuntu");
-    let oracle = image.strip_prefix(http)?.starts_with("netboot/oracle");
+    let tree = if image.strip_prefix(http)?.starts_with("netboot/oracle") {
+        Some(crate::catalog::oracle::TREE)
+    } else if image.strip_prefix(http)? == Path::new(crate::catalog::xcp_ng::DIRECTORY) {
+        Some(crate::catalog::xcp_ng::TREE)
+    } else {
+        None
+    };
     let opensuse = image.strip_prefix(http)?.starts_with("netboot/opensuse");
     let retained = if ubuntu {
         match iso_storage::retained_directory(http, &image)? {
@@ -74,7 +80,7 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
         None
     };
     let files = directory.as_ref().map(|directory| {
-        ImageFiles::new(directory, job, ubuntu, oracle, opensuse, retained.as_ref())
+        ImageFiles::new(directory, job, ubuntu, tree, opensuse, retained.as_ref())
     });
     if let Err(error) = remove_image(&db, database, id, job, http, &key, files.as_ref()) {
         if key.current(&db).is_ok_and(|matched| matched.is_some()) {
@@ -273,7 +279,7 @@ impl<'a> ImageFiles<'a> {
         directory: &'a File,
         job: i64,
         ubuntu: bool,
-        oracle: bool,
+        tree: Option<&str>,
         opensuse: bool,
         retained: Option<&'a File>,
     ) -> Self {
@@ -286,8 +292,8 @@ impl<'a> ImageFiles<'a> {
         if opensuse {
             files.push(pair(&root, ".pxe-media.json"));
         }
-        if oracle {
-            files.push(pair(&root, crate::catalog::oracle::TREE));
+        if let Some(tree) = tree {
+            files.push(pair(&root, tree));
         }
         let iso = retained.map(|retained| {
             // The record is what makes the ISO reachable: staging it is enough.
@@ -338,7 +344,7 @@ impl<'a> ImageFiles<'a> {
         }
         for ((original, staged), (_, reserved)) in self.files.iter().zip(local) {
             if reserved {
-                if original.ends_with(crate::catalog::oracle::TREE) {
+                if iso_tree(original) {
                     fs::remove_dir_all(staged)?;
                 } else {
                     fs::remove_file(staged)?;
@@ -349,11 +355,15 @@ impl<'a> ImageFiles<'a> {
     }
 }
 
+fn iso_tree(path: &Path) -> bool {
+    path.ends_with(crate::catalog::oracle::TREE) || path.ends_with(crate::catalog::xcp_ng::TREE)
+}
+
 fn entries(files: &[(PathBuf, PathBuf)]) -> io::Result<Vec<(bool, bool)>> {
     files
         .iter()
         .map(|(original, staged)| {
-            let directory = original.ends_with(crate::catalog::oracle::TREE);
+            let directory = iso_tree(original);
             Ok((exists(original, directory)?, exists(staged, directory)?))
         })
         .collect()

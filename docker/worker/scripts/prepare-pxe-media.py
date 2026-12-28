@@ -343,14 +343,21 @@ def claim_upload(directory, name, target):
 
 
 def rhel_members(iso, *, extra_files=(), prefixes=RHEL_PREFIXES, boot_only=False):
+    allowed = {".treeinfo", *RHEL_BOOT} if boot_only else RHEL_FILES.union(extra_files)
+    required = [".treeinfo", *RHEL_BOOT]
+    if not boot_only:
+        required += ["BaseOS/repodata/repomd.xml", "AppStream/repodata/repomd.xml"]
+    return iso_members(iso, lambda name: name in allowed or name.startswith(prefixes), required)
+
+
+def iso_members(iso, include, required):
     listing = subprocess.check_output(["7z", "l", "-slt", "-ba", "-sccUTF-8", iso], text=True)
     files = {}
     total = 0
-    allowed = {".treeinfo", *RHEL_BOOT} if boot_only else RHEL_FILES.union(extra_files)
     for block in listing.split("\n\n"):
         fields = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
         name = fields.get("Path", "")
-        if name not in allowed and not name.startswith(prefixes):
+        if not include(name):
             continue
         if (not all(re.fullmatch(r"[A-Za-z0-9_.+~^-]{1,255}", part)
                     and part not in (".", "..") for part in name.split("/"))
@@ -365,9 +372,6 @@ def rhel_members(iso, *, extra_files=(), prefixes=RHEL_PREFIXES, boot_only=False
         total += files[name]
         if total > MAX_MEDIA:
             raise MediaError("L’arbre d’installation extrait dépasse la limite de préparation.")
-    required = [".treeinfo", *RHEL_BOOT]
-    if not boot_only:
-        required += ["BaseOS/repodata/repomd.xml", "AppStream/repodata/repomd.xml"]
     if any(not files.get(name) for name in required):
         raise MediaError("Des images de démarrage ou des dépôts de paquets manquent dans l’ISO.")
     return files, total
@@ -399,10 +403,11 @@ def extract_rpm_iso(iso, tree, selected, size):
     if shutil.disk_usage(stage).free < size:
         raise MediaError("Espace insuffisant pour préparer les dépôts du DVD.")
     tree.mkdir()
-    listing = stage / "rhel-files.txt"
+    listing = stage / "iso-files.txt"
     listing.write_text("\n".join(selected) + "\n", encoding="utf-8")
     subprocess.run(["7z", "x", "-bd", "-y", "-spd", "-scsUTF-8", f"-o{tree}", iso, f"@{listing}"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    listing.unlink()
     extracted = set()
     for path in tree.rglob("*"):
         meta = path.lstat()
@@ -443,21 +448,46 @@ def prepare_oracle(iso, boot_iso, root, version, arch):
         extract_rpm_iso(boot_iso, tree / "boot", *boot_members)
         (tree / "boot" / RHEL_KERNEL).rename(tree / "linux")
         (tree / "boot/images/pxeboot/initrd.img").rename(tree / "initrd.gz")
-        (tree / "rhel-files.txt").unlink()
         sign_kernel(tree / "linux")
         tree.chmod(0o755)
         size = sum(path.stat().st_size for path in tree.rglob("*") if path.is_file())
-        previous = tree.with_name("previous")
-        if destination.exists():
-            if destination.is_symlink() or not destination.is_dir():
-                raise MediaError("Le répertoire du média Oracle Linux est invalide.")
-            destination.rename(previous)
-        try:
-            tree.rename(destination)
-        except OSError:
-            if previous.exists():
-                previous.rename(destination)
-            raise
+        replace_iso_tree(tree, destination)
+    return size
+
+
+def replace_iso_tree(tree, destination):
+    previous = tree.with_name("previous")
+    if destination.is_symlink():
+        raise MediaError("Le répertoire du média est invalide.")
+    if destination.exists():
+        if not destination.is_dir():
+            raise MediaError("Le répertoire du média est invalide.")
+        destination.rename(previous)
+    try:
+        tree.rename(destination)
+    except OSError:
+        if previous.exists():
+            previous.rename(destination)
+        raise
+
+
+def prepare_xcp_ng(iso, root, arch, version):
+    if (arch, version) != ("amd64", "8.3"):
+        raise MediaError("XCP-ng est disponible en version 8.3 sur amd64.")
+    folder = directory(root, "netboot/xcp-ng/8.3/amd64")
+    name = "xcp-ng-install"
+    required = {".treeinfo", "boot/xen.gz", "boot/vmlinuz", "install.img", "repodata/repomd.xml"}
+    members, size = iso_members(
+        iso,
+        lambda path: path in required or path.startswith(("repodata/", "RPM-GPG-KEY-")) or path.endswith(".rpm"),
+        required,
+    )
+    if not any(path.endswith(".rpm") for path in members):
+        raise MediaError("Le média XCP-ng doit contenir les paquets du DVD complet.")
+    with tempfile.TemporaryDirectory(prefix=".xcp-ng-image-", dir=folder) as scratch:
+        tree = Path(scratch) / name
+        extract_rpm_iso(iso, tree, members, size)
+        replace_iso_tree(tree, folder / name)
     return size
 
 
@@ -794,6 +824,10 @@ if __name__ == "__main__":
                 raise MediaError("Version ou architecture openSUSE Leap indisponible.")
             folder = directory(root, f"netboot/opensuse/{version}")
             print(prepare_agama(iso, folder / arch, arch))
+            sys.exit(0)
+        if len(sys.argv) == 6 and sys.argv[1] == "--xcp-ng":
+            iso, root = map(Path, sys.argv[2:4])
+            print(prepare_xcp_ng(iso, root, *sys.argv[4:]))
             sys.exit(0)
         iso_storage = os.environ.get("PXE_ISO_STORAGE_PATH")
         uploads = os.environ.get("PXE_MEDIA_UPLOAD_DIR")

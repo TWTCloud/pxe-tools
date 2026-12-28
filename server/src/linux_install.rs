@@ -20,6 +20,7 @@ pub enum Source {
     ProxmoxBackup(String),
     Rhel9(String),
     Agama { distro: String, image: String },
+    XcpNg,
     Rpm { distro: String, version: String },
 }
 
@@ -60,6 +61,7 @@ impl Plan {
         matches!(self.arch.as_str(), "amd64" | "arm64")
             && proxmox.is_none_or(|(product, version)| product.supports(version, &self.arch))
             && match &self.source {
+                Source::XcpNg => self.arch == "amd64",
                 Source::Agama { distro, image } => match distro.as_str() {
                     "opensuse" => image == crate::catalog::suse::LEAP,
                     "sles" => crate::media::digest(image),
@@ -91,7 +93,7 @@ impl Plan {
                 // La réponse de Proxmox ne sait ni compter les disques ni lire leur taille.
                 SOLE_DISK => {
                     proxmox.is_none()
-                        && !matches!(self.source, Source::Agama { .. })
+                        && !matches!(self.source, Source::Agama { .. } | Source::XcpNg)
                         && self.serial.bytes().all(|b| b.is_ascii_digit())
                 }
                 _ => false,
@@ -100,6 +102,8 @@ impl Plan {
                 valid_fqdn(&self.hostname)
                     && self.login == "root"
                     && valid_email(&self.proxmox_email)
+            } else if self.source == Source::XcpNg {
+                valid_hostname(&self.hostname) && self.login == "root"
             } else {
                 valid_hostname(&self.hostname) && preseed::technical_account(&self.login)
             }
@@ -142,7 +146,7 @@ impl Plan {
             STANDARD.encode(launcher)
         );
         match &self.source {
-            Source::Proxmox(_) | Source::ProxmoxBackup(_) => None,
+            Source::Proxmox(_) | Source::ProxmoxBackup(_) | Source::XcpNg => None,
             Source::Agama { distro, .. } => {
                 let product = if distro == "opensuse" {
                     "openSUSE_Leap"
@@ -180,19 +184,11 @@ impl Plan {
                     "#!/bin/bash\nset -eu\numask 077\nprofile=/run/twt-deploy-profile.json\n\
                      {signals}\nstep=partitioning_started\n{}\n\
                      rm -f -- \"$profile\" \"$profile.tmp\"\n{guard}\n\
-                     {}\ntypes=$(lsblk -nr -o TYPE '{}')\n\
-                     test -n \"$types\"\nif printf '%s\\n' \"$types\" | grep -Eqv '^(disk|part)$'; then exit 1; fi\n\
-                     {}\ntarget=''\nfor link in /dev/disk/by-id/*; do\n\
-                       case $link in *[!A-Za-z0-9/_.:+-]*) continue ;; esac\n\
-                       [ \"$(readlink -f -- \"$link\")\" = '{}' ] || continue\n\
-                       target=$link\n  break\ndone\ntest -n \"$target\"\n\
+                     {}\n\
                      sed \"s|@TWT_DISK@|$target|\" > \"$profile.tmp\" <<'PROFILE'\n\
                      {profile}\nPROFILE\nmv -- \"$profile.tmp\" \"$profile\"\nphase disk-guard success\ncheckpoint info ''\n",
                     reason("Le profil Agama ne peut pas être enregistré"),
-                    reason("Le disque cible est utilisé par un assemblage de périphériques"),
-                    self.disk,
-                    reason("Le disque cible n’a pas de lien persistant utilisable"),
-                    self.disk,
+                    self.persistent_disk(),
                 ))
             }
             Source::Ubuntu(_) => {
@@ -253,6 +249,7 @@ impl Plan {
                     Source::Ubuntu(_)
                     | Source::Proxmox(_)
                     | Source::ProxmoxBackup(_)
+                    | Source::XcpNg
                     | Source::Agama { .. } => {
                         unreachable!("Not a Kickstart installation")
                     }
@@ -303,6 +300,95 @@ impl Plan {
             reason("Le disque cible ne correspond pas à l’inventaire"),
             self.disk_check(),
             self.disk
+        )
+    }
+
+    pub(crate) fn xcp_answer(
+        &self,
+        mac: &str,
+        token: &str,
+        authority: &str,
+        seed: &str,
+        launcher: &str,
+    ) -> String {
+        let signals = install_signals(authority, mac, token).replace("--data-raw", "--data-binary");
+        let guard = self.guard(&self.boot_mac);
+        let persistent_disk = self.persistent_disk();
+        let target = "/etc/systemd/system-generators/pxe-first-boot";
+        let payload = STANDARD.encode(
+            launcher
+                .replace("ssh.service", "sshd.service")
+                .replace("--data-raw", "--data-binary")
+                .replace("PXE Tools", "TWT Deploy"),
+        );
+        let repo = crate::catalog::xcp_ng::PREFIX;
+        // The generator must succeed and produce XML before XCP-ng can parse any target disk.
+        format!(
+            r#"#!/bin/bash
+set -eu
+umask 077
+{signals}
+step=partitioning_started
+reason='Les paramètres de XCP-ng ne peuvent pas être préparés'
+marker=/run/twt-deploy-xcp-first-boot
+case "$XS_STAGE" in
+answerfile)
+    rm -f -- "$marker"
+    {persistent_disk}
+    {guard}
+    test "$(readlink -f -- "$target")" = '{disk}'
+    phase disk-guard success
+    checkpoint info ''
+    sed "s|@TWT_DISK@|$target|" <<'ANSWERS'
+<installation mode="fresh" sr-type="ext">
+    <primary-disk guest-storage="true" preserve-first-partition="false">@TWT_DISK@</primary-disk>
+    <hostname>{hostname}</hostname>
+    <root-password type="hash">{hash}</root-password>
+    <source type="url">http://{authority}{repo}</source>
+    <admin-interface hwaddr="{boot_mac}" proto="dhcp"/>
+    <script stage="filesystem-populated" type="url">{seed}xcp-ng.sh</script>
+    <script stage="installation-complete" type="url">{seed}xcp-ng.sh</script>
+</installation>
+ANSWERS
+    ;;
+filesystem-populated)
+    step=late_command
+    reason='Le signal de premier démarrage de XCP-ng ne peut pas être installé'
+    test -n "$1"
+    mkdir -p "$1/etc/systemd/system-generators"
+    printf '%s' '{payload}' | base64 -d > "$1{target}"
+    chmod 0700 "$1{target}"
+    touch "$marker"
+    ;;
+installation-complete)
+    step=late_command
+    reason='L’installation de XCP-ng a échoué ou le signal de premier démarrage est absent'
+    test "$1" = 0 && test -f "$marker" || exit 1
+    curl -fsS --connect-timeout 5 --max-time 15 --retry 3 -o /dev/null --data 'first_boot=1' \
+        -H 'Authorization: Bearer {token}' 'http://{authority}/api/install-end?mac={mac}&status=success'
+    ;;
+*) exit 1 ;;
+esac
+"#,
+            hostname = self.hostname,
+            hash = self.password_hash,
+            boot_mac = self.boot_mac,
+            disk = self.disk
+        )
+    }
+
+    fn persistent_disk(&self) -> String {
+        format!(
+            "{}\ntypes=$(lsblk -nr -o TYPE '{}')\n\
+             test -n \"$types\"\nif printf '%s\\n' \"$types\" | grep -Eqv '^(disk|part)$'; then exit 1; fi\n\
+             {}\ntarget=''\nfor link in /dev/disk/by-id/*; do\n\
+               case $link in *[!A-Za-z0-9/_.:+-]*) continue ;; esac\n\
+               [ \"$(readlink -f -- \"$link\")\" = '{}' ] || continue\n\
+               target=$link\n  break\ndone\ntest -n \"$target\"",
+            reason("Le disque cible est utilisé par un assemblage de périphériques"),
+            self.disk,
+            reason("Le disque cible n’a pas de lien persistant utilisable"),
+            self.disk,
         )
     }
 
@@ -1012,6 +1098,111 @@ mod disks_without_serial {
         assert!(!accepts(&plan, &[], "/dev/sda disk DEMO-02"));
         assert!(!accepts(&plan, &[], "/dev/sda disk"));
         assert!(!accepts(&plan, &[], "/dev/sdb disk DEMO-01"));
+    }
+
+    #[test]
+    fn xcp_ng_generator_aborts_before_xml_and_reports_both_installation_outcomes() {
+        let mut plan = plan(Source::XcpNg, "", "DEMO-01");
+        plan.login = "root".into();
+        assert!(plan.valid());
+        plan.arch = "arm64".into();
+        assert!(!plan.valid());
+        plan.arch = "amd64".into();
+        plan.identity = SOLE_DISK.into();
+        plan.serial = SIZE.to_string();
+        assert!(!plan.valid());
+        plan.identity.clear();
+        plan.serial = "DEMO-01".into();
+
+        let fixture = Sysfs::new(&[]);
+        let link = fixture.0.join("scsi-DEMO-01");
+        std::fs::write(&link, b"").unwrap();
+        let generated = plan.xcp_answer(
+            &plan.boot_mac,
+            &"a".repeat(64),
+            "192.0.2.1:8080",
+            "http://192.0.2.1:8080/pxe/linux/auto/1/seed/",
+            "#!/bin/sh\n# fixture ssh.service --data-raw os_first_boot",
+        );
+        let script = generated
+            .replace(
+                "/run/twt-deploy-xcp-first-boot",
+                fixture.0.join("boot").to_str().unwrap(),
+            )
+            .replace("/dev/disk/by-id/*", link.to_str().unwrap());
+        let script = format!(
+            "test() {{ if [ \"$1\" = -d ] || [ \"$1\" = -b ]; then return 0; fi; builtin test \"$@\"; }}\n\
+             grep() {{ if [ \"$1\" = -Fiqx ]; then return 0; fi; command grep \"$@\"; }}\n\
+             udevadm() {{ return 0; }}\nuname() {{ echo x86_64; }}\n\
+             lsblk() {{ if [ \"$1\" = -nr ]; then printf '%s\\n' \"$TYPES\"; else printf '%s\\n' \"$DISKS\"; fi; }}\n\
+             readlink() {{ printf '%s\\n' \"$LINK\"; }}\ncurl() {{ printf '%s\\n' \"$*\" >&2; }}\n{script}"
+        );
+        let run = |stage, arg, disks, link, types| {
+            Command::new("bash")
+                .args(["-c", &script, "xcp-ng.sh", arg])
+                .env("XS_STAGE", stage)
+                .env("DISKS", disks)
+                .env("LINK", link)
+                .env("TYPES", types)
+                .output()
+                .unwrap()
+        };
+        for (disks, link, types) in [
+            ("/dev/sda disk WRONG", "/dev/sda", "disk"),
+            (
+                "/dev/sda disk DEMO-01\n/dev/sdb disk DEMO-01",
+                "/dev/sda",
+                "disk",
+            ),
+            ("/dev/sdb disk DEMO-01", "/dev/sda", "disk"),
+            ("/dev/sda disk DEMO-01", "/dev/sdb", "disk"),
+            ("/dev/sda disk DEMO-01", "/dev/sda", "disk\npart\nlvm"),
+        ] {
+            let result = run("answerfile", "", disks, link, types);
+            assert!(!result.status.success());
+            assert!(result.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("&status=failed"));
+        }
+        let result = run(
+            "answerfile",
+            "",
+            "/dev/sda disk DEMO-01",
+            "/dev/sda",
+            "disk\npart",
+        );
+        assert!(result.status.success(), "{:?}", result.stderr);
+        let xml = String::from_utf8(result.stdout).unwrap();
+        assert!(xml.contains(&format!(">{}</primary-disk>", link.display())));
+        assert!(xml.contains(&format!(
+            "<root-password type=\"hash\">{}</root-password>",
+            plan.password_hash
+        )));
+        assert!(xml.contains("<source type=\"url\">http://192.0.2.1:8080/pxe/xcp-ng/</source>"));
+        assert!(!xml.contains("<guest-disk>"));
+
+        let missed = run("installation-complete", "0", "", "", "");
+        assert!(!missed.status.success());
+        assert!(String::from_utf8_lossy(&missed.stderr).contains("&status=failed"));
+        let late = run(
+            "filesystem-populated",
+            fixture.0.to_str().unwrap(),
+            "",
+            "",
+            "",
+        );
+        assert!(late.status.success(), "{:?}", late.stderr);
+        let launcher = fixture
+            .0
+            .join("etc/systemd/system-generators/pxe-first-boot");
+        assert!(std::fs::read_to_string(launcher)
+            .unwrap()
+            .contains("sshd.service --data-binary os_first_boot"));
+        let success = run("installation-complete", "0", "", "", "");
+        assert!(success.status.success());
+        assert!(String::from_utf8_lossy(&success.stderr).contains("first_boot=1"));
+        let fail = run("installation-complete", "1", "", "", "");
+        assert!(!fail.status.success());
+        assert!(String::from_utf8_lossy(&fail.stderr).contains("&status=failed"));
     }
 
     #[test]

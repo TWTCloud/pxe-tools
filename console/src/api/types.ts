@@ -562,7 +562,7 @@ export interface OperationCreee {
   action_id: string;
 }
 
-export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "proxmox-backup" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "oracle" | "opensuse" | "sles" | "alpine";
+export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "proxmox-backup" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "oracle" | "opensuse" | "sles" | "xcp-ng" | "alpine";
 
 export interface SystemeResume {
   id: string;

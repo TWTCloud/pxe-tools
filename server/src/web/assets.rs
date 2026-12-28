@@ -198,6 +198,45 @@ impl Assets {
         .await
     }
 
+    pub(super) async fn serve_xcp_ng(
+        &self,
+        route: &str,
+        headers: &HeaderMap,
+        head: bool,
+    ) -> Option<Reply> {
+        use crate::catalog::xcp_ng;
+        let file = percent_decode_str(route.strip_prefix(xcp_ng::PREFIX)?)
+            .decode_utf8()
+            .ok()?;
+        let file = file.as_ref();
+        if !xcp_ng::FILES.contains(&file)
+            && (!(file.starts_with("repodata/")
+                || file.starts_with("RPM-GPG-KEY-")
+                || file.ends_with(".rpm"))
+                || !file.split('/').all(|part| {
+                    !part.is_empty()
+                        && !part.starts_with('.')
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._+~^-".contains(&b))
+                }))
+        {
+            return None;
+        }
+        let base = self.root.join(xcp_ng::DIRECTORY).join(xcp_ng::TREE);
+        if fs::canonicalize(&base).await.ok()? != base {
+            return None;
+        }
+        self.serve_file(
+            &base,
+            Path::new(file),
+            "application/octet-stream",
+            headers,
+            head,
+        )
+        .await
+    }
+
     pub(super) async fn serve(
         &self,
         path: &str,

@@ -657,6 +657,12 @@ impl ImageKey {
 
     fn available(&self, root: &Path) -> Result<bool, ErrorBox> {
         let path = self.path(root)?;
+        if self.distro == crate::catalog::xcp_ng::FAMILY {
+            return Ok(path == root.join(crate::catalog::xcp_ng::DIRECTORY)
+                && root
+                    .canonicalize()
+                    .is_ok_and(|root| crate::catalog::xcp_ng::ready(&root)));
+        }
         if self.distro == "oracle" {
             return Ok(self.version_full.as_deref().is_some_and(|version| {
                 crate::catalog::oracle::media(version, &self.arch).is_some()

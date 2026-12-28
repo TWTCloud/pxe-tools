@@ -90,6 +90,25 @@ test("proxmox_backup_demande_un_disque_identifie_et_le_compte_root", () => {
   });
 });
 
+test("XCP-ng demande un disque identifié et un mot de passe root", () => {
+  const image = { id: "xcp-ng-8.3", family: "xcp-ng", version: "8.3" } as const;
+  const xcp = systemesDe({ ...OPTIONS, linux: { images: [image], models: [] } }).find((s) => s.famille === image.family)!;
+  expect(xcp.nom).toBe("XCP-ng 8.3");
+  expect(refusDuDisque("single", "64000000000", xcp)).toContain("XCP-ng");
+  expect(refusDuDisque("serial", "DEMO-01", xcp)).toBeUndefined();
+  const saisie = {
+    ...choix({ compte: "", motDePasse: "phrase-de-test", motDePasse2: "phrase-de-test" }),
+    systeme: xcp, modele: undefined,
+  };
+  expect(erreursDe(saisie)).toEqual({});
+  expect(demandeDe(saisie, "/dev/sda:DEMO-01", { enTest: false, redemarrer: false })).toEqual({
+    systeme: "linux", corps: {
+      system: image.family, image: image.id, disk: "/dev/sda:DEMO-01", hostname: "srv-demo",
+      confirm: true, password: "phrase-de-test", password_confirm: "phrase-de-test",
+    },
+  });
+});
+
 test("un_modele_sans_image_de_sa_version_se_remplace_avec_accord", () => {
   const modeles = { ...OPTIONS.debian.models[0]!, id: "9", series: "bookworm" };
   const remplace = modelesDe(DEBIAN, { ...OPTIONS, debian: { ...OPTIONS.debian, models: [modeles] } });

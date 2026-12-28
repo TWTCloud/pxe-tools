@@ -41,6 +41,9 @@ pub fn kickstart(id: &str) -> bool {
 }
 
 pub fn label(id: &str) -> &str {
+    if id == crate::catalog::xcp_ng::FAMILY {
+        return "XCP-ng";
+    }
     SYSTEMS
         .iter()
         .find(|(key, _)| *key == id)

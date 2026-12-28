@@ -115,6 +115,35 @@ disque passe ensuite par le shim installé par Oracle. L’installation
 complète et le démarrage Secure Boot restent à essayer sur les deux
 architectures.
 
+## XCP-ng 8.3
+
+Dans **Images → Ajouter des images**, choisissez **XCP-ng 8.3** sur amd64.
+Le serveur extrait l’ISO complète officielle après contrôle du SHA-256
+publié dans le relevé signé de XCP-ng. Prévoyez de la place pour l’ISO et
+le dépôt extrait pendant la préparation.
+
+Inventoriez l’appareil en UEFI sur un réseau PXE sans VLAN marqué.
+Laissez Secure Boot désactivé. Depuis la fiche de l’appareil dans la
+nouvelle console, programmez l’installation avec le mot de passe de
+`root` et un disque entier identifié par son numéro de série ou son WWID.
+Le générateur du fichier de réponses s’arrête si cet identifiant
+est absent, en double, ou désigne un autre chemin. Il transmet à
+l’installateur le lien persistant du disque. Le système et le stockage
+local des VM occupent ce même disque. Le réseau de gestion utilise DHCP
+sur la carte de démarrage.
+
+Le GRUB x86-64 du serveur charge son module `multiboot2` via TFTP.
+Il lit ensuite `boot/xen.gz`, `boot/vmlinuz` et `install.img` via HTTP.
+L’installateur lit le dépôt et la réponse générée sur le réseau PXE.
+La réponse est liée à la session et à l’adresse de l’appareil.
+Le suivi distingue la fin de l’installation et la confirmation du
+premier démarrage depuis le disque.
+
+Sur Hyper-V, les essais du chargement Xen, de l’installation et du retour
+par le chargeur `EFI/xenserver` restent à faire. Les démarrages PXE et sur
+disque avec Secure Boot restent à vérifier.
+[Documentation XCP-ng](https://docs.xcp-ng.org/installation/install/)
+
 ## Proxmox VE
 
 Dans **Images → Ajouter des images → Proxmox VE**, cochez les versions et

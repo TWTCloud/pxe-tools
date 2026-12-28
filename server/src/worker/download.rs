@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::{connect, iso_storage};
+use crate::{catalog::xcp_ng, connect, iso_storage};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::{error::Error, path::Path, process::Command};
 
@@ -33,6 +33,22 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
     let Some((distro, version, arch, method)) = image else {
         return Ok(());
     };
+    if distro == xcp_ng::FAMILY {
+        if version != xcp_ng::VERSION || arch != "amd64" || method != "iso_extract" {
+            fail(
+                &tx,
+                id,
+                "pending",
+                "XCP-ng est disponible en version 8.3 sur amd64.",
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
+        tx.execute(
+            "UPDATE os_images SET iso_url=?2, kernel_url=NULL, initrd_url=NULL, firmware_url=NULL WHERE id=?1",
+            params![id, xcp_ng::ISO],
+        )?;
+    }
     let mut leap_sha512 = None;
     if distro == "opensuse" {
         let Some((url, sha512)) =
@@ -158,6 +174,10 @@ pub(crate) fn run(database: &Path, id: i64, scripts: &Path) -> Result<(), ErrorB
     command.env_remove("OPENSUSE_ISO_SHA512");
     if let Some(sha512) = leap_sha512 {
         command.env("OPENSUSE_ISO_SHA512", sha512);
+    }
+    command.env_remove("XCP_NG_ISO_SHA256");
+    if distro == xcp_ng::FAMILY {
+        command.env("XCP_NG_ISO_SHA256", xcp_ng::SHA256);
     }
     let result = command.status();
     let exit = match result {

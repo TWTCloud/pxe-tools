@@ -49,6 +49,7 @@ const SELECTABLE_CATALOG_IMAGE: &str = "c.arch IN ('amd64','arm64')
           OR (c.extract_method='iso_extract' AND NULLIF(c.iso_url,'') IS NOT NULL)))
       OR (c.distro='ubuntu' AND c.extract_method='iso_extract')
       OR (c.distro IN ('oracle','opensuse') AND c.extract_method='iso_extract' AND NULLIF(c.iso_url,'') IS NOT NULL)
+      OR (c.distro='xcp-ng' AND c.version_full='8.3' AND c.arch='amd64' AND c.extract_method='iso_extract' AND NULLIF(c.iso_url,'') IS NOT NULL)
       OR (c.distro IN ('fedora','centos','almalinux','rocky') AND c.extract_method='direct'))";
 const DISTRIBUTIONS: [(&str, &str); 6] = [
     ("debian", "Debian"),

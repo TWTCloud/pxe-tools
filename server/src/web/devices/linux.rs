@@ -42,6 +42,7 @@ const PROXMOX_SOLE_DISK: &str = "Proxmox demande un disque avec un numéro de s�
 fn selector(entry: &Entry) -> String {
     match &entry.source {
         Source::Ubuntu(version) => format!("ubuntu-{version}"),
+        Source::XcpNg => format!("xcp-ng-{}", entry.version),
         Source::Agama { distro, image } => format!("{distro}-{image}"),
         Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
             format!("{}-{}", identity(entry).0, entry.version)
@@ -61,6 +62,7 @@ fn selector(entry: &Entry) -> String {
 pub(in crate::web) fn identity(entry: &Entry) -> (&str, &str) {
     let system = match &entry.source {
         Source::Ubuntu(_) => "ubuntu",
+        Source::XcpNg => "xcp-ng",
         Source::Proxmox(_) => Product::Ve.family(),
         Source::ProxmoxBackup(_) => Product::Backup.family(),
         Source::Rpm { distro, .. } | Source::Agama { distro, .. } => distro,
@@ -79,11 +81,14 @@ fn compatible(entry: &Entry, system: &str, version: &str) -> bool {
 fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
     let hardware = &device.inventory["inventory"];
     if entry.unsigned && hardware["secure_boot"] == true {
+        if entry.source == Source::XcpNg {
+            return Some("Secure Boot est actif. Désactivez-le pour installer XCP-ng, puis refaites l’inventaire.".into());
+        }
         if matches!(entry.source, Source::Agama { .. }) {
             return Some("Secure Boot est actif. Le démarrage de cet installateur Agama avec Secure Boot reste à vérifier.".into());
         }
         let remedy = match &entry.source {
-            Source::Ubuntu(_) | Source::Rpm { .. } | Source::Agama { .. } => {
+            Source::Ubuntu(_) | Source::Rpm { .. } | Source::Agama { .. } | Source::XcpNg => {
                 "Relancez son téléchargement."
             }
             Source::Rhel9(url) if url.starts_with("http://") => {
@@ -174,7 +179,9 @@ fn form(
         device.arch.as_deref().unwrap_or_default(),
         "127.0.0.1",
     )?;
-    entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
+    entries.retain(|entry| {
+        entry.source != Source::XcpNg && (system.is_empty() || compatible(entry, system, ""))
+    });
     let proxmox = Product::from_family(system).is_some();
     let identified_disk = proxmox || matches!(system, "opensuse" | "sles");
     let disks: Vec<_> = device
@@ -545,6 +552,7 @@ pub(in crate::web) fn schedule(
         return Ok(Err(Refusal::conflict("image", reason)));
     }
     let proxmox = entry.source.proxmox().is_some();
+    let xcp_ng = entry.source == Source::XcpNg;
     if proxmox && disk_identity == SOLE_DISK {
         return Ok(Err(Refusal::conflict("disk", PROXMOX_SOLE_DISK)));
     }
@@ -552,6 +560,12 @@ pub(in crate::web) fn schedule(
         return Ok(Err(Refusal::conflict(
             "disk",
             "Pour Agama, choisissez un disque avec un numéro de série ou un WWID.",
+        )));
+    }
+    if xcp_ng && disk_identity == SOLE_DISK {
+        return Ok(Err(Refusal::conflict(
+            "disk",
+            "Pour XCP-ng, choisissez un disque avec un numéro de série ou un WWID.",
         )));
     }
     if distro == "rhel" && version.starts_with("10.") && disk_identity == SOLE_DISK {
@@ -604,7 +618,7 @@ pub(in crate::web) fn schedule(
         )
     } else {
         let email = input.proxmox_email.trim().to_ascii_lowercase();
-        if !proxmox && !preseed::technical_account(&input.login) {
+        if !proxmox && !xcp_ng && !preseed::technical_account(&input.login) {
             return Ok(Err(Refusal::invalid("login", "Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root.")));
         }
         if proxmox && !valid_email(&email) {
@@ -624,7 +638,11 @@ pub(in crate::web) fn schedule(
         if let Some((field, message)) = regional.refusal() {
             return Ok(Err(Refusal::invalid(field, message)));
         }
-        let login = if proxmox { "root".into() } else { input.login };
+        let login = if proxmox || xcp_ng {
+            "root".into()
+        } else {
+            input.login
+        };
         let hash = preseed::hash_installation_password(&input.password)?;
         (login, hash, email, regional)
     };
@@ -1036,6 +1054,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn xcp_ng_requires_amd64_uefi_and_an_identified_disk() {
+        let install = |extra: &str, disk| {
+            let media = Media::new();
+            let folder = media.0.join("netboot/xcp-ng/8.3/amd64/xcp-ng-install");
+            for name in [
+                "boot/xen.gz",
+                "boot/vmlinuz",
+                "install.img",
+                ".treeinfo",
+                "repodata/repomd.xml",
+            ] {
+                let path = folder.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, b"fixture").unwrap();
+            }
+            install_from(
+                media,
+                &RhelRepositories::default(),
+                &format!(
+                    "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+                     VALUES('xcp-ng','8','8.3','amd64','iso_extract',1,'downloaded');{extra}"
+                ),
+                &[("system", "xcp-ng"), ("image", "xcp-ng-8.3"), ("disk", disk), ("login", "-")],
+            )
+        };
+        let (status, page) = install(
+            r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.inventory.secure_boot',json('true'));"#,
+            "/dev/sda:DEMO-01",
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(page.contains("Secure Boot est actif"), "{page}");
+        let (status, page) = install(
+            r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json('[{"name":"sda","size_bytes":137438953472}]'));"#,
+            "/dev/sda:137438953472",
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(page.contains("numéro de série ou un WWID"), "{page}");
+        for extra in [
+            "UPDATE machines SET boot_arch='arm64';",
+            "UPDATE machines SET inventory_json=json_set(inventory_json,'$.inventory.boot_mode','BIOS');",
+        ] {
+            assert_ne!(install(extra, "/dev/sda:DEMO-01").0, StatusCode::SEE_OTHER);
+        }
+        assert_eq!(install("", "/dev/sda:DEMO-01").0, StatusCode::SEE_OTHER);
     }
 
     #[test]

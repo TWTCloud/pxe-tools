@@ -332,6 +332,13 @@ pub fn serve(
                     "    if search --no-floppy --file --set=root {oracle}; then\n        if chainloader {oracle}; then\n            boot\n        fi\n    fi\n{search}"
                 ));
             }
+            if config["distro"] == "xcp-ng" {
+                let fallback = "/EFI/xenserver/grubx64.efi";
+                let firmware = "    echo \"Retour au firmware dans 10 secondes.\"";
+                local = local.replace(firmware, &format!(
+                    "    if search --no-floppy --file --set=root {fallback}; then\n        if chainloader {fallback}; then\n            boot\n        fi\n    fi\n{firmware}"
+                ));
+            }
             body.push_str(&local);
         }
         _ => body.push_str(&render(DISCOVERY, menu, machine.as_ref())),
@@ -354,6 +361,7 @@ fn efi_folder(distro: &str) -> Option<&'static str> {
         "rocky" => Some("rocky"),
         "opensuse" => Some("opensuse"),
         "sles" => Some("sles"),
+        "xcp-ng" => Some("xenserver"),
         "ubuntu" => Some("ubuntu"),
         _ => None,
     }
@@ -629,6 +637,7 @@ mod tests {
             ("opensuse", "arm64", "/EFI/opensuse/shim.efi"),
             ("sles", "amd64", "/EFI/sles/shim.efi"),
             ("sles", "arm64", "/EFI/sles/shim.efi"),
+            ("xcp-ng", "amd64", "/EFI/xenserver/shimx64.efi"),
             ("ubuntu", "amd64", "/EFI/ubuntu/shimx64.efi"),
             ("ubuntu", "arm64", "/EFI/ubuntu/shimaa64.efi"),
             ("proxmox", "amd64", "/EFI/proxmox/shimx64.efi"),
@@ -654,6 +663,13 @@ mod tests {
                     "{body}"
                 );
                 body.matches(&oracle).count()
+            } else if distro == "xcp-ng" {
+                let grub = "/EFI/xenserver/grubx64.efi";
+                assert!(
+                    body.contains(&format!("if chainloader {grub}; then")),
+                    "{body}"
+                );
+                body.matches(grub).count()
             } else {
                 0
             };

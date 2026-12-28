@@ -27,6 +27,7 @@ export const FAMILLES: FamilleSysteme[] = [
   { id: "windows", nom: "Windows", logo: windows, usage: "Pour un poste de travail. Demande une licence Microsoft.", editeur: "Microsoft", uefi: true },
   { id: "proxmox", nom: "Proxmox VE", logo: proxmox, usage: "Pour faire tourner plusieurs machines virtuelles.", editeur: "Proxmox", uefi: true },
   { id: "proxmox-backup", nom: "Proxmox Backup Server", logo: proxmox, usage: "Pour sauvegarder et restaurer vos systèmes.", editeur: "Proxmox", uefi: true },
+  { id: "xcp-ng", nom: "XCP-ng", usage: "Hyperviseur Xen. Démarrez en UEFI avec Secure Boot désactivé.", editeur: "Projet XCP-ng", uefi: true },
   { id: "fedora", nom: "Fedora Server", logo: fedora, usage: "Des logiciels récents, une nouvelle version tous les six mois.", editeur: "Projet Fedora", uefi: true },
   { id: "almalinux", nom: "AlmaLinux", logo: almalinux, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "AlmaLinux OS Foundation", uefi: true },
   { id: "rocky", nom: "Rocky Linux", logo: rocky, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "RESF", uefi: true },

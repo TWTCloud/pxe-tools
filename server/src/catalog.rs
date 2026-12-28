@@ -3,6 +3,7 @@
 pub(crate) mod oracle;
 pub(crate) mod proxmox;
 pub(crate) mod suse;
+pub(crate) mod xcp_ng;
 
 use crate::{configured_database, connect};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
@@ -567,6 +568,7 @@ fn refresh_entries(
         ("rocky", "Rocky Linux"),
         ("oracle", "Oracle Linux"),
         ("opensuse", "openSUSE Leap"),
+        (xcp_ng::FAMILY, "XCP-ng"),
     ]
     .into_iter()
     .enumerate()
@@ -574,7 +576,7 @@ fn refresh_entries(
         publish(
             db,
             job,
-            (1 + index * 87 / 8) as u8,
+            (1 + index * 87 / 9) as u8,
             &format!("Lecture du catalogue {label}…"),
         );
         let entries = match code {
@@ -582,6 +584,7 @@ fn refresh_entries(
             "ubuntu" => ubuntu(&fetch),
             "oracle" => oracle::entries(),
             "opensuse" => suse::entries(),
+            xcp_ng::FAMILY => xcp_ng::entries(),
             _ => rpm(code, &fetch),
         };
         if entries.is_empty() {
@@ -798,6 +801,28 @@ fn sha256(file: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xcp_ng_catalog_pins_only_the_official_full_8_3_iso() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        refresh_entries(&mut db, None, |_| None).unwrap();
+        let entries = db.prepare(
+            "SELECT version_full,arch,extract_method,iso_url FROM catalog_entries WHERE distro='xcp-ng'"
+        ).unwrap().query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+        }).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert_eq!(
+            entries,
+            [(
+                "8.3".into(),
+                "amd64".into(),
+                "iso_extract".into(),
+                "https://updates.xcp-ng.org/isos/8.3/xcp-ng-8.3.0-20260806.iso".into()
+            )]
+        );
+    }
 
     struct Tree(std::path::PathBuf);
 

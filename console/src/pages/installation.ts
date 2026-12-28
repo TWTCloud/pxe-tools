@@ -74,7 +74,7 @@ export interface DisquePropose {
 function refusDuSysteme({ type, famille: id }: Systeme, { identity: { kind, value } }: DisqueAppareil): string | undefined {
   if (type === "debian") return undefined;
   if (!/^[A-Za-z0-9._-]+$/.test(value ?? "")) return "Son numéro de série contient un caractère que ce système ne sait pas relire.";
-  if ((estProxmox(id) || id === "opensuse" || id === "sles") && kind === "single") return `${famille(id).nom} demande un disque avec un numéro de série ou un WWID.`;
+  if ((estProxmox(id) || id === "opensuse" || id === "sles" || id === "xcp-ng") && kind === "single") return `${famille(id).nom} demande un disque avec un numéro de série ou un WWID.`;
   if (type === "windows" && kind === "wwid" && !value!.startsWith("NAA.6")) return "Windows ne reconnaît pas l’identifiant de ce disque.";
   return undefined;
 }
@@ -217,7 +217,7 @@ export function erreursDe(choix: Choix): Erreurs {
   }
   if (sansModele) {
     if (proxmox) refuser("courriel", !/^\S+@\S+\.\S+$/.test(r.courriel) && "Proxmox y envoie ses alertes. Exemple : admin@exemple.test");
-    else refuser("compte", r.compte === "root" ? "« root » est refusé. Choisissez un autre nom." : !COMPTE_LINUX.test(r.compte) && "Minuscules sans accent et chiffres. Exemple : admin");
+    else if (systeme.famille !== "xcp-ng") refuser("compte", r.compte === "root" ? "« root » est refusé. Choisissez un autre nom." : !COMPTE_LINUX.test(r.compte) && "Minuscules sans accent et chiffres. Exemple : admin");
     refuser("motDePasse", (r.motDePasse.length < 12 || r.motDePasse.length > 128) && "De 12 à 128 caractères.");
     refuser("motDePasse2", r.motDePasse2 !== r.motDePasse && "Les deux mots de passe sont différents.");
   }
@@ -322,9 +322,11 @@ export function demandeDe(choix: Choix, disque: string, { enTest, redemarrer }: 
         system: systeme.image.family, image: systeme.image.id, disk: disque, hostname: r.nom, confirm: true,
         ...(modele
           ? { preset: modele.id, ...(modele.remplace ? { replace_image: true } : {}) }
-          : estProxmox(systeme.famille)
-            ? { proxmox_email: r.courriel, password: r.motDePasse, password_confirm: r.motDePasse2 }
-            : { login: r.compte, password: r.motDePasse, password_confirm: r.motDePasse2 }),
+          : {
+            password: r.motDePasse, password_confirm: r.motDePasse2,
+            ...(estProxmox(systeme.famille) ? { proxmox_email: r.courriel }
+              : systeme.famille === "xcp-ng" ? {} : { login: r.compte }),
+          }),
       },
     };
   const iso = choisitSonDisque(systeme);

@@ -874,7 +874,7 @@ fn media_usages(
     )?)
 }
 
-const FAMILIES: [(&str, &str); 10] = [
+const FAMILIES: [(&str, &str); 11] = [
     ("debian", "Debian"),
     ("ubuntu", "Ubuntu Server"),
     ("proxmox", "Proxmox VE"),
@@ -885,6 +885,7 @@ const FAMILIES: [(&str, &str); 10] = [
     ("rocky", "Rocky Linux"),
     ("oracle", "Oracle Linux"),
     ("opensuse", "openSUSE Leap"),
+    ("xcp-ng", "XCP-ng"),
 ];
 
 fn catalog(db: &Connection, profile: Option<&str>) -> Result<Reply, ErrorBox> {

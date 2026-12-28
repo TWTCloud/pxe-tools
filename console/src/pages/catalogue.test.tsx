@@ -28,3 +28,10 @@ test("le_catalogue_propose_le_media_sles_16_avec_une_icone_generique", () => {
   expect(famille("sles").logo).toBeUndefined();
   expect(famille("opensuse").logo).toBeUndefined();
 });
+
+test("XCP-ng 8.3 a une ligne de téléchargement et une icône générique", () => {
+  const page = renderToStaticMarkup(<Catalogue />);
+  expect(page).toContain('aria-label="Télécharger XCP-ng 8.3"');
+  expect(famille("xcp-ng").nom).toBe("XCP-ng");
+  expect(famille("xcp-ng").logo).toBeUndefined();
+});

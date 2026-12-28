@@ -3,7 +3,7 @@
 use super::{bytes, plain, ErrorBox, Reply, Site};
 use crate::{
     catalog::proxmox::Product,
-    catalog::{oracle, suse},
+    catalog::{oracle, suse, xcp_ng},
     configured_database, connect,
     imported_media::{self, MediaKey},
     install,
@@ -312,7 +312,8 @@ pub(super) fn menu(
         &authority,
     )?;
     entries.retain(|entry| {
-        entry.source.proxmox().is_none() && !matches!(entry.source, Source::Agama { .. })
+        entry.source.proxmox().is_none()
+            && !matches!(entry.source, Source::Agama { .. } | Source::XcpNg)
     });
     let mut proxmox = proxmox(site.assets.http_root(), arch, Product::Ve)?;
     let removing = imported_media::removing(&db)?;
@@ -437,6 +438,29 @@ pub(super) fn available(
     }
     entries.extend(imported_rhel(root, arch, authority)?);
     entries.extend(agama(db, root, arch, authority)?);
+    if arch == "amd64"
+        && xcp_ng::ready(root)
+        && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM os_images WHERE distro=?1 AND arch='amd64'
+          AND version_full=?2 AND extract_method='iso_extract' AND enabled=1 AND status='downloaded'
+          AND NOT EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
+                         AND status IN ('pending','running')))",
+            [xcp_ng::FAMILY, xcp_ng::VERSION],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        entries.push(Entry {
+            title: format!("XCP-ng {}", xcp_ng::VERSION),
+            version: xcp_ng::VERSION.into(),
+            source: Source::XcpNg,
+            authority: authority.into(),
+            kernel: format!("{}boot/vmlinuz", xcp_ng::PREFIX),
+            initrd: format!("{}install.img", xcp_ng::PREFIX),
+            arguments: "console=hvc0 console=tty0 install reboot device_mapper_multipath=disabled"
+                .into(),
+            unsigned: true,
+        });
+    }
     for product in Product::ALL {
         for media in proxmox(root, arch, product)?
             .into_iter()
@@ -786,6 +810,11 @@ pub(super) fn automatic(
                     entry.arguments,
                     " inst.remote=0 systemd.mask=sshd.service inst.script={seed}agama.sh inst.auto=file:///run/twt-deploy-profile.json"
                 )?,
+                Source::XcpNg => write!(
+                    entry.arguments,
+                    " network_device={} answerfile_generator={seed}xcp-ng.sh",
+                    plan.boot_mac
+                )?,
                 Source::Ubuntu(_) => write!(
                     entry.arguments,
                     " autoinstall 'ds=nocloud-net;s={seed}' ---"
@@ -799,11 +828,19 @@ pub(super) fn automatic(
         }
         (Source::Ubuntu(_), "user-data")
         | (Source::Agama { .. }, "agama.sh")
+        | (Source::XcpNg, "xcp-ng.sh")
         | (Source::Rhel9(_) | Source::Rpm { .. }, "kickstart.cfg") => {
-            let Some(configuration) =
-                plan.configuration(&mac, &token, server, site.http_port, &entry.version)
-            else {
-                return Ok(missing());
+            let configuration = if plan.source == Source::XcpNg {
+                let launcher =
+                    crate::preseed::first_boot_script(server, site.http_port, &mac, &token);
+                plan.xcp_answer(&mac, &token, &authority, &seed, &launcher)
+            } else {
+                let Some(configuration) =
+                    plan.configuration(&mac, &token, server, site.http_port, &entry.version)
+                else {
+                    return Ok(missing());
+                };
+                configuration
             };
             if !head && machine.status == "configured" {
                 let id = install::start_row(&tx, &machine, Some(action))?;
@@ -836,6 +873,17 @@ fn linux_response(body: String, head: bool) -> Result<Reply, ErrorBox> {
 
 fn render_grub_entry(entry: &Entry) -> String {
     let address = &entry.authority;
+    if entry.source == Source::XcpNg {
+        let repo = xcp_ng::PREFIX;
+        return format!(
+            "set timeout=0\nset default=0\nmenuentry 'Installer {}' {{\n\
+             \x20   insmod multiboot2\n\
+             \x20   multiboot2 (http,{address}){repo}boot/xen.gz dom0_max_vcpus=1-16 dom0_mem=max:8192M com1=115200,8n1 console=com1,vga\n\
+             \x20   module2 (http,{address}){} {}\n\
+             \x20   module2 (http,{address}){}\n}}\n",
+            entry.title, entry.kernel, entry.arguments, entry.initrd
+        );
+    }
     format!(
         "set timeout=0\nset default=0\nmenuentry 'Installer {}' {{\n    linux (http,{address}){} {}\n    initrd (http,{address}){}\n}}\n",
         entry.title, entry.kernel, entry.arguments, entry.initrd
@@ -939,6 +987,129 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn xcp_ng_boot_loads_xen_then_linux_and_binds_the_answer_to_the_session() {
+        use super::super::testing::{send_request, RoutingFixture};
+
+        let fixture = RoutingFixture::new();
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        let client = Ipv4Addr::new(192, 0, 2, 50);
+        let site = fixture.site_with(Some(server), super::super::admin::Console::new());
+        let database = RoutingFixture::finish_setup(&site.database);
+        let db = database.open();
+        let mac = "02:00:00:00:00:07";
+        let key = "a".repeat(32);
+        let token = "b".repeat(64);
+        db.execute_batch(&format!(r#"
+            INSERT INTO settings(key,value) VALUES('pxe_enabled','on'),('pxe_subnet','192.0.2.0/24');
+            INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+            VALUES('xcp-ng','8','8.3','amd64','iso_extract',1,'downloaded');
+            INSERT INTO machines(id,mac,status,boot_arch,install_config_json)
+            VALUES(7,'{mac}','configured','amd64','{{"distro":"xcp-ng","_pending_action_id":1,
+              "linux_deployment":{{"source":"XcpNg","arch":"amd64","boot_mac":"{mac}","client":"{client}",
+              "disk":"/dev/sda","serial":"DEMO-01","hostname":"node-test","login":"root","password_hash":"$6$essai"}}}}');
+            INSERT INTO actions(id,machine_id,type,status,token) VALUES(1,7,'install_only','pending','{token}');
+            INSERT INTO boot_sessions(id,machine_id,action_id,mac,client_ip,token,default_menu,selected_menu)
+            VALUES(1,7,1,'{mac}','{client}','{key}','install','install');
+        "#)).unwrap();
+        let request = async |client, method: &str, path: &str, headers: &str| {
+            send_request(&site, false, (server, client), &format!(
+                "{method} {path} HTTP/1.1\r\nHost: {server}:8080\r\nConnection: close\r\nContent-Length: 0\r\n{headers}\r\n"
+            )).await
+        };
+        let base = format!("/pxe/linux/auto/1/{key}");
+        let grub = format!("{base}/grub.cfg");
+        let answer = format!("{base}/xcp-ng.sh");
+        assert_eq!(request(client, "GET", &grub, "").await.status, 404);
+        let folder = fixture.0.join(xcp_ng::DIRECTORY).join(xcp_ng::TREE);
+        for name in xcp_ng::FILES {
+            let file = folder.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"media").unwrap();
+        }
+        let boot = request(client, "GET", &grub, "").await;
+        assert_eq!(boot.status, 200, "{}", boot.body);
+        let xen = boot
+            .body
+            .find("multiboot2 (http,192.0.2.1:8080)/pxe/xcp-ng/boot/xen.gz")
+            .unwrap();
+        let linux = boot
+            .body
+            .find("module2 (http,192.0.2.1:8080)/pxe/xcp-ng/boot/vmlinuz")
+            .unwrap();
+        let ramdisk = boot
+            .body
+            .find("module2 (http,192.0.2.1:8080)/pxe/xcp-ng/install.img")
+            .unwrap();
+        assert!(xen < linux && linux < ramdisk);
+        assert!(boot.body.contains(&format!(
+            "network_device={mac} answerfile_generator=http://{server}:8080{answer}"
+        )));
+        assert_eq!(
+            request(client, "GET", "/pxe/xcp-ng/.treeinfo", "")
+                .await
+                .body,
+            "media"
+        );
+        assert_eq!(
+            request(client, "GET", "/pxe/xcp-ng/repodata/repomd.xml", "")
+                .await
+                .status,
+            200
+        );
+        assert_eq!(
+            request(client, "GET", "/pxe/xcp-ng/%2e%2e/.treeinfo", "")
+                .await
+                .status,
+            404
+        );
+        assert_eq!(
+            request(
+                Ipv4Addr::new(198, 51, 100, 1),
+                "GET",
+                "/pxe/xcp-ng/.treeinfo",
+                ""
+            )
+            .await
+            .status,
+            403
+        );
+        assert_eq!(
+            request(Ipv4Addr::new(192, 0, 2, 51), "GET", &answer, "")
+                .await
+                .status,
+            404
+        );
+        let script = request(client, "GET", &answer, "").await;
+        assert_eq!(script.status, 200, "{}", script.body);
+        assert!(script.headers.contains("cache-control: no-store"));
+        assert!(script.body.contains("first_boot=1"));
+        let expected = format!("POST /api/install-end?mac={mac}&status=success HTTP/1.1\r\nHost: {server}:8080\r\nConnection: close\r\nAuthorization: Bearer {token}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\n\r\nfirst_boot=1");
+        assert_eq!(
+            send_request(&site, false, (server, client), &expected)
+                .await
+                .status,
+            200
+        );
+        let status =
+            |code| {
+                db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id=1 AND checkpoint=?1)",
+            [code], |row| row.get::<_, bool>(0),
+        ).unwrap()
+            };
+        assert!(status("os_first_boot_expected"));
+        assert!(!status("os_first_boot"));
+        let checkpoint = format!("/api/internal/checkpoint?mac={mac}&code=os_first_boot&ack=1");
+        let auth = format!("Authorization: Bearer {token}\r\n");
+        assert_eq!(
+            request(client, "POST", &checkpoint, &auth).await.body,
+            "accepted\n"
+        );
+        assert!(status("os_first_boot"));
+        assert_eq!(request(client, "GET", &answer, "").await.status, 404);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

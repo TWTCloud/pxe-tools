@@ -2,7 +2,7 @@
 # bootstrap-download-image-iso — Téléchargement ISO + extraction kernel/initrd.
 #
 # Spec catalogue v2 (mai 2026) — utilisé pour les distros dont extract_method
-# = 'iso_extract' (Debian, Ubuntu, Oracle Linux, openSUSE Leap). Le worker utilise ce script via
+# = 'iso_extract'. Le worker utilise ce script via
 # `run_image_download` en lisant os_images.extract_method.
 #
 # Input : env IMAGE_ID (row os_images).
@@ -135,6 +135,7 @@ iso_paths_for() {
             ;;
         oracle) echo "images/pxeboot/vmlinuz images/pxeboot/initrd.img" ;;
         opensuse) echo "Agama" ;;
+        xcp-ng) [[ "$version_full/$arch" = 8.3/amd64 ]] && echo "XCP-ng" ;;
         *) return 1 ;;
     esac
 }
@@ -151,7 +152,7 @@ initrd_in_iso=$(awk '{print $2}' <<< "$iso_paths")
 # ------------------------------------------------------------------------
 publish "$label · préparation du téléchargement…" 1
 iso_protocols=()
-if [[ "$distro" = oracle || "$distro" = opensuse ]]; then
+if [[ "$distro" = oracle || "$distro" = opensuse || "$distro" = xcp-ng ]]; then
     iso_protocols=(--disable --proto '=https' --proto-redir '=https')
 fi
 iso_size=$(curl "${iso_protocols[@]}" -ILs --max-time 10 "$iso_url" 2>/dev/null \
@@ -175,7 +176,7 @@ fi
 # ------------------------------------------------------------------------
 publish "$label · téléchargement…" 2
 # Les DVD Oracle contiennent les dépôts de paquets complets.
-if [[ "$distro" = oracle || "$distro" = opensuse ]]; then
+if [[ "$distro" = oracle || "$distro" = opensuse || "$distro" = xcp-ng ]]; then
     ( bounded_download 67108864 43200 curl --disable -fsSL --proto '=https' --proto-redir '=https' \
         --retry 3 --connect-timeout 10 -o "$iso_path" "$iso_url" ) &
 else
@@ -228,6 +229,9 @@ verify_downloaded_iso() {
     if [ "$distro" = opensuse ]; then
         [[ "${OPENSUSE_ISO_SHA512:-}" =~ ^[0-9a-f]{128}$ ]] \
             && printf '%s  %s\n' "$OPENSUSE_ISO_SHA512" "$iso_path" | sha512sum --strict -c -
+    elif [ "$distro" = xcp-ng ]; then
+        [[ "${XCP_NG_ISO_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
+            && printf '%s  %s\n' "$XCP_NG_ISO_SHA256" "$iso_path" | sha256sum --strict -c -
     else
         verify_iso_gpg "$iso_path" "$iso_url" "$distro"
     fi
@@ -266,13 +270,17 @@ if [ "$distro" = oracle ]; then
     fi
     size=$(cat "$size_file")
     [[ "$size" =~ ^[1-9][0-9]*$ ]] || exit 1
-elif [ "$distro" = opensuse ]; then
-    size_file="$stage_dir/agama-size"
-    python3 "$(dirname "${BASH_SOURCE[0]}")/prepare-pxe-media.py" --agama \
+elif [[ "$distro" = opensuse || "$distro" = xcp-ng ]]; then
+    preparation=--agama
+    if [ "$distro" = xcp-ng ]; then
+        preparation=--xcp-ng
+    fi
+    size_file="$stage_dir/media-size"
+    python3 "$(dirname "${BASH_SOURCE[0]}")/prepare-pxe-media.py" "$preparation" \
         "$iso_path" "$HTTP_ROOT" "$arch" "$version_full" >"$size_file" &
     extract_pid=$!
     while kill -0 "$extract_pid" 2>/dev/null; do
-        publish "$label · préparation du média Agama…" 65
+        publish "$label · préparation du média…" 65
         sleep 5
     done
     if ! wait "$extract_pid"; then

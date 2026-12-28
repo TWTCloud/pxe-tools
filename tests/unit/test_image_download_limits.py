@@ -239,6 +239,60 @@ class ImageDownloadLimits(unittest.TestCase):
                 media.prepare_oracle('dvd.iso', 'boot.iso', self.root, '10.3', 'arm64')
             self.assertEqual((tree / 'linux').read_bytes(), b'boot-iso')
 
+    def test_xcp_ng_download_requires_the_pinned_sha256_before_extraction(self):
+        image = self.root / 'xcp-ng.iso'
+        image.write_bytes(b'XCP-ng fixture')
+        digest = hashlib.sha256(image.read_bytes()).hexdigest()
+        script = (SCRIPTS / 'bootstrap-download-image-iso.sh').read_text(encoding='utf-8')
+        verify = re.search(r'^verify_downloaded_iso\(\) \{\n.*?^\}', script, re.M | re.S).group(0)
+        for expected, status in [(digest, 0), ('1' * 64, 1), ('', 1)]:
+            result = self.bash(f'distro=xcp-ng\niso_path={image}\n{verify}\nverify_downloaded_iso',
+                               XCP_NG_ISO_SHA256=expected)
+            self.assertEqual(result.returncode, status, result.stderr)
+
+    def test_xcp_ng_keeps_the_xen_boot_chain_and_complete_repository_together(self):
+        spec = importlib.util.spec_from_file_location('prepare_pxe_media', SCRIPTS / 'prepare-pxe-media.py')
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        files = {
+            'boot/xen.gz': b'xen',
+            'boot/vmlinuz': b'kernel',
+            'install.img': b'initial ramdisk',
+            '.treeinfo': b'index',
+            'repodata/repomd.xml': b'repomd',
+            'repodata/repomd.xml.asc': b'signature',
+            'RPM-GPG-KEY-Platform-V1': b'key',
+            'Packages/fixture.x86_64.rpm': b'package',
+        }
+        folder = self.root / 'netboot/xcp-ng/8.3/amd64'
+        folder.mkdir(parents=True)
+
+        def seven_zip_list(*args, **kwargs):
+            return '\n\n'.join(f'Path = {path}\nSize = {len(data)}' for path, data in files.items())
+
+        def seven_zip_extract(command, **kwargs):
+            tree = Path(next(arg[2:] for arg in command if arg.startswith('-o')))
+            for name in Path(command[-1][1:]).read_text().splitlines():
+                path = tree / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(files[name])
+
+        with patch.object(media, 'directory', return_value=folder), \
+                patch.object(media.subprocess, 'check_output', side_effect=seven_zip_list), \
+                patch.object(media.subprocess, 'run', side_effect=seven_zip_extract):
+            self.assertEqual(media.prepare_xcp_ng('fixture.iso', self.root, 'amd64', '8.3'),
+                             sum(map(len, files.values())))
+            tree = folder / 'xcp-ng-install'
+            for name, data in files.items():
+                self.assertEqual((tree / name).read_bytes(), data)
+            for arch, version in [('amd64', '9.0'), ('arm64', '8.3')]:
+                with self.assertRaises(media.MediaError):
+                    media.prepare_xcp_ng('fixture.iso', self.root, arch, version)
+            del files['boot/xen.gz']
+            with self.assertRaises(media.MediaError):
+                media.prepare_xcp_ng('fixture.iso', self.root, 'amd64', '8.3')
+            self.assertEqual((tree / 'boot/xen.gz').read_bytes(), b'xen')
+
     def test_agama_download_rejects_an_iso_with_a_wrong_or_missing_sha512(self):
         image = self.root / 'leap.iso'
         image.write_bytes(b'leap fixture')

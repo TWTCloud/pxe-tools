@@ -17,6 +17,20 @@
           ]
         }
       ]
+    },
+    {
+      "code": "xcp-ng",
+      "title": "XCP-ng",
+      "series": [{
+        "name": "8",
+        "channel": null,
+        "versions": [{
+          "version": "8.3",
+          "latest": true,
+          "archived": false,
+          "cells": [{ "value": "2", "state": "available" }, null]
+        }]
+      }]
     }
   ],
   "sles_import": { "versions": ["16.0"], "arches": ["amd64", "arm64"] },
