@@ -11,8 +11,8 @@ Les fichiers HTTP, TFTP, les certificats TLS, les clés MOK et les données du
 module Ansible sont des choix séparés. Chacun peut contenir des données
 sensibles. Les surcharges systemd, les certificats stockés ailleurs, les anciens
 MOK et les fichiers extérieurs aux chemins choisis ne sont pas inclus. Les paramètres
-réseau locaux tels que `/var/lib/pxe-tools-native/network.env` sont à inventorier
-et à reconfigurer séparément après examen, sans recopier aveuglément les chemins.
+locaux tels que `/var/lib/pxe-tools-native/network.env` et `acme.env` (même dossier)
+sont à inventorier et à reconfigurer séparément après examen, sans recopier aveuglément les chemins.
 Inventoriez-les séparément ; ne considérez pas l'archive comme complète si
 votre instance en dépend. MySQL/MariaDB ne sont pas pris en charge.
 

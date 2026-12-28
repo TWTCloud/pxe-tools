@@ -20,6 +20,7 @@ if [ -e /var/lib/pxe-tools/tls ] || [ -L /var/lib/pxe-tools/tls ]; then
 fi
 python3 /opt/pxe-tools/scripts/validate-native-runtime.py tls "$TLS_DIR"
 python3 /opt/pxe-tools/scripts/validate-native-runtime.py http-tree /var/lib/pxe-tools-native log
+python3 /opt/pxe-tools/scripts/validate-native-runtime.py acme /var/lib/pxe-tools-native /etc/pxe-tools/acme.env
 # Create only absent directories; never replace existing user data or links.
 for directory in /var/lib/pxe-tools "$HTTP_ROOT" "$TFTP_ROOT"; do
     if [ -L "$directory" ] || { [ -e "$directory" ] && [ ! -d "$directory" ]; }; then

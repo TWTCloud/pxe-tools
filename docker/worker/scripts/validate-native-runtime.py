@@ -159,6 +159,59 @@ def migrate_docker_tls(destination, legacy):
         print('[bootstrap-tls] certificat et clé Docker existants repris')
 
 
+# Variables read by the HTTPS service for its managed certificate.
+ACME_SETTING = re.compile(
+    r'(PXE_ACME|PXE_ACME_EMAIL|PXE_ACME_DIRECTORY_URL|PXE_ACME_CA_FILE|PXE_PUBLIC_HOST)'
+    r'=(?:"[^"\\]*"|\'[^\'\\]*\'|[^"\'\\]*)')
+
+
+def migrate_acme(directory, previous):
+    """Take over the settings once; the previous file is kept but no longer loaded."""
+    try:
+        fd = os.open(previous, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    except OSError:
+        print(f'[acme] {previous} ignoré : fichier ordinaire attendu', file=sys.stderr)
+        return
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 65536
+                or info.st_uid != os.geteuid() or info.st_mode & 0o022):
+            print(f'[acme] {previous} ignoré : fichier ordinaire de root attendu, modifiable par lui seul',
+                  file=sys.stderr)
+            return
+        lines = source.read(65536).decode(errors='replace').split('\n')
+    try:
+        os.stat('acme.env', dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        print(f"[acme] {previous} n'est plus lu ; modifier acme.env dans le dossier natif")
+        return
+    lines = [line.strip() for line in lines]
+    kept = [line for line in lines if line.isprintable() and ACME_SETTING.fullmatch(line)]
+    left = [line.partition('=')[0].strip()[:64] if '=' in line else '?' for line in lines
+            if line and not line.startswith(('#', ';')) and line not in kept]
+    if left:
+        print(f'[acme] lignes de {previous} non reprises : {ascii(left)}', file=sys.stderr)
+    temporary = f'.acme-{secrets.token_hex(16)}'
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as output:
+            output.writelines(line + '\n' for line in kept)
+            output.flush()
+            os.fsync(output.fileno())
+        os.rename(temporary, 'acme.env', src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+    print(f'[acme] réglages de {previous} repris dans le dossier natif')
+
+
 def ensure_http_tree(root, relative):
     parts = relative.split('/')
     if (not parts or any(not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+\-]{0,99}', p)
@@ -197,6 +250,12 @@ if __name__ == '__main__':
             ensure_tls(sys.argv[2])
         elif sys.argv[1] == 'docker-tls' and len(sys.argv) == 3 and sys.argv[2] == '/var/lib/pxe-tools-tls':
             migrate_docker_tls(sys.argv[2], '/var/lib/pxe-tools/tls')
+        elif sys.argv[1] == 'acme' and len(sys.argv) == 4:
+            directory = guard.trusted_directory(sys.argv[2])
+            try:
+                migrate_acme(directory, sys.argv[3])
+            finally:
+                os.close(directory)
         elif sys.argv[1] == 'http-tree' and len(sys.argv) == 4:
             ensure_http_tree(sys.argv[2], sys.argv[3])
         else:
