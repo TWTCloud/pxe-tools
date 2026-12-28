@@ -225,6 +225,46 @@ async fn export_sans_secret() {
 }
 
 #[tokio::test]
+async fn la_configuration_json_suit_le_contrat_de_l_export() {
+    let bench = bench();
+    seed(
+        &bench,
+        "UPDATE presets SET ansible_role='baseline' WHERE id=2;",
+    );
+    for user in [EDITOR, ROOT] {
+        let reply = bench
+            .send("GET", "/presets/2.json", &bench.cookie(user), "")
+            .await;
+        assert_eq!(reply.status, 200);
+        let config: Value = serde_json::from_str(&reply.body).unwrap();
+        let export = get(&bench, user, "/admin/api/presets/2/export").await;
+        assert!(
+            config == export,
+            "Les deux adresses suivent le même contrat JSON."
+        );
+    }
+}
+
+#[tokio::test]
+async fn la_configuration_json_decrit_le_modele() {
+    let bench = bench();
+    let reply = bench
+        .send("GET", "/presets/2.json", &bench.cookie(EDITOR), "")
+        .await;
+    assert_eq!(reply.status, 200);
+    let config: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(config["name"], "Libre");
+    assert_eq!(config["distro"], "ubuntu");
+    assert!(reply.headers.contains("content-type: application/json"));
+    assert!(reply.headers.contains("cache-control: no-store"));
+
+    let refused = bench
+        .send("GET", "/presets/2.json", &bench.cookie(READER), "")
+        .await;
+    assert_eq!(refused.status, 403);
+}
+
+#[tokio::test]
 async fn import_de_meme_nom_met_a_jour() {
     let bench = bench();
     seed(&bench, r#"UPDATE presets SET ansible_role='baseline',
@@ -259,6 +299,36 @@ async fn import_de_meme_nom_met_a_jour() {
     let new = json!({"preset": file, "password": "mot-de-passe-fictif"}).to_string();
     let created = answered(&send(&bench, EDITOR, "POST", path, &new).await, 201);
     assert_eq!(created["replaced"], false);
+}
+
+#[tokio::test]
+async fn la_page_d_import_garde_ce_que_l_export_retire() {
+    let bench = bench();
+    seed(&bench, r#"UPDATE presets SET based_on_machine_id=1,ansible_role='baseline',ansible_extra_vars='{"site":"demo"}',
+        advanced_config_json='{"mirror":{"proxy":"http://nom:secret-fictif@proxy.example:3128"}}' WHERE id=1;"#);
+    for user in [EDITOR, ROOT] {
+        let mut file = get(&bench, user, "/presets/1.json").await;
+        file["description"] = user.into();
+        let form = form_urlencoded::Serializer::new(String::new())
+            .append_pair("preset_json_raw", &file.to_string())
+            .finish();
+        let headers = format!(
+            "{}Content-Type: application/x-www-form-urlencoded\r\n{ORIGIN}",
+            bench.cookie(user)
+        );
+        let imported = bench.send("POST", "/presets/import", &headers, &form).await;
+        assert_eq!(imported.status, 303, "{}", imported.body);
+        assert_eq!(stored(&bench, "description", 1).as_deref(), Some(user));
+        assert_eq!(stored(&bench, "admin_user_pwhash", 1).as_deref(), Some("empreinte-fictive"));
+        assert_eq!(stored(&bench, "admin_user_password_cipher", 1).as_deref(), Some("chiffre-fictif"));
+        assert_eq!(stored(&bench, "ansible_role", 1).as_deref(), Some("baseline"));
+        assert!(stored(&bench, "ansible_extra_vars", 1).unwrap().contains("demo"));
+        let reference: Option<i64> = bench.database.open()
+            .query_row("SELECT based_on_machine_id FROM presets WHERE id=1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(reference, Some(1));
+        assert!(stored(&bench, "advanced_config_json", 1).unwrap().contains("secret-fictif"));
+    }
 }
 
 #[tokio::test]

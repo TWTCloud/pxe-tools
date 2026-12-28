@@ -273,7 +273,7 @@ const OPERATIONS: Record<string, string> = {
   "remote.add": "Serveur distant ajouté", "remote.prepare": "Serveur distant préparé", "remote.trust": "Identité du serveur acceptée",
   "remote.identity_declared": "Identité déclarée par le serveur", "remote.identity_changed": "Empreinte différente, serveur bloqué",
   "remote.first_contact": "Première empreinte retenue", "remote.verify": "Vérification demandée", "remote.run": "Playbook lancé",
-  "remote.remove": "Serveur distant retiré",
+  "remote.remove": "Serveur distant retiré", "remote.renew_key": "Clé des serveurs distants remplacée",
 };
 
 function Journal() {

@@ -3,8 +3,8 @@
 use super::{
     access::{self, Permission},
     auth_proxy::TrustedProxies,
-    bytes,
-    oidc::{self, Purpose, SignIn},
+    bytes, groups,
+    oidc::{self, Purpose, SignIn, SignInFlow},
     plain,
     sessions::{self, Sessions},
     single,
@@ -19,12 +19,13 @@ use hyper::{
     http::request::Parts,
     Response, StatusCode,
 };
-use rusqlite::{params, Connection, OpenFlags};
+use one_auth::Identity as ProviderIdentity;
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::{Duration, Instant},
 };
 use tokio::{sync::Semaphore, task};
@@ -118,6 +119,39 @@ pub(super) enum Action {
 }
 
 impl Action {
+    fn follows_media_import(&self, db: &Connection) -> rusqlite::Result<bool> {
+        match self {
+            Self::Jobs(view) => view.is_media_import(db),
+            Self::ApiJobs(route) => route.is_media_import(db),
+            _ => Ok(false),
+        }
+    }
+
+    fn changes_rights(&self) -> bool {
+        match self {
+            Self::Users(form) | Self::Profile(form) => form.is_some(),
+            Self::ApiAccounts(_) => true,
+            _ => false,
+        }
+    }
+
+    fn acts_on_devices(&self) -> bool {
+        matches!(
+            self,
+            Self::Device(..)
+                | Self::Linux(..)
+                | Self::WindowsTarget(..)
+                | Self::Bulk(..)
+                | Self::ApiDeviceActions(_)
+                | Self::ApiInstall(..)
+                | Self::ApiAnsible(_)
+                | Self::Activity(..)
+                | Self::ApiActivity(..)
+                | Self::Jobs(_)
+                | Self::ApiJobs(_)
+        )
+    }
+
     fn permission(&self, method: &hyper::Method) -> Option<Permission> {
         use super::{
             activity::View as Activity, devices::bulk::Route as Bulk, jobs::View as Job,
@@ -234,6 +268,9 @@ pub(super) struct Console {
     proxies: TrustedProxies,
     pub(super) sessions: Sessions,
     pub(super) sign_in: Arc<SignIn>,
+    /// Pris en lecture du contrôle du droit à la fin d’une action sur un appareil, et en écriture
+    /// pour changer un compte : une action acceptée l’est toujours avec les droits du moment.
+    pub(super) rights: Arc<RwLock<()>>,
 }
 
 impl Console {
@@ -246,6 +283,7 @@ impl Console {
             proxies: TrustedProxies::from_environment(),
             sessions: Sessions::from_environment(),
             sign_in: Arc::new(SignIn::from_environment()),
+            rights: Arc::default(),
         }
     }
 
@@ -259,6 +297,7 @@ impl Console {
             proxies: TrustedProxies::from_environment(),
             sessions,
             sign_in: Arc::new(sign_in),
+            rights: Arc::default(),
         }
     }
 
@@ -432,7 +471,10 @@ impl Console {
             .map(|(_, value)| sessions::local_next(&value).to_owned())
             .filter(|next| !next.starts_with(oidc::LOGIN_PREFIX) && !next.starts_with(oidc::LINK_PREFIX))
             .unwrap_or_else(|| "/admin/".into());
-        self.sign_in.start(provider, origin, Purpose::SignIn { next }).await
+        let flow = SignInFlow::new(next, origin.to_owned());
+        self.sign_in
+            .start(provider, origin, Purpose::SignIn(flow))
+            .await
     }
 
     /// `POST /admin/profile/oidc/{provider}`, from Mon profil: links the provider's identity to the
@@ -540,47 +582,26 @@ impl Console {
             Ok(finished) => finished,
             Err(reply) => return reply,
         };
-        let Ok(_permit) = self.jobs.try_acquire() else {
-            return oidc::failure("busy", StatusCode::SERVICE_UNAVAILABLE, "La console est occupée. Recommencez la connexion.");
+        let Ok(permit) = self.jobs.try_acquire() else {
+            return oidc::failure(
+                "busy",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "La console est occupée. Recommencez la connexion.",
+            );
         };
         let config = config.to_owned();
         let sessions = self.sessions.clone();
         let sign_in = self.sign_in.clone();
+        let rights = self.rights.clone();
         let result = task::spawn_blocking(move || {
+            // La connexion met à jour les droits tirés des groupes.
+            let _changing = rights.write().unwrap_or_else(PoisonError::into_inner);
             let db_path = configured_database(&config)?;
             let mut db = connect(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE).ok()?;
             match purpose {
-                Purpose::SignIn { next } => Some(match oidc::linked_account(&db, &identity).ok()? {
-                    oidc::Linked::Active { username, hash, epoch } => {
-                        if let Some(groups) = &groups {
-                            super::groups::sync(&mut db, &identity, groups, &sign_in).ok()?;
-                        }
-                        if !touch_login(&db, &username, &hash, epoch).ok()? {
-                            return Some(oidc::failure(
-                                "changed",
-                                StatusCode::CONFLICT,
-                                "Le compte a changé pendant la connexion. Recommencez.",
-                            ));
-                        }
-                        let (token, next) =
-                            open_session(&db, &db_path, &sessions, username, &hash, epoch, &next, None)?;
-                        let mut reply = ui::guest_continue(
-                            "Connexion",
-                            "<p>Connexion réussie.</p>",
-                            &next,
-                        );
-                        reply.extensions_mut().insert(oidc::Outcome::Opened(next));
-                        sessions::set_cookie(&mut reply, &token);
-                        oidc::forget_pending(&mut reply);
-                        reply
-                    }
-                    oidc::Linked::Disabled => oidc::failure(
-                        "disabled",
-                        StatusCode::FORBIDDEN,
-                        "Le compte PXE Tools lié à cette identité est désactivé.",
-                    ),
-                    oidc::Linked::Unknown { code } => oidc::unknown(&code),
-                }),
+                Purpose::SignIn(flow) => finish_oidc_sign_in(
+                    &mut db, &db_path, &sessions, &sign_in, flow, identity, groups,
+                ),
                 Purpose::Link {
                     user_id,
                     epoch,
@@ -591,28 +612,25 @@ impl Console {
                         sessions.check(&db, &session, false).ok()?,
                         sessions::SessionAccess::Active { .. }
                     ) {
-                        return Some(oidc::failure(
+                        return Some(OidcStep::Reply(oidc::failure(
                             "expired",
                             StatusCode::CONFLICT,
                             "Votre session PXE Tools a pris fin pendant la liaison. Reconnectez-vous puis recommencez.",
-                        ));
+                        )));
                     }
-                    let notice = match oidc::link_signed_in(&mut db, &identity, user_id, epoch).ok()? {
+                    let notice = match oidc::link_signed_in(
+                        &mut db, identity, groups, &sign_in, user_id, epoch,
+                    ).ok()? {
                         oidc::ProfileLink::AccountChanged => {
-                            return Some(oidc::failure(
+                            return Some(OidcStep::Reply(oidc::failure(
                                 "changed",
                                 StatusCode::CONFLICT,
                                 "Votre compte a changé pendant la liaison. Reconnectez-vous puis recommencez.",
-                            ))
+                            )))
                         }
                         oidc::ProfileLink::LastBreakGlass => "last-break-glass",
                         oidc::ProfileLink::Done(oidc::Link::LinkedElsewhere) => "linked-elsewhere",
-                        oidc::ProfileLink::Done(_) => {
-                            if let Some(groups) = &groups {
-                                super::groups::sync(&mut db, &identity, groups, &sign_in).ok()?;
-                            }
-                            "linked"
-                        }
+                        oidc::ProfileLink::Done(_) => "linked",
                     };
                     let mut reply = ui::guest_continue(
                         "Mon profil",
@@ -620,12 +638,22 @@ impl Console {
                         &identity_return(app, notice),
                     );
                     oidc::forget_pending(&mut reply);
-                    Some(reply)
+                    Some(OidcStep::Reply(reply))
                 }
             }
         })
         .await;
-        result.ok().flatten().unwrap_or_else(|| busy(auth_unavailable()))
+        drop(permit);
+        match result.ok().flatten() {
+            Some(OidcStep::Reply(reply)) => reply,
+            Some(OidcStep::Confirm(provider, flow)) => {
+                let origin = flow.origin.clone();
+                self.sign_in
+                    .start(&provider, &origin, Purpose::SignIn(flow))
+                    .await
+            }
+            None => busy(auth_unavailable()),
+        }
     }
 
     pub(super) async fn logout(&self, headers: &hyper::HeaderMap) -> Reply {
@@ -726,7 +754,13 @@ impl Console {
             .get(ACCEPT)
             .is_some_and(|value| value == "application/json");
         let sign_in = self.sign_in.clone();
+        let rights = self.rights.clone();
         let reply = task::spawn_blocking(move || {
+            let writes = !matches!(method, hyper::Method::GET | hyper::Method::HEAD);
+            let _changing = (writes && action.changes_rights())
+                .then(|| rights.write().unwrap_or_else(PoisonError::into_inner));
+            let _acting = (writes && action.acts_on_devices())
+                .then(|| rights.read().unwrap_or_else(PoisonError::into_inner));
             let mut authenticated = false;
             let mut session_ended = None;
             let reply = (|| {
@@ -773,7 +807,7 @@ impl Console {
                     .permission(&method)
                     .is_some_and(|permission| !account.allows(permission))
                     && !(account.allows(Permission::ImagesEdit)
-                        && matches!(&action, Action::Jobs(view) if view.is_media_import(&db).unwrap_or(false)))
+                        && action.follows_media_import(&db).unwrap_or(false))
                 {
                     return Some(if path.starts_with("/api/") {
                         access::denied()
@@ -1065,6 +1099,90 @@ fn touch_login(db: &Connection, username: &str, hash: &str, epoch: i64) -> rusql
          AND COALESCE(managed_password_hash,password_hash)=?2 AND session_epoch=?3 AND enabled=1 AND external=0",
         params![username, hash, epoch],
     )? == 1)
+}
+
+pub(super) enum OidcStep {
+    Reply(Reply),
+    Confirm(String, SignInFlow),
+}
+
+pub(super) fn finish_oidc_sign_in(
+    db: &mut Connection,
+    db_path: &Path,
+    sessions: &Sessions,
+    sign_in: &SignIn,
+    mut flow: SignInFlow,
+    identity: ProviderIdentity,
+    confirmed: Option<Vec<String>>,
+) -> Option<OidcStep> {
+    let reply = |reply| Some(OidcStep::Reply(reply));
+    let changed = || {
+        reply(oidc::failure(
+            "changed",
+            StatusCode::CONFLICT,
+            "Le compte a changé pendant la connexion. Recommencez.",
+        ))
+    };
+    let confirmation = |issuer: &str| {
+        sign_in
+            .group_providers()
+            .find(|(provider, _)| provider.issued(issuer))
+            .map(|(provider, _)| provider.name.clone())
+    };
+    if !flow.accepts(&identity, confirmed.is_some()) {
+        if let Some(provider) = flow.retry(&identity).and_then(confirmation) {
+            return Some(OidcStep::Confirm(provider, flow));
+        }
+        return reply(oidc::failure(
+            "expired",
+            StatusCode::BAD_REQUEST,
+            "La confirmation des groupes est invalide ou a expiré. Recommencez la connexion.",
+        ));
+    }
+
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .ok()?;
+    let (id, username, hash, epoch) = match oidc::linked_account(&tx, &identity).ok()? {
+        oidc::Linked::Active {
+            id,
+            username,
+            hash,
+            epoch,
+        } => (id, username, hash, epoch),
+        oidc::Linked::Disabled => {
+            return reply(oidc::failure(
+                "disabled",
+                StatusCode::FORBIDDEN,
+                "Le compte PXE Tools lié à cette identité est désactivé.",
+            ))
+        }
+        oidc::Linked::Unknown { code } => {
+            tx.commit().ok()?;
+            return reply(oidc::unknown(&code));
+        }
+    };
+    if !flow.confirm((id, epoch), identity, confirmed) {
+        return changed();
+    }
+    if let Some(issuer) = flow.next_issuer(groups::sources(&tx, id, sign_in).ok()?) {
+        let provider = confirmation(issuer)?;
+        return Some(OidcStep::Confirm(provider, flow));
+    }
+    groups::sync(&tx, id, &username, &flow.confirmed, sign_in).ok()?;
+    if !touch_login(&tx, &username, &hash, epoch).ok()? {
+        return changed();
+    }
+    tx.commit().ok()?;
+
+    let (token, next) = open_session(
+        db, db_path, sessions, username, &hash, epoch, &flow.next, None,
+    )?;
+    let mut opened = ui::guest_continue("Connexion", "<p>Connexion réussie.</p>", &next);
+    opened.extensions_mut().insert(oidc::Outcome::Opened(next));
+    sessions::set_cookie(&mut opened, &token);
+    oidc::forget_pending(&mut opened);
+    reply(opened)
 }
 
 /// Opens the usual browser session, whatever proved the identity, and gives its token and the

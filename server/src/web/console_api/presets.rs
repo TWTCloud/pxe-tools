@@ -7,6 +7,8 @@
 mod tests;
 mod transfer;
 
+pub(in crate::web) use transfer::{export, store};
+
 use super::{
     device_actions::read, devices::device_id, error, method_not_allowed, not_found,
 };
@@ -163,7 +165,7 @@ impl Route {
             },
             Self::SaveDeployment(id, Some(settings)) => save_deployment(path, *id, settings, inventory),
             Self::Import(Some(upload)) => transfer::import(path, upload, ansible),
-            Self::Export(id) => transfer::export(db, *id, ansible),
+            Self::Export(id) => export(db, *id, ansible),
             Self::Pull => synchronize(path, |tx| {
                 Ok(Ok(pages::pull_job(tx)?))
             }),

@@ -8,7 +8,7 @@ En mode Authentik, un administrateur connecté via le proxy de confiance peut ac
 
 Avec un fournisseur OpenID Connect (Keycloak, Authentik, Authelia, Cloudflare Access), chaque personne se connecte à un compte local lié à son identité. Une personne inconnue reçoit un code de liaison qu’un administrateur saisit dans **Comptes et droits** ; un administrateur avec mot de passe et sans identité liée reste toujours disponible comme compte de secours. Voir le [guide de connexion OpenID Connect](connexion-oidc.md).
 
-La désactivation d’un compte local ou la réinitialisation de son mot de passe invalide ses sessions et révoque ses jetons. La désactivation d’un compte Authentik bloque son accès à la console et révoque également ses jetons. Les retraits de droits restreignent immédiatement les jetons déjà délivrés. Pour revenir à une version antérieure de PXE Tools, restaurez d’abord une sauvegarde antérieure à la mise à niveau, y compris la configuration Authentik.
+La désactivation d’un compte local ou la réinitialisation de son mot de passe invalide ses sessions et révoque ses jetons. La désactivation d’un compte Authentik bloque son accès à la console et révoque également ses jetons. Les retraits de droits restreignent immédiatement les jetons déjà délivrés. Une opération déjà acceptée n’est pas annulée : une installation ou un effacement en attente aura lieu au prochain démarrage de l’appareil. Une installation programmée peut être annulée depuis son suivi. Pour revenir à une version antérieure de PXE Tools, restaurez d’abord une sauvegarde antérieure à la mise à niveau, y compris la configuration Authentik.
 
 ## Comptes de service
 

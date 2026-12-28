@@ -68,8 +68,10 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     })
 }
 
-fn blob(public: &str) -> &str {
-    public.split(' ').nth(1).unwrap_or_default()
+/// Le corps de chaque clé que PXE Tools a pu poser, séparés par une espace.
+fn blobs(db: &Connection) -> rusqlite::Result<String> {
+    let issued = key::issued(db)?;
+    Ok(issued.lines().filter_map(|key| key.split(' ').nth(1)).collect::<Vec<_>>().join(" "))
 }
 
 pub(super) fn command(
@@ -96,7 +98,7 @@ pub(super) fn command(
         &[
             ("ACCOUNT", &host.account),
             ("ENTRY", &entry),
-            ("BLOB", blob(&public)),
+            ("BLOBS", &blobs(db)?),
             ("HOST", &host.id.to_string()),
             ("LINE", LINE),
             ("CODE", &code),
@@ -106,10 +108,7 @@ pub(super) fn command(
 }
 
 pub(super) fn revocation(db: &Connection, host: &Host) -> Outcome<String> {
-    Ok(pasted(&fill(
-        REVOKE,
-        &[("ACCOUNT", &host.account), ("BLOB", blob(&key::public(db)?))],
-    )))
+    Ok(pasted(&fill(REVOKE, &[("ACCOUNT", &host.account), ("BLOBS", &blobs(db)?)])))
 }
 
 #[cfg(test)]

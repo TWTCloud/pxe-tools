@@ -62,6 +62,7 @@ echo '::endgroup::'
 
 echo '::group::Debian preseed, signed bootloaders and disk guards'
 python3 tests/unit/test_preseed_install_invariants.py
+python3 -B tests/unit/test_server_debian_disk_guard.py
 php tests/unit/test_ansible_target_user.php
 python3 tests/unit/test_ansible_target_user.py
 python3 tests/unit/test_ansible_vault_source.py
@@ -81,6 +82,7 @@ python3 tests/unit/test_windows_boot_network.py
 python3 tests/unit/test_disk_guard.py
 python3 tests/unit/test_esp_sync.py
 python3 tests/unit/test_rpm_package.py
+python3 tests/unit/test_remote_ssh_packaging.py
 python3 tests/unit/test_collect_rust_notices.py
 echo '::endgroup::'
 

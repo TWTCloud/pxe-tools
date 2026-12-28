@@ -265,6 +265,45 @@ fn a_server_is_driven_from_the_command_line() {
 }
 
 #[test]
+fn renewing_the_key_asks_to_prepare_every_server_again() {
+    let mut db = setup();
+    refusal(command(&mut db, &["renew-key"]));
+    for (name, address) in [("vps-1", "192.0.2.10"), ("vps-2", "192.0.2.11")] {
+        command(&mut db, &["add", name, "--address", address, "--playbook", "site"]).unwrap();
+        command(&mut db, &["trust", name, "--fingerprint", &key::fingerprint(&host_key(1)).unwrap()]).unwrap();
+    }
+    db.execute("UPDATE remote_hosts SET state=CASE name WHEN 'vps-1' THEN 'ready' ELSE 'blocked' END", []).unwrap();
+    let old = command(&mut db, &["public-key"]).unwrap();
+    let sealed = setting(&db, key::PRIVATE).unwrap();
+
+    command(&mut db, &["run", "vps-1"]).unwrap();
+    assert!(refusal(command(&mut db, &["renew-key"])).contains("vps-1"));
+    assert_eq!(command(&mut db, &["public-key"]).unwrap(), old);
+    db.execute("UPDATE init_jobs SET status='success'", []).unwrap();
+
+    let shown = command(&mut db, &["renew-key"]).unwrap();
+    let second_key = command(&mut db, &["public-key"]).unwrap();
+    assert_ne!(second_key, old);
+    assert_ne!(setting(&db, key::PRIVATE).unwrap(), sealed);
+    assert!(!shown.contains("PRIVATE"), "{shown}");
+    assert!(shown.contains("remote prepare vps-1") && shown.contains("remote prepare vps-2"), "{shown}");
+    refusal(command(&mut db, &["run", "vps-1"]));
+    let (first, second) = (find(&db, "vps-1").unwrap(), find(&db, "vps-2").unwrap());
+    assert_eq!((first.state.as_str(), second.state.as_str()), ("unverified", "blocked"));
+    assert_eq!(first.fingerprint, key::fingerprint(&host_key(1)), "the server keeps its identity");
+    command(&mut db, &["renew-key"]).unwrap();
+    let third_key = command(&mut db, &["public-key"]).unwrap();
+    let prepared = command(&mut db, &["prepare", "vps-1"]).unwrap();
+    assert!(prepared.contains(&format!("entry='{}'", third_key.trim_end())), "{prepared}");
+    let removed = command(&mut db, &["remove", "vps-1"]).unwrap();
+    for issued in [&old, &second_key, &third_key] {
+        let blob = issued.split(' ').nth(1).unwrap();
+        assert!(prepared.contains(blob) && removed.contains(blob), "{issued}");
+    }
+    assert_eq!(events(&db).iter().filter(|event| *event == "local:admin remote.renew_key").count(), 2);
+}
+
+#[test]
 fn the_shell_computes_the_same_proof() {
     let key = host_key(3);
     let script = "inner=$(printf '%s' \"$1:$2\" | shasum -a 256); printf '%s' \"$1:${inner%% *}\" | shasum -a 256";
@@ -340,5 +379,12 @@ fn the_pasted_command_installs_the_key_and_declares_the_host_key() {
     let shown = run(&prepare().unwrap_or_else(|_| panic!("command")));
     let line = shown.lines().find(|line| line.starts_with("pxe-identity ")).unwrap();
     trust(&db, &host, &Identity::Line(line.into()), "local:admin").unwrap();
+
+    // Une clé remplacée laisse sa place à la nouvelle, sans toucher à celles des autres.
+    renew_key(&db, "local:admin").unwrap_or_else(|_| panic!("renewal"));
+    run(&prepare().unwrap_or_else(|_| panic!("command")));
+    let renewed = key::public(&db).unwrap();
+    assert_ne!(renewed, public);
+    assert_eq!(fs::read_to_string(&keys).unwrap(), format!("ssh-ed25519 AAAAother someone\n{renewed}\n"));
     fs::remove_dir_all(&root).unwrap();
 }

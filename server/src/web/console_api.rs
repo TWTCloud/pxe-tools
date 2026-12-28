@@ -392,6 +392,10 @@ mod tests {
             }
         }
 
+        pub(super) fn rights(&self) -> Arc<std::sync::RwLock<()>> {
+            self.site.admin.rights.clone()
+        }
+
         pub(super) fn http_root(&self) -> std::path::PathBuf {
             self.site.assets.http_root().to_owned()
         }

@@ -2051,7 +2051,12 @@ def remote_session(job: dict):
     host = dict(row)
     if host["state"] == "blocked":
         raise RemoteRefused("Serveur bloqué : son empreinte a changé et attend la décision d’un administrateur.")
-    uid, gid, options = ansible_execution_identity()
+    uid, gid, options = ansible_execution_identity(remote_hosts.ACCOUNT)
+    for name in ("ansible", "pxe-tools-ansible"):
+        with suppress(KeyError):
+            ordinary = pwd.getpwnam(name)
+            if uid == ordinary.pw_uid or gid == ordinary.pw_gid:
+                raise RemoteRefused("Le compte SSH des serveurs distants doit avoir son propre UID et son propre groupe.")
     try:
         accepted, host_key = remote_hosts.accepted_key(host, options)
     except remote_hosts.HostKeyChanged as error:
@@ -2075,7 +2080,7 @@ def remote_session(job: dict):
                        (host["identity_by"], "remote.first_contact", f"{host['name']} · {accepted}"))
         host["fingerprint"] = accepted
     from crypto import decrypt
-    with remote_hosts.session(host, host_key, decrypt(db_setting("remote_ssh_key")), uid, gid) as opened:
+    with remote_hosts.session(host, host_key, decrypt(db_setting("remote_ssh_key")), uid, gid, options) as opened:
         yield opened
 
 
@@ -2086,7 +2091,7 @@ def run_remote_verify_job(job: dict) -> None:
     try:
         with remote_session(job) as opened:
             host = opened.host
-            checks = remote_hosts.probe(opened, ansible_execution_identity()[2])
+            checks = remote_hosts.probe(opened)
         problem = remote_hosts.missing(checks)
     except remote_hosts.Unreachable as error:
         host, checks, problem = None, {"detail": str(error)}, str(error)
@@ -2210,9 +2215,9 @@ def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: s
     if approved is not None:
         extra_vars = executed_variables(extra_vars)
     if remote and (extra_vars or "").strip():
-        extra_vars = "@" + remote.variables_file(extra_vars)
+        extra_vars = "@" + remote.variables_file(extra_vars, ansible_gid)
     cmd, display_cmd = playbook_command(ansible_executable, playbook_relpath, hostname, target_user, extra_vars,
-                                        remote.key if remote else None)
+                                        remote=remote is not None)
     if remote:
         # Last, and as an extra variable: neither the repository nor the variables above replace it.
         host_key_control = ["-e", json.dumps(remote.ansible_ssh)]
@@ -2241,6 +2246,7 @@ def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: s
             if approved is not None:
                 execution_env = approved_environment(execution_env, execution_dir)
             if remote:
+                remote.prepare_ansible(ansible_gid)
                 execution_env["ANSIBLE_INVENTORY"] = ",".join([
                     *configured_inventories(ansible_executable, execution_dir, execution_env, ansible_options),
                     remote.inventory])
@@ -2251,13 +2257,11 @@ def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: s
                 raise TargetRefused(f"Le dépôt Ansible redéfinit {', '.join(diverted)} pour {hostname} : "
                                     "la connexion ne suivrait plus la fiche du serveur.")
             _log(f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
-            returncode = run_limited_playbook(
-                cmd, _log_live, cwd=execution_dir,
-                env=target_receipt_env(execution_env, hostname, receipt,
-                                       ansible_executable, execution_dir, ansible_options),
-                pass_fds=(vault_fd, receipt),
-                **ansible_options,
-            )
+            execution_env = target_receipt_env(execution_env, hostname, receipt,
+                                               ansible_executable, execution_dir, ansible_options)
+            with remote.transport(ansible_gid) if remote else nullcontext():
+                returncode = run_limited_playbook(cmd, _log_live, cwd=execution_dir, env=execution_env,
+                                                  pass_fds=(vault_fd, receipt), **ansible_options)
             untouched = target_untouched(hostname, receipt) if returncode == 0 else None
     except VaultLocked:
         update_init_job(job_id, status="pending", updated_at=now())
@@ -2513,7 +2517,7 @@ def git_pull_workdir(log_callback) -> tuple[bool, str]:
 
 
 def playbook_command(executable: str, playbook: str, hostname: str, target_user: str,
-                     extra_vars: str | None, private_key: str | None = None) -> tuple[list[str], list[str]]:
+                     extra_vars: str | None, *, remote: bool = False) -> tuple[list[str], list[str]]:
     """The command of an installation and of its redeploy, with the copy fit for the logs."""
     # -u ne sert que de défaut : un ansible_user de l'inventaire reste prioritaire.
     cmd = [executable, playbook, "--limit", hostname, "-u", target_user]
@@ -2521,8 +2525,8 @@ def playbook_command(executable: str, playbook: str, hostname: str, target_user:
     # qui s'expanse en /root/.ssh/... car le worker tourne en root, alors que la clé
     # est dans /home/ansible/.ssh/...). La CLI ansible-playbook a priorité sur les
     # group_vars/host_vars, contrairement à la var d'env ANSIBLE_PRIVATE_KEY_FILE.
-    ansible_key = private_key or os.path.join(ansible_home(), ".ssh", "ansible_automation")
-    if os.path.exists(ansible_key):
+    ansible_key = os.path.join(ansible_home(), ".ssh", "ansible_automation")
+    if not remote and os.path.exists(ansible_key):
         cmd += ["--private-key", ansible_key]
     extra = (extra_vars or "").strip()
     if not extra:

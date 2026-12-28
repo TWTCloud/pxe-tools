@@ -4,6 +4,8 @@
 # VM : installe ou démarre un système, essai à faire sur une vraie machine.
 # SELinux exige le noyau d'un système installé, un conteneur ne peut pas le prouver.
 vm     tests/integration/test_el10_selinux.sh
+# Sert de banc à l'installateur Debian : binaire, preseed et initrd de la machine d'essai.
+vm     tests/integration/test_server_partman_debconf_refusal.py
 
 # Périmé : ancienne console PHP, absente des paquets et de l'image livrés.
 perime tests/unit/test_theme.cjs

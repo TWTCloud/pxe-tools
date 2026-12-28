@@ -3,8 +3,8 @@
 //! `pxe-tools remote …` : commander un serveur distant sans la console.
 
 use super::{
-    add, find, history, list, prepare, provision, remove, trust, verify, ErrorBox, Failure, Host, Identity,
-    NewHost, Outcome,
+    add, find, history, list, prepare, provision, remove, renew_key, trust, verify, ErrorBox, Failure, Host,
+    Identity, NewHost, Outcome,
 };
 use crate::{configured_database, connect, web};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -30,6 +30,7 @@ Usage : pxe-tools remote COMMANDE
   log NOM [TÂCHE]           le journal de la dernière, ou de celle indiquée
   remove NOM                retire la fiche et affiche la commande de nettoyage du serveur
   public-key                la clé publique de PXE Tools pour les serveurs distants
+  renew-key                 remplace cette clé ; chaque serveur est alors à préparer de nouveau
   vault                     lit le mot de passe Vault sur l’entrée standard
 
 Les variables et le mot de passe entrent par l’entrée standard, jamais en argument :
@@ -192,6 +193,17 @@ pub(super) fn execute(
             key if key.is_empty() => return Err("La clé est créée à l’ajout du premier serveur distant.".into()),
             key => format!("{key}\n"),
         },
+        "renew-key" => {
+            renew_key(&tx, actor)?;
+            let mut shown = String::from(
+                "Clé remplacée. Préparez de nouveau chaque serveur : l’ancienne clé y reste autorisée jusque-là.\n\
+                 Reprenez les options --from, --console ou --no-console de la première préparation.\n\n",
+            );
+            for host in list(&tx)? {
+                shown += &format!("sudo pxe-tools remote prepare {}\n", host.name);
+            }
+            shown
+        }
         "add" => {
             let identity = arguments.identity()?;
             let port = arguments.take("--port").unwrap_or_else(|| "22".into());

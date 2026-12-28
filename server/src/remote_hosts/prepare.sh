@@ -5,7 +5,7 @@ set -eu
 umask 077
 account=@ACCOUNT@
 entry=@ENTRY@
-blob=@BLOB@
+blobs=@BLOBS@
 host=@HOST@
 code=@CODE@
 console=@CONSOLE@
@@ -29,17 +29,17 @@ else
     usermod --password '*' "$account"
 fi
 
-# Clé publique. Écrite par le compte lui-même : root ne suit pas des chemins que ce compte contrôle.
-printf '%s\n%s\n' "$blob" "$entry" | su -s /bin/sh -c '
+# Clé publique, à la place de celles que PXE Tools a posées avant. Écrite par le compte lui-même : root ne suit pas des chemins que ce compte contrôle.
+printf '%s\n%s\n' "$blobs" "$entry" | su -s /bin/sh -c '
     set -eu
     umask 077
-    IFS= read -r blob
+    IFS= read -r blobs
     IFS= read -r entry
     mkdir -p "$HOME/.ssh"
     chmod 700 "$HOME/.ssh"
     cd "$HOME/.ssh"
     draft=$(mktemp ./authorized_keys.XXXXXX)
-    [ ! -e authorized_keys ] || grep -vF -e "$blob" authorized_keys > "$draft" || [ $? = 1 ]
+    [ ! -e authorized_keys ] || grep -vF -e "$(printf %s "$blobs" | tr " " "\n")" authorized_keys > "$draft" || [ $? = 1 ]
     printf "%s\n" "$entry" >> "$draft"
     mv -f "$draft" authorized_keys
 ' "$account" || fail "la clé n’a pas pu être ajoutée au compte « $account »."

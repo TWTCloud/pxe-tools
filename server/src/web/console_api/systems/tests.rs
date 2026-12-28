@@ -159,6 +159,7 @@ async fn liste_reunit_les_sources() {
     assert_eq!(list["active"], true);
     assert_eq!(list["images"].as_array().unwrap().len(), 4);
     assert_eq!(list["preparations"][0]["job"], "6");
+    assert_eq!(list["preparations"][0]["followable"], false);
 
     // Un compte qui ne peut que consulter ne se voit proposer aucune action.
     let read_only = get(&bench, ATELIER, "/admin/api/systems").await;

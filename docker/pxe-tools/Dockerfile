@@ -197,7 +197,9 @@ ARG ANSIBLE_GID=1001
 RUN groupadd -g "${ANSIBLE_GID}" ansible \
     && useradd -m -u "${ANSIBLE_UID}" -g ansible -s /bin/bash ansible \
     && mkdir -p /home/ansible/.ssh /home/ansible/ansible \
-    && chown -R ansible:ansible /home/ansible
+    && chown -R ansible:ansible /home/ansible \
+    && useradd --system --user-group --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin --comment 'PXE Tools remote SSH' pxe-tools-remote
 
 # Ports déclaratifs. Compose utilise directement le réseau de l’hôte.
 EXPOSE 80 67/udp 69/udp 4011/udp

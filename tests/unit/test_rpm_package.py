@@ -35,6 +35,7 @@ class RpmPackage(unittest.TestCase):
             payload = Path(re.search(r'^cp -a "(.+)/\." "%\{buildroot\}/"$', spec, re.M)[1])
             seen['spec'] = spec
             seen['environment'] = (payload / 'usr/lib/pxe-tools/native/default.env').read_text()
+            seen['accounts'] = (payload / 'usr/lib/sysusers.d/pxe-tools.conf').read_text()
             seen['files'] = {path.relative_to(payload).as_posix() for path in payload.rglob('*')}
             built = Path(command[command.index('--define') + 1].split(' ', 1)[1]) / 'RPMS/x86_64'
             built.mkdir(parents=True)
@@ -68,6 +69,11 @@ class RpmPackage(unittest.TestCase):
                          (ROOT / 'packaging/native/upgrade-lifecycle.py').read_text())
         self.assertIn('PXE_PACKAGE_MANAGER=dnf\nPXE_PACKAGE_VERSION=0.1.0~fixture\n', seen['environment'])
         self.assertNotIn('PXE_APT_', seen['environment'])
+        self.assertIn('u pxe-tools-remote - "PXE Tools remote SSH" /nonexistent /usr/sbin/nologin\n',
+                      seen['accounts'])
+        uninstall = spec.split('\n%preun\n', 1)[1].split('\n%postun\n', 1)[0]
+        self.assertLess(uninstall.index('systemctl stop "$unit"'),
+                        uninstall.index('/usr/lib/pxe-tools/app/remote_hosts.py purge'))
         for name in builder.APT_ONLY:
             self.assertNotIn(name, seen['files'])
         self.assertNotIn('DEBIAN', seen['files'])

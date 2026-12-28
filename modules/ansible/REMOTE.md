@@ -62,6 +62,11 @@ L’approbation des sources et des variables, la limite de durée et le contrôl
 nom s’appliquent comme pour un redéploiement. L’approbation se donne dans la
 console. Quand elle est exigée, un inventaire explicite hors du dépôt l’est aussi.
 
+Une exécution garde une seule connexion SSH, rouverte si le serveur redémarre.
+Les transferts de fichiers l’empruntent aussi et utilisent `dd` sur le serveur.
+Ansible garde chaque fichier transféré en mémoire : pour un gros fichier, préférer
+un téléchargement depuis le serveur (`get_url`). Le module `synchronize` n’est pas
+pris en charge.
 Déléguer une tâche à une autre machine par SSH n’est pas pris en charge : seule
 la clé d’hôte du serveur visé est acceptée.
 
@@ -69,10 +74,29 @@ la clé d’hôte du serveur visé est acceptée.
 
 La clé SSH des serveurs distants est distincte de celle des machines installées.
 Elle est créée au premier ajout et chiffrée dans la base ; une
-[sauvegarde](../../docs/backup-restore.md) complète la contient donc. Pendant une
-exécution, elle est déchiffrée en mémoire et le playbook peut la lire.
+[sauvegarde](../../docs/backup-restore.md) complète la contient donc. Lors d’une
+vérification ou d’une exécution, le worker la déchiffre en mémoire pour le
+compte système dédié aux connexions SSH des serveurs distants. La mise à jour
+conserve la clé déjà enregistrée.
 
 `remove` retire la fiche et affiche la commande à lancer sur le serveur pour
 retirer la clé et le droit `sudo`. Sans elle, le serveur accepte toujours la clé.
 La réinitialisation de PXE Tools efface la clé, sans toucher aux serveurs.
+
+Pour remplacer la clé :
+
+```sh
+sudo pxe-tools remote renew-key
+```
+
+La commande crée une nouvelle clé et donne la liste des serveurs à préparer de
+nouveau. Pour chacun, lancez `sudo pxe-tools remote prepare NOM` avec les mêmes
+options `--from`, `--console` ou `--no-console` que la première fois, puis collez le
+résultat sur le serveur : il pose la nouvelle clé et retire les anciennes. Jusque-là,
+le serveur accepte encore l’ancienne clé et ne reçoit plus aucun playbook.
+La commande est refusée tant qu’une tâche de serveur distant est en attente ou en cours.
+
+Les sauvegardes faites avant le remplacement contiennent l’ancienne clé. En restaurer
+une la remet en service : remplacez la clé de nouveau ensuite.
+
 Pour corriger une fiche, retirez-la puis ajoutez-la de nouveau.

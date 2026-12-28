@@ -922,6 +922,41 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_operation_leaves_no_step_running() {
+        let db = database();
+        db.execute_batch(
+            "INSERT INTO installations(id,machine_id,action_id,install_status) VALUES(1,1,7,'in_progress');
+             INSERT INTO wipes(id,machine_id,action_id,wipe_status,disks_json,wipe_mode) VALUES(1,1,7,'running','[]','quick');",
+        )
+        .unwrap();
+        ping_phase(&db, "install", 1, "late-command", "running", None).unwrap();
+        ping_phase(&db, "install", 1, "bootloader", "success", None).unwrap();
+        ping_phase(&db, "wipe", 1, "wiping", "running", None).unwrap();
+        let state = |key: &str| -> String {
+            db.query_row(
+                "SELECT status FROM task_phases WHERE phase_key=?1",
+                [key],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(state("late-command"), "running");
+        db.execute_batch("UPDATE installations SET install_status='success'")
+            .unwrap();
+        assert_eq!(state("late-command"), "unknown");
+        assert_eq!(state("bootloader"), "success");
+        assert_eq!(state("wiping"), "running");
+
+        // An installation finished by an earlier version is repaired when the schema is applied.
+        db.execute_batch("UPDATE task_phases SET status='running' WHERE phase_key='late-command'")
+            .unwrap();
+        db.execute_batch(include_str!("../../app/db/schema.sqlite.sql"))
+            .unwrap();
+        assert_eq!(state("late-command"), "unknown");
+        assert_eq!(state("wiping"), "running");
+    }
+
+    #[test]
     fn cancelling_an_installation_refreshes_bios_even_when_status_stays_configured() {
         let mut db = database();
         let tx = db.transaction().unwrap();

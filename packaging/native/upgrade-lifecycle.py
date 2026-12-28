@@ -49,6 +49,8 @@ START_ORDER = ('pxe-tools-init.service', 'pxe-tools-php.service', 'pxe-tools-ngi
 STOP_ORDER = UNITS[:2] + UNITS[2:]
 # Undelivered local queue entries can resume with the next worker. Operations
 # involving a booted client are deliberately conservative, including pending.
+# task_phases is left out on purpose: a step is what the client managed to report,
+# the operation it belongs to is read from its own table.
 BUSY = (
     ('init_jobs', "status='running'"),
     ('os_images', "status='downloading'"),
@@ -56,7 +58,6 @@ BUSY = (
     ('installations', "install_status='in_progress' OR ansible_status='running'"),
     ('wipes', "wipe_status IN ('pending','running')"),
     ('disk_tests', "job_status IN ('pending','running')"),
-    ('task_phases', "status='running'"),
     ('discoveries', "discovery_status='running'"),
     ('machines', "status IN ('installing','wiping','testing','inventorying')"),
 )
@@ -674,6 +675,8 @@ class Lifecycle:
         # A previous configure can have restored administration while keeping an
         # invalid network stopped. Re-enter the same barrier before retrying.
         self.quiesce(state, snapshot=False)
+        self.runner([sys.executable, '-I', str(self.path('/usr/lib/pxe-tools/app/remote_hosts.py')), 'purge'],
+                    check=True, timeout=30)
         state['phase'] = 'configuring'
         self.save(state)
         try:

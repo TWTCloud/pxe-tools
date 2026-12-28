@@ -713,6 +713,8 @@ fn preparations(db: &Connection) -> Result<Vec<Value>, ErrorBox> {
             "job": id.to_string(),
             "title": title,
             "source": windows.as_ref().map(|windows| windows.source.label()),
+            // Qui gère les images peut suivre cette tâche sans lire les autres journaux.
+            "followable": windows.is_some() || kind == media::REDHAT_JOB,
             "state": match status.as_str() {
                 "running" => "running",
                 "failed" => "failed",

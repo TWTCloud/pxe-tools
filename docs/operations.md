@@ -70,6 +70,11 @@ devient le canal de la console, et un canal enregistré ensuite dans la console
 reste en vigueur même si la source indique l’autre suite. La console ne réécrit
 jamais la source ; `apt upgrade` dans un terminal suit toujours celle-ci.
 
+Si le bouton de la console d’une version antérieure au correctif signale encore
+une « Phase de l’installation » terminée, lancez une fois dans un terminal
+`sudo apt update && sudo apt install pxe-tools` (RPM : `sudo dnf upgrade
+pxe-tools`).
+
 L’équipe prépare et fusionne une PR de version. Le numéro exact paraît d’abord
 dans Test. Après l’avoir validé, William lance **Promote APT version** sur
 `main` et saisit ce numéro. Le workflow publie les trois fichiers testés

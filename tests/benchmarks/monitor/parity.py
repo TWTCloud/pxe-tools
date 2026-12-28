@@ -203,10 +203,10 @@ def compare_inventory(ports, paths):
     def post(payload, code=200):
         return compare(ports, DISCOVERY, code, method="POST", peer="lan",
                        content_type="application/json", body=json.dumps(payload).encode())
-    compare(ports, DISCOVERY, 422)
-    compare(ports, DISCOVERY + "?b64=bad%24", 400)
-    compare(ports, DISCOVERY + "?b64%5B%5D=bad", 400)
-    compare(ports, DISCOVERY, 400, method="POST", content_type="application/json", body=b"{")
+    compare(ports, DISCOVERY, 422, peer="lan")
+    compare(ports, DISCOVERY + "?b64=bad%24", 400, peer="lan")
+    compare(ports, DISCOVERY + "?b64%5B%5D=bad", 400, peer="lan")
+    compare(ports, DISCOVERY, 400, method="POST", peer="lan", content_type="application/json", body=b"{")
     post({"mac": mac}, 422)
     post({**data, "mac": "incorrect"}, 400)
     post({**data, "padding": "x" * 1_048_576}, 413)
@@ -221,9 +221,9 @@ def compare_inventory(ports, paths):
     for database in paths:
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("UPDATE machines SET next_action='reboot', status='configured' WHERE id=?", (machine,))
-    result = compare(ports, POLL + "?" + urlencode({"mac": second}), 200)
+    result = compare(ports, POLL + "?" + urlencode({"mac": second}), 200, peer="lan")
     assert result == {"action": "reboot", "remaining_seconds": 0}
-    assert compare(ports, POLL + "?" + urlencode({"mac": second}), 200)["action"] == "wait"
+    assert compare(ports, POLL + "?" + urlencode({"mac": second}), 200, peer="lan")["action"] == "wait"
     inventories = []
     for database in paths:
         with closing(sqlite3.connect(database)) as db, db:

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{log_event, machine_for_mac, normalize_mac, owners_of_mac};
+use super::{log_event, machine_for_mac, normalize_mac, owners_of_mac, room_for_device};
 use crate::monitoring::Catalog;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -23,6 +23,9 @@ pub(crate) fn dhcp(
     let machine = if let Some(id) = known {
         id
     } else {
+        if !room_for_device(&tx)? {
+            return Ok(());
+        }
         tx.execute(
             "INSERT INTO machines(mac,last_seen_at)
              VALUES (?1,CURRENT_TIMESTAMP)",

@@ -2,12 +2,20 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 """A server PXE Tools did not install: its host key decides before SSH, its playbook runs as a redeploy does."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
+import socket
+import stat
 import subprocess
 import sys
+import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_ansible_redeploy as redeploy
 from test_ansible_redeploy import VARIABLES, worker
 import remote_hosts
+import remote_ssh
 
 SCHEMA = (redeploy.ROOT / 'app/db/schema.sqlite.sql').read_text()
 
@@ -58,6 +67,7 @@ class RemoteHosts(redeploy.Appliance):
             '"cwd": os.getcwd()', '"cwd": os.getcwd(), "variables": open(sys.argv[-3][1:]).read()'))
         self.sessions = self.home / 'sessions'
         self.sessions.mkdir()
+        self.local_accounts = {}
         self.serve(KEPT)
         # Stands for ansible-inventory: gives back the temporary inventory, and what the repository adds.
         lister = self.home / 'ansible-inventory'
@@ -92,23 +102,45 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
     def row(self):
         return dict(self.db.execute('SELECT * FROM remote_hosts').fetchone())
 
-    def run_job(self, kind: str) -> dict:
-        updates = []
+    @contextmanager
+    def stage_transport(self):
+        """Keep the worker's launch and account options, without a listening socket."""
         home = self.home
+        launched = self.launched = []
 
         class LocalPopen(subprocess.Popen):
             """subprocess.run goes through it too."""
             def __init__(self, command, *args, **options):
-                if command[0] in ('ssh', 'ssh-keyscan'):
-                    command = [str(home / command[0]), *command[1:]]
+                tool = Path(command[0]).name
+                if list(command[1:4]) == ['-I', remote_hosts.__file__, 'serve']:
+                    tool = 'relay'
+                    command = [sys.executable, '-I', '-c', 'import sys; sys.stdin.read()']
+                elif list(command[1:4]) == ['-I', '-c', worker.PLAYBOOK_SUPERVISOR]:
+                    tool = Path(command[4]).name
+                launched.append((tool, options.get('umask')))
+                if tool == 'ssh-keyscan':
+                    command = [str(home / tool), *command[1:]]
                 super().__init__(command, *args, **options)
 
-        with self.appliance(), patch.object(remote_hosts, 'SCAN_PAUSE_S', 0), patch.multiple(
-                worker, ansible_execution_identity=lambda: (os.getuid(), os.getgid(), {}),
+        with patch.object(socket.socket, 'bind', lambda _listener, address: Path(address).touch()), \
+                patch.object(socket.socket, 'listen'), patch.object(remote_hosts.subprocess, 'Popen', LocalPopen):
+            yield
+
+    def run_job(self, kind: str) -> dict:
+        updates = []
+        self.identities = []
+
+        def identity(name=None):
+            self.identities.append(name)
+            return os.getuid(), os.getgid(), {'umask': 0o077} if name else {}
+
+        with self.appliance(), self.stage_transport(), patch.object(remote_hosts, 'SCAN_PAUSE_S', 0), patch.multiple(
+                worker, ansible_execution_identity=identity,
                 is_ansible_enabled=lambda: True,
                 update_init_job=lambda _id, **fields: updates.append(fields)), \
+                patch.object(worker.pwd, 'getpwnam', side_effect=self.local_accounts.__getitem__), \
                 patch.object(remote_hosts, 'session_root', lambda: str(self.sessions)), \
-                patch.object(remote_hosts.subprocess, 'Popen', LocalPopen), \
+                patch.object(remote_hosts, 'SSH', str(self.home / 'ssh')), \
                 patch.dict(sys.modules, {'crypto': type(sys)('crypto')}):
             sys.modules['crypto'].decrypt = lambda sealed: f'{sealed} opened\n'
             worker.run_bootstrap_job({'id': 1, 'job_type': f'remote:{kind}:5'})
@@ -124,7 +156,59 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
         self.assertEqual(json.loads(row['checks_json'])['python'], '3.13.5')
         arguments = (self.home / 'ssh_arguments').read_text().splitlines()
         self.assertIn('StrictHostKeyChecking=yes', arguments)
-        self.assertEqual(arguments[-3:], ['deploy', '192.0.2.10', 'sh -s'])
+        self.assertEqual(arguments[-4:], ['deploy', '--', '192.0.2.10', 'sh -s'])
+
+    def test_verification_uses_the_remote_connection_account(self):
+        self.assertEqual(self.run_job('verify')['status'], 'success')
+        self.assertEqual(set(self.identities), {'pxe-tools-remote'})
+        self.assertEqual(self.launched, [('ssh-keyscan', 0o077), ('ssh', 0o077)])
+
+    def test_provisioning_uses_the_remote_connection_account(self):
+        self.assertEqual(self.run_job('provision')['status'], 'success')
+        self.assertEqual(set(self.identities), {'pxe-tools-remote'})
+        self.assertIn(('relay', 0o077), self.launched)
+        self.assertIn(('ansible-inventory', None), self.launched)
+        self.assertIn(('ansible-playbook', None), self.launched)
+
+    def test_remote_connection_requires_its_own_uid_and_group(self):
+        uid, gid = os.getuid(), os.getgid()
+        for name, ordinary in (('ansible', SimpleNamespace(pw_uid=uid, pw_gid=gid + 1)),
+                               ('pxe-tools-ansible', SimpleNamespace(pw_uid=uid + 1, pw_gid=gid))):
+            with self.subTest(account=name):
+                self.local_accounts = {name: ordinary}
+                done = self.run_job('verify')
+                self.assertEqual(done['status'], 'failed')
+                self.assertIn('son propre UID', done['message'])
+                self.assertEqual(self.launched, [])
+
+    def test_session_files_use_their_respective_accounts(self):
+        remote_uid, remote_gid, ansible_gid = 401, 402, 403
+        file_owners, directory_owners = {}, {}
+
+        def own_file(fd, uid, gid):
+            file_owners[os.fstat(fd).st_ino] = (uid, gid)
+
+        def own_directory(path, uid, gid):
+            directory_owners[Path(path)] = (uid, gid)
+
+        with patch.object(remote_hosts, 'session_root', lambda: str(self.sessions)), \
+                patch.multiple(remote_hosts.os, geteuid=lambda: 0, fchown=own_file, chown=own_directory), \
+                remote_hosts.session(self.row(), KEPT, 'key\n', remote_uid, remote_gid, {}) as opened:
+            opened.prepare_ansible(ansible_gid)
+            key = Path(opened.key)
+            private = key.parent
+            inventory = Path(opened.inventory)
+            self.assertEqual(directory_owners[private], (0, remote_gid))
+            self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o750)
+            self.assertEqual(file_owners[key.stat().st_ino], (remote_uid, remote_gid))
+            self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o400)
+            self.assertEqual(directory_owners[inventory.parent], (0, ansible_gid))
+            self.assertEqual(stat.S_IMODE(inventory.parent.stat().st_mode), 0o750)
+            self.assertEqual(file_owners[inventory.stat().st_ino], (0, ansible_gid))
+            self.assertNotIn(opened.key, inventory.read_text())
+            control = Path(opened.control).parent
+            self.assertEqual(directory_owners[control], (remote_uid, remote_gid))
+            self.assertEqual(stat.S_IMODE(control.stat().st_mode), 0o700)
 
     def test_a_missing_condition_leaves_the_server_unusable(self):
         for removed, reason in (('pxe:sudo=yes\n', 'sudo'), ('pxe:python=3.13.5\n', 'Python'),
@@ -197,9 +281,15 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
         self.assertTrue(ran['argv'][-3].startswith('@' + str(self.sessions)))
         self.assertEqual(ran['variables'], VARIABLES)
         self.assertNotIn('secret-demo', ' '.join(ran['argv']))
-        ssh = json.loads(ran['argv'][-1])['ansible_ssh_args']
-        self.assertIn('-o StrictHostKeyChecking=yes', ssh)
-        self.assertIn('-o HostKeyAlias=pxe-remote-5', ssh)
+        ssh = json.loads(ran['argv'][-1])
+        self.assertEqual(ssh['ansible_ssh_transfer_method'], 'piped')
+        session, address = shlex.split(ssh['ansible_ssh_args'])[1:]
+        self.assertTrue(session.startswith(str(self.sessions)))
+        self.assertEqual(address, '192.0.2.10')
+        # A container mounts the directory of the sessions without execution.
+        self.assertEqual(ssh['ansible_ssh_executable'], str(Path(remote_hosts.__file__).with_name('remote_ssh.py')))
+        self.assertTrue(os.access(ssh['ansible_ssh_executable'], os.X_OK))
+        self.assertNotIn('--private-key', ran['argv'])
         configured, added = ran['environment']['ANSIBLE_INVENTORY'].split(',')
         self.assertEqual(configured, str(self.home / 'inventory'))
         self.assertTrue(added.startswith(str(self.sessions)))
@@ -217,6 +307,7 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
                 self.assertEqual(done['status'], 'failed')
                 self.assertIn(name, done['message'])
                 self.assertFalse(self.record.exists(), 'ansible-playbook ran')
+                self.assertNotIn(('relay', 0o077), self.launched)
 
     def test_unapproved_sources_and_variables_stop_a_remote_run(self):
         self.setting('ansible_approved_sources', 'on')
@@ -241,28 +332,215 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
         self.assertLessEqual(len(checks['os_name']), 100)
         self.assertNotIn('state', checks)
 
+    def shared(self, body: str) -> remote_hosts.SharedConnection:
+        """A connection whose SSH notes each opening, then runs `body` for each command."""
+        client = self.home / 'shared-ssh'
+        client.write_text(f'''#!{sys.executable} -I
+import os, pathlib, sys, time
+if sys.argv[1] == '-M':
+    # A server may show a long banner.
+    sys.stderr.write('x' * 200000)
+    with open({str(self.home / 'openings')!r}, 'a') as openings:
+        print(os.getpid(), file=openings)
+    pathlib.Path(sys.argv[4]).touch()
+    time.sleep(60)
+{body}
+''')
+        client.chmod(0o700)
+        connection = remote_hosts.SharedConnection([str(client)], str(self.home / 'control'))
+        self.addCleanup(connection.close)
+        return connection
+
+    def ask(self, connection, request) -> tuple[int, str]:
+        client, server = socket.socketpair()
+        read, write = os.pipe()
+        with client, server, os.fdopen(read, 'rb') as lifetime, os.fdopen(write, 'wb'), \
+                open(os.devnull, 'r+b') as null, (self.home / 'said').open('w+b') as said:
+            socket.send_fds(client, [b'\x00'], [null.fileno(), null.fileno(), said.fileno()])
+            client.sendall(json.dumps(request).encode() + b'\n')
+            remote_hosts._serve_connection(server, connection, lifetime.fileno())
+            said.seek(0)
+            return int(client.recv(16)), said.read().decode()
+
+    def openings(self) -> list[int]:
+        return [int(line) for line in (self.home / 'openings').read_text().splitlines()]
+
+    def test_the_commands_of_a_run_share_one_connection(self):
+        connection = self.shared('sys.exit(int(sys.argv[-1]))')
+        self.assertEqual([self.ask(connection, code)[0] for code in ('0', '3', '4')], [0, 3, 4])
+        self.assertEqual(len(self.openings()), 1)
+        # The server restarted.
+        connection.process.kill()
+        connection.process.wait()
+        self.assertEqual(self.ask(connection, '5')[0], 5)
+        self.assertEqual(len(self.openings()), 2)
+        # Ansible asked for a new connection, for example after a change of groups.
+        self.assertEqual(self.ask(connection, None)[0], 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.openings()[-1], 0)
+        self.assertEqual(self.ask(connection, '6')[0], 6)
+        self.assertEqual(len(self.openings()), 3)
+
+    def test_a_refused_connection_or_command_says_why(self):
+        client = self.home / 'refused-ssh'
+        client.write_text('#!/bin/sh\necho "deploy@192.0.2.10: Permission denied" >&2\nexit 255\n')
+        client.chmod(0o700)
+        connection = remote_hosts.SharedConnection([str(client)], str(self.home / 'control'))
+        self.addCleanup(connection.close)
+        self.assertEqual(self.ask(connection, 'true'), (255, 'deploy@192.0.2.10: Permission denied\n'))
+        with patch.object(remote_hosts, 'COMMAND_LIMIT', 64):
+            code, said = self.ask(connection, 'x' * 64)
+        self.assertEqual(code, 255)
+        self.assertIn('trop longue', said)
+
+    def test_a_killed_relay_leaves_no_connection(self):
+        client = self.shared('').ssh[0]
+        with patch.object(remote_hosts, 'session_root', lambda: str(self.sessions)), \
+                patch.object(remote_hosts, 'SSH', client), \
+                remote_hosts.session(self.row(), KEPT, 'key\n', os.getuid(), os.getgid(), {}) as opened:
+            opened.prepare_ansible(os.getgid())
+            launched = []
+            popen = subprocess.Popen
+
+            def keep(*args, **options):
+                launched.append(popen(*args, **options))
+                return launched[-1]
+
+            with patch.object(remote_hosts.subprocess, 'Popen', keep), opened.transport(os.getgid()):
+                arguments = shlex.split(opened.ansible_ssh['ansible_ssh_args'])
+                answered = subprocess.run([sys.executable, '-I', remote_hosts.CLIENT, *arguments, '192.0.2.10', 'true'],
+                                          timeout=20, check=False)
+                self.assertEqual(answered.returncode, 0)
+                launched[0].kill()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(self.openings()[0], 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        self.fail('the shared connection outlived the relay')
+
+    def test_a_stopped_session_closes_the_shared_connection(self):
+        connection = self.shared('')
+        with tempfile.TemporaryDirectory(dir='.') as directory, socket.socket(socket.AF_UNIX) as listener:
+            address = os.path.relpath(Path(directory) / 's')
+            try:
+                listener.bind(address)
+            except PermissionError:
+                self.skipTest('création d’un socket Unix interdite dans cet environnement')
+            listener.listen(1)
+            relay = subprocess.Popen(
+                [sys.executable, '-I', remote_hosts.__file__, 'serve', str(listener.fileno()), connection.control,
+                 *connection.ssh], stdin=subprocess.PIPE, pass_fds=(listener.fileno(),))
+            with open(os.devnull, 'r+b') as null, socket.socket(socket.AF_UNIX) as channel:
+                channel.connect(address)
+                socket.send_fds(channel, [b'\x00'], [null.fileno()] * 3)
+                channel.sendall('"é"\n'.encode())
+                self.assertEqual(int(channel.recv(16)), 0)
+            relay.stdin.close()
+            self.assertEqual(relay.wait(timeout=5), 0)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.openings()[0], 0)
+
+    def test_transport_returns_the_streams_and_status_of_ssh(self):
+        client, server = socket.socketpair()
+        read, write = os.pipe()
+        connection = self.shared('sys.stdout.buffer.write(sys.stdin.buffer.read()); '
+                                 'print(sys.argv[-1], file=sys.stderr); sys.exit(7)')
+        with client, server, os.fdopen(read, 'rb') as lifetime, os.fdopen(write, 'wb'), \
+                (self.home / 'stdin').open('w+b') as stdin, (self.home / 'stdout').open('w+b') as stdout, \
+                (self.home / 'stderr').open('w+b') as stderr, ThreadPoolExecutor(max_workers=1) as tasks:
+            stdin.write(b'\x00fixture\n\xff')
+            stdin.seek(0)
+            client.settimeout(5)
+            run = tasks.submit(remote_hosts._serve_connection, server, connection, lifetime.fileno())
+            try:
+                socket.send_fds(client, [b'\x00'], [stdin.fileno(), stdout.fileno(), stderr.fileno()])
+                client.sendall(b'"remote-command"\n')
+                self.assertEqual(int(client.recv(16)), 7)
+                run.result(timeout=5)
+            finally:
+                client.close()
+            stdout.seek(0)
+            stderr.seek(0)
+            self.assertEqual(stdout.read(), b'\x00fixture\n\xff')
+            self.assertEqual(stderr.read(), b'remote-command\n')
+
+    def test_a_stopped_worker_ends_the_command_in_progress(self):
+        client, server = socket.socketpair()
+        read, write = os.pipe()
+        started = self.home / 'started'
+        connection = self.shared(f'pathlib.Path({str(started)!r}).write_text(str(os.getpid())); time.sleep(60)')
+        with client, server, os.fdopen(read, 'rb') as lifetime, open(os.devnull, 'r+b') as null, \
+                ThreadPoolExecutor(max_workers=1) as tasks:
+            run = tasks.submit(remote_hosts._serve_connection, server, connection, lifetime.fileno())
+            try:
+                socket.send_fds(client, [b'\x00'], [null.fileno()] * 3)
+                client.sendall(b'"remote-command"\n')
+                deadline = time.monotonic() + 10
+                while not (started.exists() and started.read_text()) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+            finally:
+                os.close(write)
+            run.result(timeout=5)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(started.read_text()), 0)
+
+    def test_a_task_for_another_server_never_opens_the_session(self):
+        for command in (['192.0.2.99', 'true'], ['-O', 'stop', '192.0.2.99']):
+            with self.subTest(command=command), patch.object(remote_ssh.socket, 'socket') as opened:
+                self.assertEqual(remote_ssh.run(['--session', str(self.home / 's'), '192.0.2.10', *command]), 255)
+                opened.assert_not_called()
+
     @unittest.skipUnless(shutil.which('ansible') and shutil.which('ssh'), 'ansible-core absent')
-    def test_repository_ssh_arguments_never_reach_ssh(self):
+    def test_ansible_transfers_and_runs_a_script_using_the_session(self):
+        with tempfile.TemporaryDirectory(dir='.') as directory, socket.socket(socket.AF_UNIX) as listener:
+            try:
+                listener.bind(os.path.relpath(Path(directory) / 'socket'))
+            except PermissionError:
+                self.skipTest('création d’un socket Unix interdite dans cet environnement')
         (self.home / 'group_vars').mkdir()
         (self.home / 'group_vars/all.yml').write_text(json.dumps({
-            name: f'-o KnownHostsCommand=/hostile/{name} -S /hostile/{name} -J hostile'
+            name: '-o LogLevel=QUIET'
             for name in ('ansible_ssh_args', 'ansible_ssh_common_args', 'ansible_ssh_extra_args',
                          'ansible_sftp_extra_args', 'ansible_scp_extra_args')}))
         calls = self.home / 'calls'
         client = self.home / 'ssh'
-        client.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" >> {calls}\nexit 255\n")
+        # A local stand-in for the server shell. Its temporary files stay in the fixture.
+        client.write_text(f'''#!/bin/sh
+printf '%s\\n' "$@" >> {shlex.quote(str(calls))}
+if [ "$1" = -M ]; then touch "$4"; exec sleep 60; fi
+for command do :; done
+cd {shlex.quote(str(self.home))}
+export HOME=$PWD
+exec /bin/sh -c "$command"
+''')
+        script = self.home / 'script.sh'
+        script.write_text('#!/bin/sh\nprintf "session-script-ran\\n"\n')
         with patch.object(remote_hosts, 'session_root', lambda: str(self.sessions)), \
-                remote_hosts.session(self.row(), KEPT, 'key\n', os.getuid(), os.getgid()) as opened:
-            environment = {**os.environ, 'PATH': f"{self.home}:{os.environ['PATH']}",
+                patch.object(remote_hosts, 'SSH', str(client)), \
+                remote_hosts.session(self.row(), KEPT, 'key\n', os.getuid(), os.getgid(), {}) as opened:
+            opened.prepare_ansible(os.getgid())
+            environment = {**os.environ, 'HOME': str(self.home), 'PATH': f"{self.home}:{os.environ['PATH']}",
+                           'ANSIBLE_LOCAL_TEMP': str(self.home / 'local'),
+                           'ANSIBLE_REMOTE_TEMP': str(self.home / 'remote'),
                            'ANSIBLE_INVENTORY': f"{self.home / 'inventory'},{opened.inventory}",
-                           'ANSIBLE_SSH_COMMON_ARGS': '-J hostile'}
-            subprocess.run([shutil.which('ansible'), 'vps-1', '-m', 'raw', '-a', 'true',
-                            '-e', json.dumps(opened.ansible_ssh)],
-                           env=environment, cwd=self.home, capture_output=True, timeout=60)
+                           'ANSIBLE_SSH_COMMON_ARGS': '-o LogLevel=QUIET'}
+            with opened.transport(os.getgid()):
+                run = subprocess.run([shutil.which('ansible'), 'vps-1', '-m', 'ansible.builtin.script', '-a', str(script),
+                                      '-e', json.dumps(opened.ansible_ssh)],
+                                     env=environment, cwd=self.home, capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn('session-script-ran', run.stdout)
         used = calls.read_text()
         self.assertIn('KnownHostsCommand=none', used)
+        self.assertIn('StrictHostKeyChecking=yes', used)
+        self.assertIn('HostKeyAlias=pxe-remote-5', used)
         self.assertIn('192.0.2.10', used)
-        self.assertNotIn('hostile', used)
+        self.assertIn('dd of=', used)
+        self.assertEqual(used.splitlines().count('-M'), 1)
+        self.assertNotIn('LogLevel=QUIET', used)
 
     @unittest.skipUnless(shutil.which('ansible-inventory') and shutil.which('ssh'), 'ansible-core absent')
     def test_ansible_and_ssh_read_the_session_as_intended(self):
@@ -271,8 +549,11 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
         (self.home / 'group_vars/all.yml').write_text('ansible_user: other\nansible_ssh_private_key_file: /other\n')
         (self.home / 'group_vars/edge.yml').write_text('from_group: true\n')
         with patch.object(remote_hosts, 'session_root', lambda: str(self.sessions)), \
-                remote_hosts.session(host, KEPT, 'key\n', os.getuid(), os.getgid()) as opened:
-            environment = {**os.environ, 'ANSIBLE_INVENTORY': f"{self.home / 'inventory'},{opened.inventory}"}
+                remote_hosts.session(host, KEPT, 'key\n', os.getuid(), os.getgid(), {}) as opened:
+            opened.prepare_ansible(os.getgid())
+            environment = {**os.environ, 'HOME': str(self.home),
+                           'ANSIBLE_LOCAL_TEMP': str(self.home / 'local'),
+                           'ANSIBLE_INVENTORY': f"{self.home / 'inventory'},{opened.inventory}"}
             listing = subprocess.run(['ansible-inventory', '--list'], env=environment, cwd=self.home,
                                      check=True, capture_output=True, text=True, timeout=60)
             hostvars = json.loads(listing.stdout)['_meta']['hostvars']['vps-1']
@@ -282,7 +563,7 @@ print(json.dumps([{{"name": "DEFAULT_HOST_LIST", "value": [os.environ["ANSIBLE_I
                                    '-o', 'UserKnownHostsFile=/dev/null', '-G', 'vps.example.test'],
                                   check=True, capture_output=True, text=True, timeout=30).stdout.splitlines()
             self.assertIn('stricthostkeychecking true', read)
-            self.assertIn(f'userknownhostsfile {opened.directory}/known_hosts', read)
+            self.assertIn(f'userknownhostsfile {opened.known_hosts}', read)
 
 
 if __name__ == '__main__':

@@ -13,7 +13,7 @@ Trois applications pour commencer : **Nextcloud** (fichiers, agendas), **Dolibar
 et **DocuSeal** (faire signer un document). DocuSign n'est pas concerné : c'est un service en ligne payant, il ne
 s'installe pas.
 
-Ces installations sont fournies à tous, gratuitement, avec PXE Tools.
+Ces installations sont fournies avec PXE Tools.
 
 ## Ce qui existe, et ce qui manque
 

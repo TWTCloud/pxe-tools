@@ -253,6 +253,45 @@ pub fn shared_card(db: &Connection, mac: &str) -> rusqlite::Result<bool> {
     Ok(true)
 }
 
+/// Un appareil annoncé par le réseau, que personne n’a encore nommé ni utilisé.
+const UNREVIEWED: &str = "COALESCE(hostname,'') = '' AND preset_id IS NULL
+    AND status IN ('unknown','inventorying','discovered')
+    AND NOT EXISTS (SELECT 1 FROM actions WHERE machine_id = machines.id)";
+const MAX_UNREVIEWED: i64 = 5_000;
+const MAX_UNREVIEWED_BYTES: i64 = 128 << 20;
+
+/// Le réseau ajoute des fiches sans compte : leur nombre reste limité tant qu’elles attendent.
+pub fn room_for_device(db: &Connection) -> rusqlite::Result<bool> {
+    let waiting: i64 = db.query_row(
+        &format!("SELECT COUNT(*) FROM machines WHERE {UNREVIEWED}"),
+        [],
+        |row| row.get(0),
+    )?;
+    if waiting >= MAX_UNREVIEWED {
+        eprintln!("{waiting} devices await review: new ones are not recorded");
+    }
+    Ok(waiting < MAX_UNREVIEWED)
+}
+
+/// Même limite pour la place que prennent leurs inventaires et les relevés gardés, ceux de
+/// `machine` compris.
+pub fn room_for_inventory(db: &Connection, machine: i64) -> rusqlite::Result<bool> {
+    let full: bool = db.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM machines WHERE id = ?1 AND {UNREVIEWED})
+             AND (SELECT TOTAL(octet_length(inventory_json)) FROM machines WHERE {UNREVIEWED})
+               + (SELECT TOTAL(octet_length(inventory_snapshot_json)) FROM discoveries
+                  WHERE machine_id IN (SELECT id FROM machines WHERE {UNREVIEWED})) > ?2"
+        ),
+        [machine, MAX_UNREVIEWED_BYTES],
+        |row| row.get(0),
+    )?;
+    if full {
+        eprintln!("Inventories awaiting review take too much space: a new one was not recorded");
+    }
+    Ok(!full)
+}
+
 /// Les cartes relevées par l’inventaire d’un appareil.
 pub fn card_macs(inventory: Option<&str>) -> Vec<String> {
     let inventory: Value = inventory

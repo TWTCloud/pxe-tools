@@ -180,7 +180,7 @@ impl Plan {
                      %packages\n@^{environment}\ncurl\n%end\n\
                      %post --erroronfail\n{signals}\nstep=late_command_started\n{}\nset -eu\n\
                      phase late-command running\ncheckpoint info ''\n\
-                     {save}\nrestorecon {target}\n{end}\n%end\n",
+                     {save}\nrestorecon {target}\nphase late-command success\n{end}\n%end\n",
                     self.regional.kickstart(),
                     self.hostname,
                     repo,
@@ -238,7 +238,7 @@ impl Plan {
             .collect();
         let mut check = format!(
             "(\nset +eu\nbase64() {{ cat; }}\n\
-             set -- strict '' default '' '{}:{}={}'\n{}\n)\n",
+             set -- strict '' - '' '{}:{}={}'\n{}\n)\n",
             self.disk,
             self.identity,
             self.serial,
@@ -578,6 +578,10 @@ mod reusable_linux_model {
             assert!(guard.contains(&format!("test \"$actual\" = '{disk}'")));
             assert!(finish.contains(&format!("/api/install-end?mac={mac}&status=success")));
             assert!(finish.contains("first_boot=1"));
+            assert!(
+                !finish.contains("phase late-command running")
+                    || finish.contains("phase late-command success")
+            );
             assert!(save.contains("/etc/systemd/system-generators/pxe-first-boot"));
             let launcher = payload(&save);
             assert!(launcher.contains("code=os_first_boot&ack=1"));
@@ -899,7 +903,7 @@ mod disks_without_serial {
         for source in [rhel(), Source::Ubuntu("24.04".into())] {
             for (identity, value) in [(SOLE_DISK, single.as_str()), ("wwid", WWID)] {
                 let answer = configuration(&plan(source.clone(), identity, value)).unwrap();
-                assert!(answer.contains(&format!("set -- strict '' default '' '/dev/sda:{identity}={value}'")), "{identity}");
+                assert!(answer.contains(&format!("set -- strict '' - '' '/dev/sda:{identity}={value}'")), "{identity}");
                 assert!(answer.is_ascii(), "{identity}");
             }
         }

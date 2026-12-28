@@ -42,6 +42,18 @@ pub(super) enum View {
     Retry(i64),
 }
 
+/// L’import d’un média Windows ou Red Hat : qui gère les images peut le suivre sans lire les autres journaux.
+pub(super) fn is_media_import(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+    let kind: Option<String> = db.query_row(
+        "SELECT job_type FROM init_jobs WHERE id=?1", [id], |row| row.get(0),
+    ).optional()?;
+    Ok(match kind.as_deref() {
+        Some(media::REDHAT_JOB) => true,
+        Some(media::JOB) => media::WindowsJob::load(db, id)?.is_some(),
+        _ => false,
+    })
+}
+
 impl View {
     pub(super) fn for_route(path: &str, query: &str) -> Option<Self> {
         if path == "/jobs" {
@@ -79,17 +91,10 @@ impl View {
     }
 
     pub(super) fn is_media_import(&self, db: &Connection) -> rusqlite::Result<bool> {
-        let (Self::Detail(id) | Self::Poll(id) | Self::Status(id)) = self else {
-            return Ok(false);
-        };
-        let kind: Option<String> = db.query_row(
-            "SELECT job_type FROM init_jobs WHERE id=?1", [id], |row| row.get(0),
-        ).optional()?;
-        Ok(match kind.as_deref() {
-            Some(media::REDHAT_JOB) => true,
-            Some(media::JOB) => media::WindowsJob::load(db, *id)?.is_some(),
-            _ => false,
-        })
+        match self {
+            Self::Detail(id) | Self::Poll(id) | Self::Status(id) => is_media_import(db, *id),
+            _ => Ok(false),
+        }
     }
 
     pub(super) fn serve(
