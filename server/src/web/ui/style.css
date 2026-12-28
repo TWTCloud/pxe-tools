@@ -2747,7 +2747,9 @@ form:not(:has(#install-network option[value="reservation"]:checked)) .install-dh
 }
 .auth-main { display: grid; place-items: center; min-width: 0; padding: clamp(2rem, 6vw, 5.5rem); }
 .auth-content { width: min(100%, 27rem); }
-.auth-layout > .credit { grid-area: 1 / 2; align-self: end; }
+.auth-image { grid-area: 1 / 1; }
+.auth-layout > :is(.auth-main, .credit) { grid-area: 1 / 2; }
+.auth-layout > .credit { align-self: end; }
 .auth-content h1 { margin: 0 0 .68rem; font-size: clamp(2rem, 4vw, 3.35rem); }
 .auth-content > p { margin: .35rem 0 1.9rem; color: var(--muted); }
 .auth-content form { margin-top: var(--space-5); }
