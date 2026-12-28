@@ -389,7 +389,7 @@ fn import_form(problem: Option<&str>) -> Reply {
     html.push_str(
         r#"<form method="post" action="/presets/import"><label>Modèle JSON
 <textarea name="preset_json_raw" rows="18" cols="65" required></textarea></label>
-<p>Un modèle portant le même nom sera mis à jour.</p><button>Importer</button></form>"#,
+<p>Un modèle portant le même nom sera mis à jour. Le fichier exporté ne contient pas le mot de passe du compte : pour un nouveau modèle, choisissez-le après l’import.</p><button>Importer</button></form>"#,
     );
     let mut reply = page(ConsoleSection::Presets, "Importer un modèle", &html);
     if problem.is_some() {

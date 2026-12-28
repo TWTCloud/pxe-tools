@@ -304,7 +304,7 @@ async fn import_de_meme_nom_met_a_jour() {
 #[tokio::test]
 async fn la_page_d_import_garde_ce_que_l_export_retire() {
     let bench = bench();
-    seed(&bench, r#"UPDATE presets SET ansible_role='baseline',ansible_extra_vars='{"site":"demo"}',
+    seed(&bench, r#"UPDATE presets SET based_on_machine_id=1,ansible_role='baseline',ansible_extra_vars='{"site":"demo"}',
         advanced_config_json='{"mirror":{"proxy":"http://nom:secret-fictif@proxy.example:3128"}}' WHERE id=1;"#);
     for user in [EDITOR, ROOT] {
         let mut file = get(&bench, user, "/presets/1.json").await;
@@ -323,6 +323,10 @@ async fn la_page_d_import_garde_ce_que_l_export_retire() {
         assert_eq!(stored(&bench, "admin_user_password_cipher", 1).as_deref(), Some("chiffre-fictif"));
         assert_eq!(stored(&bench, "ansible_role", 1).as_deref(), Some("baseline"));
         assert!(stored(&bench, "ansible_extra_vars", 1).unwrap().contains("demo"));
+        let reference: Option<i64> = bench.database.open()
+            .query_row("SELECT based_on_machine_id FROM presets WHERE id=1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(reference, Some(1));
         assert!(stored(&bench, "advanced_config_json", 1).unwrap().contains("secret-fictif"));
     }
 }

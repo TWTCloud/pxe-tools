@@ -34,12 +34,13 @@ struct Existing {
     role: Option<String>,
     vars: Option<String>,
     advanced: String,
+    reference: Option<i64>,
 }
 
 fn existing(db: &Connection, name: &str) -> rusqlite::Result<Option<Existing>> {
     db.query_row(
         "SELECT distro,variant,COALESCE(admin_user_pwhash,''),COALESCE(admin_user_password_cipher,''),
-                ansible_role,ansible_extra_vars,COALESCE(advanced_config_json,'')
+                ansible_role,ansible_extra_vars,COALESCE(advanced_config_json,''),based_on_machine_id
            FROM presets WHERE name=?1",
         [name],
         |row| {
@@ -51,6 +52,7 @@ fn existing(db: &Connection, name: &str) -> rusqlite::Result<Option<Existing>> {
                 role: row.get(4)?,
                 vars: row.get(5)?,
                 advanced: row.get(6)?,
+                reference: row.get(7)?,
             })
         },
     )
@@ -189,6 +191,11 @@ pub(in crate::web) fn store(
         // Le mot de passe chiffré ne vaut que pour l’empreinte dont il est la source.
         if text(payload, "admin_user_pwhash") == previous.hash && !previous.cipher.is_empty() {
             payload["admin_user_password_cipher"] = previous.cipher.clone().into();
+        }
+    }
+    if payload.get("based_on_machine_id").is_none() {
+        if let Some(reference) = same.and_then(|previous| previous.reference) {
+            payload["based_on_machine_id"] = reference.into();
         }
     }
     if let Some(known) = same.and_then(|previous| proxy(&previous.advanced)) {
