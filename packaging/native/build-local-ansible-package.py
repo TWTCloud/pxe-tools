@@ -58,7 +58,9 @@ fi
 PRERM = '''#!/bin/sh
 set -eu
 if [ "$1" = remove ] && [ -d /run/systemd/system ] && systemctl is-active --quiet pxe-tools-worker.service; then
-    echo 'Stop the PXE Tools worker before removing the optional module.' >&2; exit 1
+    echo 'PXE Tools: the worker is still running, so the Ansible module was not removed.' >&2
+    echo 'Let the current tasks finish, then run: sudo systemctl stop pxe-tools-worker.service' >&2
+    exit 1
 fi
 '''
 POSTRM = '''#!/bin/sh

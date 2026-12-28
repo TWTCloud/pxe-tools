@@ -750,6 +750,17 @@ class BuilderHooksTests(unittest.TestCase):
                 else:
                     self.assertEqual(lines, [])
 
+    def test_module_removal_with_active_worker_names_the_command(self):
+        script = self.builder('build-local-ansible-package.py').PRERM
+        script = script.replace('[ -d /run/systemd/system ]', 'true')
+        for active in (True, False):
+            with self.subTest(active=active):
+                stub = f'systemctl() {{ return {0 if active else 3}; }}\n'
+                result = subprocess.run(['/bin/sh', '-c', stub + script, 'prerm', 'remove'],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1 if active else 0)
+                self.assertEqual('sudo systemctl stop pxe-tools-worker.service' in result.stderr, active)
+
     def test_both_package_staging_trees_carry_exact_helper_bytes(self):
         expected_helper = (ROOT / 'packaging/native/ownership-provenance.py').read_bytes()
         expected_uninstall = (ROOT / 'packaging/native/uninstall-apt.py').read_bytes()
