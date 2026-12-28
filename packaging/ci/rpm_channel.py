@@ -53,7 +53,8 @@ def metadata(root, name, keys):
     keyring, primary, signing = keys if keys is not None else (*channel.channel_keys(name)[:2], None)
     index = root / 'repodata/repomd.xml'
     proof = runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))
-    proof['verify_signature'](keyring, index.with_name('repomd.xml.asc'), signing, primary, index)
+    proof['verify_signature'](keyring, index.with_name('repomd.xml.asc'), signing, primary, index,
+                              previous=keys is None)
     document = ElementTree.parse(index)
     if [tag.text for tag in document.iter(REPO + 'repo')] != [name]:
         raise ValueError(f'the signed DNF index does not describe {name}')
@@ -170,7 +171,11 @@ def stage(assets, candidates, keys=None):
     """
     with tempfile.TemporaryDirectory(prefix='pxe-rpm-public-') as temporary:
         for name in CHANNELS:
-            source = candidates.get(name) or recover(name, Path(temporary) / name, keys)
+            source = candidates.get(name)
+            if source is not None:
+                add(assets, name, source, keys if keys is not None else channel.channel_keys(name))
+                continue
+            source = recover(name, Path(temporary) / name, keys)
             if source is not None:
                 add(assets, name, source, keys)
 
@@ -188,6 +193,9 @@ def source_of(version):
 
 
 def confirm(name, snapshot, *, attempts=12, delay=10):
+    keys = channel.channel_keys(name)
+    for architecture in ARCHITECTURES:
+        metadata(snapshot / architecture, name, keys)
     indexes = [f'{architecture}/repodata/{index}' for architecture in ARCHITECTURES for index in SIGNED_INDEX]
     for attempt in range(attempts):
         if attempt:

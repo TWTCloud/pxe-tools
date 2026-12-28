@@ -50,7 +50,7 @@ def validate_recovered(root: Path) -> None:
     spec.loader.exec_module(verifier)
     proof = runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))
     keyring, primary, _ = proof['channel_keys']('stable')
-    verifier.validate(root, keyring, primary, None, allow_expired=True)
+    verifier.validate(root, keyring, primary, None, allow_expired=True, previous=True)
 
 
 def recover(destination: Path, bootstrap: bool, *, read_only: bool = False) -> None:

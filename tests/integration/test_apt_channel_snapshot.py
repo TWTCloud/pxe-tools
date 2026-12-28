@@ -6,9 +6,12 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 NATIVE = Path(__file__).resolve().parents[2] / 'packaging/native'
@@ -17,6 +20,10 @@ snapshot = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(snapshot)
 SIGN_FIXTURE = os.getenv('PXE_APT_CHANNEL_SIGN_FIXTURE') == '1'
 EXCHANGE_VERSION = (NATIVE.parent / 'ci/apt-exchange-version.txt').read_text().strip()
+sys.path.insert(0, str(NATIVE.parent / 'ci'))
+import apt_channel as channel
+import apt_channel_publish as publication
+import apt_stable_channel as stable_channel
 
 
 def run(*arguments, **kwargs):
@@ -50,7 +57,7 @@ def build_packages(destination, version, sequence, *, exchange=False):
             asset = destination / f'{name}_{version.replace("~", "-")}_{arch}.deb'
             run('dpkg-deb', '--build', '--root-owner-group', directory, asset)
             assets[key] = {'asset': asset.name, 'sha256': snapshot.static.digest(asset), 'size': asset.stat().st_size}
-    return {'schema': 3 if exchange else 1, 'repository': 'example/fixture', 'source_commit': f'{sequence:040x}',
+    return {'schema': 3 if exchange else 1, 'repository': channel.REPOSITORY, 'source_commit': f'{sequence:040x}',
             'sequence': sequence, 'application_run_id': sequence + 10, 'build_run_id': sequence + 20,
             'version': version, 'stable_version': '0.1.0~beta1', 'numbered': '+git.' not in version,
             'packages': assets}
@@ -285,6 +292,178 @@ class TestSnapshot(unittest.TestCase):
         run('apt-get', *apt_settings, 'update')
         policy = run('apt-cache', *apt_settings, 'policy', 'pxe-tools')
         self.assertIn(f'Candidate: {manifest["version"]}'.encode('ascii'), policy)
+
+    @unittest.skipUnless(SIGN_FIXTURE, 'enable the independent disposable signing fixture')
+    def test_primary_rotation_reads_published_snapshots_and_signs_with_active_key(self):
+        test, manifest, proof = self.candidate(2, '0.1.0~beta3')
+        initial, initial_manifest, initial_proof = self.candidate(1, '0.1.0~beta2')
+        home = self.root / 'gnupg'
+        home.mkdir(mode=0o700)
+        self.addCleanup(subprocess.run, ['gpgconf', '--homedir', home, '--kill', 'gpg-agent'],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        gpg = ('gpg', '--homedir', home, '--batch', '--pinentry-mode', 'loopback', '--passphrase', 'fixture')
+        native = self.root / 'native'
+        ci = self.root / 'ci'
+        native.mkdir()
+        ci.mkdir()
+        for name in ('ci-sign-apt-candidate.py', 'build-apt-release-candidate.py', 'build-local-apt-repository.py',
+                     'apt-test-snapshot.py', 'prepare-static-apt.py', 'build-archive-keyring.py'):
+            shutil.copyfile(NATIVE / name, native / name)
+        for name in ('apt-proof.py', 'apt_channel.py', 'apt-exchange-version.txt'):
+            shutil.copyfile(NATIVE.parent / 'ci' / name, ci / name)
+
+        identities = {}
+        for name in ('active', 'previous', 'foreign'):
+            uid = f'{name}@example.invalid'
+            run(*gpg, '--quick-generate-key', uid, 'ed25519', 'cert', '1d')
+            primary = next(row.split(':')[9] for row in run(
+                *gpg, '--with-colons', '--list-keys', uid).decode().splitlines() if row.startswith('fpr:'))
+            run(*gpg, '--quick-add-key', primary, 'ed25519', 'sign', '1d')
+            _, sub = [row.split(':')[9] for row in run(
+                *gpg, '--with-colons', '--list-keys', uid).decode().splitlines() if row.startswith('fpr:')]
+            identities[name] = primary, sub
+            if name != 'foreign':
+                for suite in ('stable', 'test'):
+                    directory = ci / 'keys' / suite
+                    if name == 'previous':
+                        directory /= 'previous'
+                    directory.mkdir(parents=True)
+                    (directory / 'archive.gpg').write_bytes(run(*gpg, '--export', primary))
+                    (directory / 'primary.txt').write_text(primary + '\n')
+                    (directory / 'signing.txt').write_text(sub + '\n')
+
+        def signer_env(name, suite):
+            prefix = 'APT_TEST_SIGNING' if suite == 'test' else 'APT_SIGNING'
+            sub = identities[name][1]
+            return dict(os.environ, **{f'{prefix}_KEY': run(
+                *gpg, '--armor', '--export-secret-subkeys', sub + '!').decode('ascii'),
+                f'{prefix}_PASSPHRASE': 'fixture'})
+
+        def keys(suite):
+            return channel.PROOF['channel_keys'](suite, ci / 'keys')
+
+        def files(root):
+            return {path.relative_to(root): path.read_bytes() for path in root.rglob('*') if path.is_file()}
+
+        signer = ('python3', native / 'ci-sign-apt-candidate.py')
+        primary, sub = identities['previous']
+        old_signer = (*signer, '--primary-fingerprint', primary, '--signing-fingerprint', sub)
+        run(*old_signer, '--test-snapshot', test, env=signer_env('previous', 'test'))
+        amd64, stable = stable_arguments(initial_manifest, initial, initial_proof)
+        stable_root = self.root / 'stable'
+        notes = self.root / 'notes'
+        shutil.copytree(notes, self.root / 'changelogs')
+        run(*old_signer, amd64, stable_root, *stable, '--channel-changelogs', notes,
+            env=signer_env('previous', 'stable'))
+        published = {'stable': stable_root, 'test': test}
+
+        def fetch(relative, _limit, _destination=None, *, origin=channel.ORIGIN):
+            if origin != channel.ORIGIN:
+                return None
+            suite = relative.split('/')[1]
+            return (published[suite] / relative).read_bytes()
+
+        def download(asset, destination):
+            return shutil.copytree(published[asset['suite']], destination / 'snapshot')
+
+        digest = channel.file_hash(test / snapshot.DIST / 'InRelease')
+        archives = [{'name': 'snapshot-150-1.tar.gz', 'suite': 'stable', 'id': 150},
+                    {'name': f'test-snapshot-151-1-initial-{digest}-renew.tar.gz', 'suite': 'test', 'id': 151}]
+        work = self.root / 'test-plan'
+        work.mkdir()
+        combined = self.root / 'combined'
+        tip = '1' * 40
+        with (patch.object(channel, 'channel_keys', side_effect=keys),
+              patch.object(channel, 'fetch', side_effect=fetch),
+              patch.object(publication, 'NATIVE', native),
+              patch.object(publication, 'archive_assets', return_value=archives),
+              patch.object(publication, 'download_snapshot', side_effect=download),
+              patch.object(publication, 'stable_snapshot',
+                           side_effect=lambda destination: stable_channel.latest_stable(destination)[0]),
+              patch.object(channel, 'verify_source'),
+              patch.object(channel, 'release_notes', side_effect=lambda _, version: {
+                  path.name: path.read_bytes() for path in notes.glob(f'*_{version}_changelog')}),
+              patch.dict(os.environ, GITHUB_RUN_ID='152')):
+            for suite, root in published.items():
+                release = root / 'dists' / suite / 'Release'
+                foreign = self.root / f'foreign-{suite}'
+                run(*gpg, '--local-user', identities['foreign'][1] + '!',
+                    '--output', foreign, '--clearsign', release)
+                foreign_tree = shutil.copytree(root, self.root / f'foreign-tree-{suite}')
+                shutil.copyfile(foreign, publication.signature_path(foreign_tree, suite))
+                self.assertEqual(channel.public_release(suite).encode(), release.read_bytes())
+                publication.validate_tree(root, suite, previous=True)
+                with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                    channel.public_release(suite, signed=foreign.read_bytes())
+                with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                    publication.validate_tree(foreign_tree, suite, previous=True)
+                previous = ci / 'keys' / suite / 'previous'
+                offline = previous.rename(previous.with_name('offline'))
+                try:
+                    for signed in (None, foreign.read_bytes()):
+                        with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                            channel.public_release(suite, signed=signed)
+                    for tree in (root, foreign_tree):
+                        with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                            publication.validate_tree(tree, suite, previous=True)
+                finally:
+                    offline.rename(previous)
+
+            status, preserved, candidate = publication.test_plan(work, tip, None, None)
+            self.assertEqual(status, 'sign')
+            run(*signer, '--test-snapshot', candidate, env=signer_env('active', 'test'))
+            publication.stage_assets(preserved, candidate, combined, {}, replaced='test')
+            with patch.object(sys, 'argv', ['apt_channel_publish.py', 'check-stable', str(preserved)]):
+                publication.main()
+            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                publication.confirm_live(preserved, test, replaced='test', attempts=1)
+            with self.assertRaisesRegex(ValueError, 'signature verification failed'):
+                publication.confirm_live(preserved, test, replaced='stable', attempts=1)
+            with patch.dict(published, test=candidate):
+                publication.confirm_live(preserved, candidate, replaced='test', attempts=1)
+            self.assertEqual({path: (combined / 'apt' / path).read_bytes() for path in files(stable_root)},
+                             files(stable_root))
+
+            promoted = self.root / 'promoted'
+            amd64, stable = stable_arguments(manifest, test, proof)
+            run(*signer, amd64, promoted, *stable, '--channel-changelogs', notes, '--previous', preserved,
+                env=signer_env('active', 'stable'))
+            promoted_assets = self.root / 'promoted-assets'
+            publication.stage_assets(promoted, test, promoted_assets, {}, replaced='stable')
+            with patch.dict(published, stable=promoted):
+                publication.confirm_live(promoted, test, replaced='stable', attempts=1)
+            self.assertEqual({path: (promoted_assets / 'apt' / path).read_bytes() for path in files(test)}, files(test))
+            for path, data in files(stable_root).items():
+                if 'pool' in path.parts or 'by-hash' in path.parts or 'changelogs' in path.parts:
+                    self.assertEqual((promoted / path).read_bytes(), data)
+
+            for current in (stable_root, promoted):
+                with patch.dict(published, stable=current):
+                    renewal = self.root / f'renewal-{current.name}'
+                    renewal.mkdir()
+                    previous, renewed = renewal / 'previous', renewal / 'candidate'
+                    self.assertFalse(stable_channel.recover_renewal(previous, renewed, tip))
+                    stable_channel.renew_inputs(previous / 'snapshot', renewal, tip)
+                    with patch.dict(os.environ, signer_env('active', 'stable')):
+                        stable_channel.sign(renewal, previous / 'snapshot', renewed)
+                    with patch.dict(published, stable=renewed):
+                        publication.confirm_live(renewed, test, replaced='stable', attempts=1)
+                    self.assertIn(f'X-PXE-Previous-InRelease-SHA256: {channel.file_hash(current / "dists/stable/InRelease")}\n',
+                                  (renewed / 'dists/stable/Release').read_text())
+                    kept = {path: data for path, data in files(current).items()
+                            if path.name not in snapshot.static.RELEASE_FILES}
+                    self.assertEqual({path: (renewed / path).read_bytes() for path in kept}, kept)
+
+        package = self.root / 'keyring.deb'
+        payload = self.root / 'keyring-payload'
+        run('python3', native / 'build-archive-keyring.py', package, '--version', '0.1.0~beta3',
+            '--maintainer', 'Fixture')
+        run('dpkg-deb', '--extract', package, payload)
+        expected = {f'twt-deploy-{suite}-archive-keyring.gpg': keys(suite)[0].read_bytes()
+                    for suite in ('stable', 'test')}
+        self.assertEqual({path.name: data for path, data in files(payload).items()}, expected)
+        self.assertEqual({path.name: path.read_bytes() for path in combined.rglob('*.gpg')
+                          if path.name != 'Release.gpg'}, expected)
 
 
 if __name__ == '__main__':

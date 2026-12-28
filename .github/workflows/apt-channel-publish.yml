@@ -78,7 +78,7 @@ jobs:
           STABLE: ${{ steps.plan.outputs.stable }}
           TEST: ${{ steps.plan.outputs.test }}
         run: |
-          python3 packaging/ci/apt_channel_publish.py stage "$STABLE" "$RUNNER_TEMP/assets" --test "$TEST"
+          python3 packaging/ci/apt_channel_publish.py stage "$STABLE" "$RUNNER_TEMP/assets" --test "$TEST" --replaced test
           npm ci --prefix packaging/cloudflare
           packaging/cloudflare/node_modules/.bin/wrangler versions upload --config packaging/cloudflare/wrangler.jsonc \
             --assets "$RUNNER_TEMP/assets" --dry-run

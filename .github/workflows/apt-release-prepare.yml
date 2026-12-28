@@ -92,7 +92,7 @@ jobs:
           set -euo pipefail
           previous="$RUNNER_TEMP/previous/snapshot"
           if [[ -f "$previous/stable-provenance.json" ]] &&
-             [[ "$GITHUB_EVENT_NAME" == schedule || "$PRIMARY_TRANSITION" == true ]]; then
+             [[ "$GITHUB_EVENT_NAME" == schedule || -d packaging/ci/keys/stable/previous ]]; then
             mkdir -p "$RUNNER_TEMP/candidate"
             python3 packaging/ci/apt_stable_channel.py renew-inputs "$previous" "$RUNNER_TEMP/channel-renewal"
             exit 0
@@ -263,7 +263,7 @@ jobs:
           test_snapshot="$RUNNER_TEMP/current-test/snapshot"
           args=()
           if [[ -d "$test_snapshot" ]]; then args=(--test "$test_snapshot"); fi
-          python3 packaging/ci/apt_channel_publish.py stage "$RUNNER_TEMP/candidate/snapshot" "$RUNNER_TEMP/assets" "${args[@]}"
+          python3 packaging/ci/apt_channel_publish.py stage "$RUNNER_TEMP/candidate/snapshot" "$RUNNER_TEMP/assets" --replaced stable "${args[@]}"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26.15.0'
@@ -295,7 +295,7 @@ jobs:
           test_snapshot="$RUNNER_TEMP/current-test/snapshot"
           args=()
           if [[ -d "$test_snapshot" ]]; then args=(--test "$test_snapshot"); fi
-          python3 packaging/ci/apt_channel_publish.py confirm "$RUNNER_TEMP/candidate/snapshot" "${args[@]}"
+          python3 packaging/ci/apt_channel_publish.py confirm "$RUNNER_TEMP/candidate/snapshot" --replaced stable "${args[@]}"
       - name: Highlight the approved GitHub release
         shell: bash
         env:

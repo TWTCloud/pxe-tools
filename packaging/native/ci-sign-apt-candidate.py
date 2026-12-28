@@ -182,8 +182,9 @@ def main() -> None:
         proof = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/apt-proof.py'))
         keyring, primary, signing = proof['channel_keys'](suite)
         if args.previous is not None:
-            args.previous_keyring, args.previous_primary_fingerprint = keyring, primary
-            args.previous_signing_fingerprint = None
+            (args.previous_keyring, args.previous_primary_fingerprint,
+             args.previous_signing_fingerprint) = proof['verify_signature'](
+                keyring, args.previous / 'dists/stable/InRelease', None, primary, previous=True)
     else:
         primary, signing = args.primary_fingerprint.upper(), args.signing_fingerprint.upper()
     with signing_home(primary, signing, suite) as (home, password_file):

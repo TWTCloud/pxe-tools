@@ -221,6 +221,36 @@ class PublicReadBack(unittest.TestCase):
 
 
 class SnapshotRecovery(unittest.TestCase):
+    def test_outgoing_signature_is_only_allowed_when_rereading_its_channel(self):
+        primary, signing, outgoing, old_signing, foreign = (digit * 40 for digit in '12345')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            active = root / 'stable/archive.gpg'
+            previous = root / 'stable/previous'
+            previous.mkdir(parents=True)
+            (previous / 'primary.txt').write_text(outgoing)
+            (previous / 'signing.txt').write_text(old_signing)
+            verify = channel.PROOF['verify_signature']
+            for issuer, signer, reread, accepted in (
+                (primary, signing, False, True),
+                (primary, signing, True, True),
+                (outgoing, old_signing, True, True),
+                (outgoing, old_signing, False, False),
+                (outgoing, foreign, True, False),
+                (foreign, old_signing, True, False),
+            ):
+                with self.subTest(issuer=issuer, signer=signer, reread=reread):
+                    status = f'[GNUPG:] VALIDSIG {signer} 2026-01-01 1 0 4 0 22 8 01 {issuer}\n'
+                    result = subprocess.CompletedProcess([], 0, stdout=status.encode())
+                    with patch.object(subprocess, 'run', return_value=result) as gpgv:
+                        if accepted:
+                            ring, _, _ = verify(active, root / 'InRelease', signing, primary, previous=reread)
+                            self.assertEqual(ring, active if issuer == primary else previous / 'archive.gpg')
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'Unexpected APT signing subkey or primary'):
+                                verify(active, root / 'InRelease', signing, primary, previous=reread)
+                        self.assertEqual(str(previous / 'archive.gpg') in gpgv.call_args.args[0], reread)
+
     def test_stable_readiness_requires_a_signed_digest_and_bounded_latest_archive(self):
         digest = hashlib.sha256(b'fixture').hexdigest()
         release = f'X-PXE-Snapshot-SHA256: {digest}\n'

@@ -248,7 +248,7 @@ def fetch(relative, limit, destination=None, *, origin=ORIGIN):
         return destination
 
 
-def public_release(suite, *, allow_expired=False, signed=None):
+def public_release(suite, *, allow_expired=False, signed=None, previous=True):
     if suite not in ('stable', 'test'):
         raise ValueError('unsupported APT suite')
     if signed is None:
@@ -258,8 +258,9 @@ def public_release(suite, *, allow_expired=False, signed=None):
     with tempfile.TemporaryDirectory(prefix='pxe-channel-proof-') as temporary:
         signature, clear = (Path(temporary) / name for name in ('InRelease', 'Release'))
         signature.write_bytes(signed)
-        keyring, primary, _ = channel_keys(suite)
-        PROOF['verify_signature'](keyring, signature, None, primary, output=clear)
+        keyring, primary, signing = channel_keys(suite)
+        PROOF['verify_signature'](keyring, signature, None if previous else signing, primary,
+                                  output=clear, previous=previous)
         text = clear.read_text()
     if field(text, 'Suite') != suite or field(text, 'Codename') != suite:
         raise ValueError('public APT suite differs from signed metadata')

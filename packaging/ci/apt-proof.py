@@ -9,10 +9,12 @@ from pathlib import Path
 KEY_DIRECTORY = Path(__file__).resolve().with_name('keys')
 
 
-def channel_keys(suite: str, directory: Path = KEY_DIRECTORY) -> tuple[Path, str, str]:
+def channel_keys(suite: str, directory: Path = KEY_DIRECTORY, *, previous: bool = False) -> tuple[Path, str, str]:
     if suite not in ('stable', 'test'):
         raise ValueError('unsupported signing channel')
     root = directory.resolve() / suite
+    if previous:
+        root /= 'previous'
     primary, signing = ((root / name).read_text().strip() for name in ('primary.txt', 'signing.txt'))
     if (primary == signing or not all(re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', value)
                                       for value in (primary, signing))):
@@ -27,8 +29,14 @@ def require_distinct_keys(directory: Path = KEY_DIRECTORY) -> None:
 
 
 def verify_signature(keyring: Path, infile: Path, signing: str | None, primary: str,
-                     *more: Path, output: Path | None = None) -> None:
-    args = ['gpgv', '--status-fd', '1', '--keyring', str(keyring)]
+                     *more: Path, output: Path | None = None,
+                     previous: bool = False) -> tuple[Path, str, str | None]:
+    trusted = [(keyring, primary, signing)]
+    if previous and (keyring.parent / 'previous').is_dir():
+        trusted.append(channel_keys(keyring.parent.name, keyring.parent.parent, previous=True))
+    args = ['gpgv', '--status-fd', '1']
+    for ring, _, _ in trusted:
+        args += ['--keyring', str(ring)]
     if output is not None:
         args += ['--output', str(output)]
     result = subprocess.run([*args, str(infile), *map(str, more)], capture_output=True)
@@ -37,10 +45,12 @@ def verify_signature(keyring: Path, infile: Path, signing: str | None, primary: 
     statuses = [line.split() for line in result.stdout.decode('utf-8').splitlines()
                 if line.startswith('[GNUPG:] ')]
     rows = [fields for fields in statuses if fields[1] == 'VALIDSIG']
-    if (any(fields[1] in ('REVKEYSIG', 'EXPKEYSIG', 'EXPSIG') for fields in statuses)
-            or len(rows) != 1 or rows[0][-1].upper() != primary or rows[0][2].upper() == primary
-            or (signing is not None and rows[0][2].upper() != signing)):
-        raise ValueError('Unexpected APT signing subkey or primary')
+    if len(rows) == 1 and not any(fields[1] in ('REVKEYSIG', 'EXPKEYSIG', 'EXPSIG') for fields in statuses):
+        signer, issuer = rows[0][2].upper(), rows[0][-1].upper()
+        for ring, primary, signing in trusted:
+            if issuer == primary and signer != primary and signing in (None, signer):
+                return ring, primary, signing
+    raise ValueError('Unexpected APT signing subkey or primary')
 
 
 def validate_keyring(keyring: Path, primary: str, signing: str | None, *, cert_only: bool = False) -> set[str]:

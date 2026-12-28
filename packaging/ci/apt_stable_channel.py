@@ -76,7 +76,7 @@ def latest_stable(destination):
         raise ValueError('public Stable index and its persistent snapshot are required')
     snapshot = publication.download_snapshot(assets[0], destination)
     actual = publication.signature_path(snapshot, 'stable').read_bytes()
-    publication.validate_tree(snapshot, 'stable', allow_expired=actual == served)
+    publication.validate_tree(snapshot, 'stable', allow_expired=actual == served, previous=actual == served)
     latest_run = int(STABLE_ARCHIVE.fullmatch(assets[0]['name'])[1])
     return snapshot, served, actual != served, latest_run
 

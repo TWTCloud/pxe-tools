@@ -68,14 +68,17 @@ installe sous `/usr/share/keyrings/`. Le Worker sert les mêmes octets à
 l’amorçage sous `/twt-deploy-stable-archive-keyring.gpg` et
 `/twt-deploy-test-archive-keyring.gpg`.
 
-Pour le premier remplacement, remplacez les trois fichiers publics de chaque
-canal, puis renseignez les secrets de la sous-clé active dans l’environnement
-`prod`. Stable utilise `APT_SIGNING_KEY` et `APT_SIGNING_PASSPHRASE`. Test
-utilise `APT_TEST_SIGNING_KEY` et `APT_TEST_SIGNING_PASSPHRASE`. La CI
-de PR accepte le certificat provisoire commun. La préparation, la construction
-sur `main` d’une version numérotée et la promotion exigent des sous-clés actives
-distinctes. Si un dépôt public existe sous une ancienne clé principale,
-validez la remise en service et la conservation des archives avant la bascule.
+Pour remplacer une clé principale, placez les trois fichiers publics sortants
+dans `keys/<canal>/previous/`, puis renseignez les nouveaux fichiers actifs
+et les secrets de la sous-clé active dans l’environnement `prod`. Stable
+utilise `APT_SIGNING_KEY` et `APT_SIGNING_PASSPHRASE`. Test utilise
+`APT_TEST_SIGNING_KEY` et `APT_TEST_SIGNING_PASSPHRASE`.
+La CI relit les index déjà publiés et leurs archives avec l’un des deux
+certificats. Les nouveaux index, le trousseau APT et l’amorçage du Worker
+utilisent les clés actives. Stable bascule à son prochain renouvellement
+ou à la prochaine promotion. Vérifiez les deux index en ligne, puis
+supprimez `previous/` dans chaque canal lorsque les deux signatures utilisent
+leurs clés actives.
 
 ### Renouvellement d’une sous-clé
 

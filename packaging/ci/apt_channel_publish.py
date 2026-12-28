@@ -57,13 +57,13 @@ def signature_path(root, suite):
     return root / f'dists/{suite}/InRelease'
 
 
-def validate_tree(root, suite, *, allow_expired=False):
+def validate_tree(root, suite, *, allow_expired=False, previous=False):
     if suite not in ('stable', 'test'):
         raise ValueError('invalid APT suite')
     validator = runpy.run_path(str(NATIVE / 'prepare-static-apt.py'))['validate']
-    keyring, primary, _ = channel.channel_keys(suite)
-    validator(root, keyring, primary, None,
-              suite=suite, allow_expired=allow_expired)
+    keyring, primary, signing = channel.channel_keys(suite)
+    validator(root, keyring, primary, None if previous else signing,
+              suite=suite, allow_expired=allow_expired, previous=previous)
 
 
 def unpack_snapshot(archive, destination):
@@ -117,12 +117,12 @@ def recover_test(destination, operation=None):
         return None, False
     latest = archives[0]
     snapshot = download_snapshot(latest, destination)
-    validate_tree(snapshot, 'test', allow_expired=True)
     receipt = TEST_ARCHIVE.fullmatch(latest['name'])
     signed = signature_path(snapshot, 'test').read_bytes()
     if hashlib.sha256(signed).hexdigest() != receipt['signed']:
         raise ValueError('archived Test signature differs from its receipt')
     if signed == served:
+        validate_tree(snapshot, 'test', allow_expired=True, previous=True)
         return snapshot, False
     previous = 'initial' if served is None else hashlib.sha256(served).hexdigest()
     if operation is not None and receipt['operation'] == operation and receipt['previous'] == previous:
@@ -156,6 +156,7 @@ def check_renewal():
             or not channel.matches('sha256:' + channel.DIGEST, latest.get('digest'))):
         raise ValueError('Stable renewal archive is unavailable or exceeds its budget')
     print('Public Stable signature, validity and persistent renewal archive verified.')
+    print('Supprimez les dossiers previous/ lorsque les deux index en ligne sont signés par leurs clés actives.')
 
 
 def test_plan(work, protected_tip, run_id, source):
@@ -194,10 +195,12 @@ def test_plan(work, protected_tip, run_id, source):
     return 'sign', stable, snapshot
 
 
-def stage_assets(stable, test, output, rpm):
+def stage_assets(stable, test, output, rpm, *, replaced=None):
     args = ['python3', str(NATIVE / 'prepare-static-apt.py'), str(stable), str(output)]
     if test is not None:
         args += ['--test-snapshot', str(test)]
+    if replaced is not None:
+        args += ['--replaced', replaced]
     subprocess.run(args, check=True)
     rpm_channel.stage(output, rpm)
 
@@ -242,9 +245,13 @@ def served_publicly(expected, attempts, delay):
     return False
 
 
-def confirm_live(stable, test, *, attempts=12, delay=10):
+def confirm_live(stable, test, *, replaced=None, attempts=12, delay=10):
     expected = {'stable': signature_path(stable, 'stable').read_bytes(),
                 'test': None if test is None else signature_path(test, 'test').read_bytes()}
+    if replaced is not None:
+        if expected[replaced] is None:
+            raise ValueError('the replaced APT suite is missing')
+        channel.public_release(replaced, signed=expected[replaced], previous=False)
     if not served_publicly(expected, attempts, delay):
         raise ValueError('both expected public APT suites were not visible before the deadline')
 
@@ -277,6 +284,7 @@ def main():
     stage.add_argument('stable', type=Path)
     stage.add_argument('output', type=Path)
     stage.add_argument('--test', type=Path)
+    stage.add_argument('--replaced', choices=('stable', 'test'))
     stage.add_argument('--rpm-channel', choices=rpm_channel.CHANNELS)
     stage.add_argument('--rpm-snapshot', type=Path)
     archive = commands.add_parser('archive-test')
@@ -289,6 +297,7 @@ def main():
     confirm = commands.add_parser('confirm')
     confirm.add_argument('stable', type=Path)
     confirm.add_argument('--test', type=Path)
+    confirm.add_argument('--replaced', choices=('stable', 'test'))
     confirm.add_argument('--prune-test', action='store_true')
     args = parser.parse_args()
     if args.operation == 'recover-stable':
@@ -305,7 +314,7 @@ def main():
         if (args.rpm_channel is None) != (args.rpm_snapshot is None):
             parser.error('a DNF candidate needs both its channel and its snapshot')
         candidates = {} if args.rpm_channel is None else {args.rpm_channel: args.rpm_snapshot}
-        stage_assets(args.stable, args.test, args.output, candidates)
+        stage_assets(args.stable, args.test, args.output, candidates, replaced=args.replaced)
     elif args.operation == 'archive-test':
         archive_test(args.test, args.previous, args.intent)
     elif args.operation == 'check-stable':
@@ -314,7 +323,7 @@ def main():
     elif args.operation == 'check-renewal':
         check_renewal()
     else:
-        confirm_live(args.stable, args.test)
+        confirm_live(args.stable, args.test, replaced='test' if args.prune_test else args.replaced)
         if args.prune_test:
             prune_test(args.test)
 

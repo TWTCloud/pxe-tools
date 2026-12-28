@@ -72,7 +72,7 @@ def inventory(root: Path, suite: str) -> set[str]:
 
 
 def validate(root: Path, keyring: Path, primary: str, signing: str | None, *, allow_expired: bool = False,
-             suite: str = 'stable') -> None:
+             suite: str = 'stable', previous: bool = False) -> None:
     if keyring.is_symlink() or not keyring.is_file():
         raise ValueError('trusted public keyring must be a regular file')
     if not all(re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', value) for value in (primary, signing) if value is not None):
@@ -87,7 +87,8 @@ def validate(root: Path, keyring: Path, primary: str, signing: str | None, *, al
 
     with tempfile.TemporaryDirectory(prefix='pxe-release-verify-') as temporary:
         clear = Path(temporary) / 'release'
-        PROOF['verify_signature'](keyring, signed, signing, primary, output=clear)
+        keyring, primary, signing = PROOF['verify_signature'](
+            keyring, signed, signing, primary, output=clear, previous=previous)
         PROOF['verify_signature'](keyring, detached, signing, primary, release)
         if clear.read_bytes() != release.read_bytes():
             raise ValueError('InRelease and Release differ')
@@ -185,8 +186,11 @@ def main() -> None:
     parser.add_argument('--primary-fingerprint')
     parser.add_argument('--signing-fingerprint')
     parser.add_argument('--test-snapshot', type=Path)
+    parser.add_argument('--replaced', choices=('stable', 'test'))
     parser.add_argument('--unsigned', action='store_true', help='stage unsigned fixtures for a local dry run')
     args = parser.parse_args()
+    if args.replaced == 'test' and args.test_snapshot is None:
+        parser.error('the replaced Test suite is missing')
     snapshot, output = args.snapshot.absolute(), args.output.absolute()
     override = (args.keyring, args.primary_fingerprint, args.signing_fingerprint)
     if any(override) and not all(override):
@@ -206,8 +210,9 @@ def main() -> None:
             validate_release(root, files, suite, allow_expired=allow_expired)
         else:
             keyring, primary, signing = keys[suite]
-            validate(root, keyring, primary, signing if suite == 'stable' and args.keyring else None,
-                     suite=suite, allow_expired=allow_expired)
+            strict = suite == args.replaced or (suite == 'stable' and args.keyring is not None)
+            validate(root, keyring, primary, signing if strict else None,
+                     suite=suite, allow_expired=allow_expired, previous=not strict)
 
     validate_stage(snapshot, 'stable')
     with tempfile.TemporaryDirectory(prefix='.pxe-static-', dir=output.parent) as temporary:

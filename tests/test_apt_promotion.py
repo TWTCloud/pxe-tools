@@ -328,7 +328,7 @@ class PromotionTest(unittest.TestCase):
             tree, pending = stable_channel.recover_stable(self.root, self.version, self.tip)
             self.assertEqual((tree, pending), (candidate, True))
             download.assert_called_once_with(archive, self.root / 'stable')
-            validate.assert_called_once_with(candidate, 'stable', allow_expired=False)
+            validate.assert_called_once_with(candidate, 'stable', allow_expired=False, previous=False)
             preflight.assert_called_once_with(*inputs)
             with self.assertRaisesRegex(ValueError, 'does not describe this pending promotion'):
                 stable_channel.recover_stable(self.root, '0.1.0~beta74', self.tip)
