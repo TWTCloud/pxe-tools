@@ -33,9 +33,12 @@ CONTROL
 make_package pxe-tools "$fixture/good.deb"
 make_package pxe-tools-local-test "$fixture/wrong.deb"
 gpg --homedir "$gnupg" --batch --pinentry-mode loopback --passphrase '' \
-    --quick-generate-key 'PXE fixture <fixture@example.invalid>' ed25519 sign 1d >/dev/null 2>&1
-fingerprint=$(gpg --homedir "$gnupg" --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1=="fpr" && !found {print $10;found=1}')
-gpg --homedir "$gnupg" --batch --export "$fingerprint" > "$fixture/key.gpg"
+    --quick-generate-key 'PXE fixture <fixture@example.invalid>' ed25519 cert 1d >/dev/null 2>&1
+fixture_primary=$(gpg --homedir "$gnupg" --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1=="fpr" && !found {print $10;found=1}')
+gpg --homedir "$gnupg" --batch --pinentry-mode loopback --passphrase '' \
+    --quick-add-key "$fixture_primary" ed25519 sign 1d >/dev/null 2>&1
+fingerprint=$(gpg --homedir "$gnupg" --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1=="ssb" {subkey=1;next} subkey && $1=="fpr" && !found {print $10;found=1}')
+gpg --homedir "$gnupg" --batch --export "$fixture_primary" > "$fixture/key.gpg"
 builder="$root/packaging/native/build-apt-release-candidate.py"
 python3 "$builder" "$fixture/good.deb" "$fixture/repository" --gnupg-home "$gnupg" --fingerprint "$fingerprint" --valid-days 1 >/dev/null
 
@@ -66,7 +69,7 @@ updater_changelog="${deb_path%.deb}.changelog"
 canonical_changelog="$fixture/changelog-repository/changelogs/$changelog"
 cmp "$canonical_changelog" "$fixture/changelog-repository/$updater_changelog"
 python3 "$root/packaging/native/prepare-static-apt.py" "$fixture/changelog-repository" "$fixture/changelog-assets" \
-    --keyring "$fixture/key.gpg" --primary-fingerprint "$fingerprint" --signing-fingerprint "$fingerprint" >/dev/null
+    --keyring "$fixture/key.gpg" --primary-fingerprint "$fixture_primary" --signing-fingerprint "$fingerprint" >/dev/null
 cmp "$canonical_changelog" "$fixture/changelog-assets/apt/$updater_changelog"
 python3 "$builder" "$fixture/good.deb" "$fixture/changelog-next" --gnupg-home "$gnupg" --fingerprint "$fingerprint" \
     --previous "$fixture/changelog-repository" >/dev/null

@@ -89,9 +89,7 @@ class SigningRotationFixture(unittest.TestCase):
     def test_channels_reject_the_other_subkey_under_the_same_primary(self):
         rings = {'stable': (self.old_key, self.primary, self.old_signer),
                  'test': (self.root / 'test-public.gpg', self.primary, self.new_signer)}
-        rings['test'][0].write_bytes(self.run_checked(
-            *self.gpg, '--export-filter', f'keep-subkey=key_fpr = {self.new_signer}',
-            '--export', self.primary))
+        rings['test'][0].write_bytes(self.run_checked(*self.gpg, '--export', f'{self.new_signer}!'))
         if shutil.which('dpkg-deb'):
             keys = self.root / 'keys'
             for suite, (ring, primary, signing) in rings.items():

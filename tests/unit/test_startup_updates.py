@@ -32,11 +32,11 @@ apt = load("apt_console_update", "packaging/native/apt-console-update.py")
 class StartupUpdates(unittest.TestCase):
     def test_prefers_renamed_payloads_over_installed_transition_packages(self):
         names = {"pxe-tools": "1.0", "twt-deploy": "1.1",
-                 "pxe-tools-ansible": "1.0", "twt-deploy-ansible": "1.1"}
+                 "pxe-tools-ansible": "1.0", "twt-deploy-ansible": "1.1", apt.KEYRING_PACKAGE: "1.1"}
         def query(command, **_):
             return subprocess.CompletedProcess(command, 0, "installed\t" + names[command[-1]])
         with patch.object(apt.subprocess, "run", side_effect=query):
-            self.assertEqual(apt.Apt.installed(), {"twt-deploy": "1.1", "twt-deploy-ansible": "1.1"})
+            self.assertEqual(apt.Apt.installed(), {"twt-deploy": "1.1", "twt-deploy-ansible": "1.1", apt.KEYRING_PACKAGE: "1.1"})
 
     def test_recovers_beta71_exchange_from_saved_plan(self):
         for complete in (False, True):
@@ -94,7 +94,7 @@ class StartupUpdates(unittest.TestCase):
     def test_apt_probe_reads_only_pxe_candidate_before_database_creation(self):
         fake = apt.Apt
         with (
-            patch.object(apt, "official_source", return_value=("stable", ("arm64",))),
+            patch.object(apt, "official_source", return_value=("stable", ("arm64",), apt.KEYRING)),
             patch.object(apt, "Apt", autospec=True) as adapter,
             patch("builtins.print") as output,
         ):
@@ -119,7 +119,9 @@ class StartupUpdates(unittest.TestCase):
         self.assertIs(apt.Apt, fake)
 
     def test_selected_channel_builds_a_source_from_trusted_constants(self):
-        with tempfile.TemporaryDirectory() as work, patch.object(apt, "official_source", return_value=("stable", ("arm64",))):
+        recognized = ("stable", ("arm64",), apt.CHANNEL_KEYRINGS["stable"])
+        with (tempfile.TemporaryDirectory() as work, patch.object(apt, "official_source", return_value=recognized),
+              patch.object(apt, "trusted_file", return_value=True) as trusted):
             root = Path(work)
             with self.assertRaises(ValueError):
                 apt.configured_apt("stable test", root)
@@ -127,7 +129,9 @@ class StartupUpdates(unittest.TestCase):
             apt.configured_apt("test", root)
             self.assertEqual((root / "pxe-tools.sources").read_text(),
                              f"Types: deb\nURIs: {apt.REPOSITORY}\nSuites: test\n"
-                             f"Components: main\nArchitectures: arm64\nSigned-By: {apt.KEYRING}\n")
+                             f"Components: main\nArchitectures: arm64\nSigned-By: {apt.CHANNEL_KEYRINGS['test']}\n")
+            trusted.return_value = False
+            self.assertIsNone(apt.configured_apt("test", root))
 
     def test_apt_refuses_to_open_a_source_for_an_offer_from_the_other_channel(self):
         with sqlite3.connect(":memory:") as db:
