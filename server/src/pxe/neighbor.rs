@@ -84,7 +84,7 @@ pub(crate) fn foreign(
     if seen.iter().any(|card| known.contains(card)) {
         return Ok(false);
     }
-    let message = format!("Demande réseau refusée : {peer} répond avec la carte {card}, absente de l’inventaire de cet appareil.");
+    let message = format!("Demande réseau refusée : {peer} répond avec la carte {card}, qui n’est pas celle de cet appareil.");
     refuse(db, machine, &message)
 }
 

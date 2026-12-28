@@ -66,9 +66,10 @@ l'appareil. En cas d'écart, la demande est refusée et le journal de l'appareil
   le premier inventaire n'est accepté que de cette carte ;
 - avec un relais DHCP, cette comparaison ne s'applique pas : réservez un réseau séparé.
 
-Les appareils découverts sans nom ni opération sont limités à 5 000 fiches et à 64 Mio
-d'inventaires. Au-delà, les nouveaux appareils ne sont plus enregistrés : supprimez les fiches
-inutiles. Les autres appareils continuent de fonctionner.
+Les appareils découverts sans nom ni opération sont limités à 5 000 fiches et à 128 Mio
+d'inventaires, relevés gardés compris. Au-delà, les nouveaux appareils ne sont plus enregistrés et
+ceux de cette liste ne sont plus mis à jour : supprimez les fiches inutiles. Les autres appareils
+continuent de fonctionner.
 
 ## Console et services de démarrage
 

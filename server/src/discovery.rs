@@ -503,9 +503,12 @@ mod wait_tests {
             .query_row("SELECT COUNT(*),COUNT(inventory_snapshot_json) FROM discoveries", [], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap();
         assert_eq!(snapshots, (6, 3));
-        db.execute(
-            "INSERT INTO machines(mac,status,inventory_json) VALUES('02:01:00:00:00:01','discovered',hex(zeroblob(33554432)))",
-            [],
+        // The current inventory takes half of the limit, a kept report the other half.
+        db.execute_batch(
+            "INSERT INTO machines(id,mac,status,inventory_json)
+             VALUES(900,'02:01:00:00:00:01','discovered',hex(zeroblob(33554432)));
+             INSERT INTO discoveries(machine_id,inventory_snapshot_json)
+             SELECT 900,inventory_json FROM machines WHERE id=900;",
         )
         .unwrap();
         assert_eq!(report(&mut db, None, &inventory(2), None, None).unwrap().0, 503);
