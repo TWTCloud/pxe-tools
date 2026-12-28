@@ -238,7 +238,7 @@ impl Plan {
             .collect();
         let mut check = format!(
             "(\nset +eu\nbase64() {{ cat; }}\n\
-             set -- strict '' default '' '{}:{}={}'\n{}\n)\n",
+             set -- strict '' - '' '{}:{}={}'\n{}\n)\n",
             self.disk,
             self.identity,
             self.serial,
@@ -903,7 +903,7 @@ mod disks_without_serial {
         for source in [rhel(), Source::Ubuntu("24.04".into())] {
             for (identity, value) in [(SOLE_DISK, single.as_str()), ("wwid", WWID)] {
                 let answer = configuration(&plan(source.clone(), identity, value)).unwrap();
-                assert!(answer.contains(&format!("set -- strict '' default '' '/dev/sda:{identity}={value}'")), "{identity}");
+                assert!(answer.contains(&format!("set -- strict '' - '' '/dev/sda:{identity}={value}'")), "{identity}");
                 assert!(answer.is_ascii(), "{identity}");
             }
         }
