@@ -238,10 +238,12 @@ if [ "$variant" = apt ]; then
             # A reinstallation runs the published preinst and postinst with
             # an already configured instance, reproducing the half-configured state.
             if [[ "$ID" = ubuntu && "$1" = '0.1.0~beta75' ]]; then
-                if dpkg -i /var/tmp/baseline.deb > /var/tmp/baseline.log 2>&1; then
-                    exit 1
-                fi
+                # The orphan can let disable succeed even though the unit is gone.
+                rm -- "$orphan"
+                baseline_status=0
+                dpkg -i /var/tmp/baseline.deb > /var/tmp/baseline.log 2>&1 || baseline_status=$?
                 cat /var/tmp/baseline.log
+                test "$baseline_status" -ne 0
                 grep -Fq "could not disable $legacy" /var/tmp/baseline.log
                 test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' twt-deploy)" = "half-configured $2"
                 if systemctl is-active --quiet pxe-tools-worker.service; then exit 1; fi
