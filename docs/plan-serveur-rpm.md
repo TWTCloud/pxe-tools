@@ -269,6 +269,10 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 - [x] Le même essai en x86_64 sous Hyper-V. Il a révélé le chargeur ARM64 publié avec
   `mv`, qui gardait l'étiquette de son dossier de travail : un fichier servi par
   TFTP se copie, il ne se déplace pas.
+- [x] AlmaLinux 10.3 x86_64 sous Hyper-V : la recette étendue au proxy DHCP et
+  à son serveur de baux indépendant passe avec les
+  [RPM de `2d8bed26`](https://github.com/TWTCloud/twt-deploy/actions/runs/52483905648).
+  Les deux chargeurs UEFI sont reçus et le suivi lit le journal de `dnsmasq`.
 - [x] Client BIOS, Debian 13 installé depuis la console, jusqu'à la connexion.
 - [x] Client UEFI Secure Boot, clé de l'instance inscrite avec MokManager, Debian 13
   installé jusqu'à la connexion.
@@ -326,6 +330,14 @@ Réception sur Fedora :
   indépendant, annonces et transferts TFTP UEFI x64 et ARM64, suivi des annonces
   `dnsmasq` 2.93 dans la base et menu HTTP. La mise à niveau reprend les services
   configurés. Aucun refus SELinux avec `enforcing`.
+- [x] Le [RPM de `c8ff7369`](https://github.com/TWTCloud/twt-deploy/actions/runs/52617436148)
+  sur le même serveur Fedora ARM64 a servi un vrai client x86_64 Hyper-V Gen2.
+  Un relais Ethernet entre les invités reliait les deux hôtes par SSH et
+  limitait DHCP au switch privé du banc. Le client a obtenu son bail, chargé le
+  shim et GRUB par TFTP et démarré Alpine 3.24.4 depuis le menu HTTP. Son
+  inventaire a été reçu avec un VHDX de 16 Gio et 2 Gio de mémoire, Secure Boot
+  désactivé. À 768 Mio, le même client chargeait Alpine mais envoyait un
+  inventaire vide, refusé avec HTTP 422.
 
 Reste à décider avant une publication : l'adresse du dépôt pour Fedora. Le fichier
 `.repo` actuel se nomme « Enterprise Linux 10 », mais ses paquets conviennent.
@@ -397,8 +409,9 @@ sudo bash test_el10_selinux.sh 'twt-deploy-0.0.1~ci1.aarch64.rpm' dhcp_client.py
 La sonde vérifie que le bail vient du DHCP indépendant et que le proxy ne
 propose pas d’adresse. Une requête PXE sur UDP 4011 donne le chargeur attendu
 pour chaque architecture, puis TFTP le livre. Le journal de `dnsmasq` doit faire
-apparaître le client comme détecté par DHCP proxy dans la base. Le démarrage
-d’un vrai client x86 depuis un serveur RPM ARM64 reste un essai réel à faire.
+apparaître le client comme détecté par DHCP proxy dans la base. Pour le client
+x86 démarré depuis un serveur RPM ARM64, les prochains essais couvrent Secure
+Boot et le premier démarrage sur le disque installé.
 
 ## Reprise
 
