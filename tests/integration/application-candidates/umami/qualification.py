@@ -1,4 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+from runpy import run_path
+from secrets import token_urlsafe
+from subprocess import CalledProcessError
+from types import SimpleNamespace
 from uuid import UUID
 
 LOGIN_PATH = '/login'
@@ -28,6 +32,7 @@ def endpoints(case):
 
 
 def fixture(case):
+    check_failed_password_copy(case)
     website_id = UUID(FIXTURE)
     case.sql(f"""
 INSERT INTO website (website_id, name, domain, user_id, created_by)
@@ -35,6 +40,32 @@ SELECT '{website_id}', 'Site de qualification', 'qualification.example.test', us
 FROM "user" WHERE role = 'admin';
 """)
     (case.instance / 'data/twt-qualification.txt').write_text(README)
+
+
+def check_failed_password_copy(case):
+    adapter = case.module / 'catalogue' / 'umami' / 'adapter.py'
+    account = run_path(str(adapter))['account']
+    password = token_urlsafe(36)
+    case.secrets.add(password)
+    constraint = 'twt_qualification_reject_copy'
+
+    def reject_password_row(*arguments, data):
+        column = 'password text) ON COMMIT DROP;'
+        assert data.count(column) == 1, 'La table temporaire Umami est introuvable.'
+        guarded = data.replace(column, f'password text CONSTRAINT {constraint} CHECK (false)) ON COMMIT DROP;')
+        return case.compose('exec', '-T', *arguments, data=guarded)
+
+    try:
+        account(SimpleNamespace(login='qualification', cli=reject_password_row), password)
+    except CalledProcessError as error:
+        assert constraint in error.stderr, 'La contrainte de recette n’a pas interrompu COPY.'
+        assert password not in error.stderr and password not in error.stdout, 'psql divulgue le mot de passe.'
+    else:
+        raise AssertionError('COPY a accepté la ligne que la recette devait refuser.')
+
+    logs = case.compose('logs', 'db')
+    assert constraint in logs, 'L’échec de COPY est absent du journal PostgreSQL.'
+    assert password not in logs, 'Le journal PostgreSQL divulgue le mot de passe.'
 
 
 def verify_fixture(case):

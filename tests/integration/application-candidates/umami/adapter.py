@@ -35,10 +35,12 @@ def account(app, password, *, first=False):
     expected = f"AND u.username = 'admin' AND u.password = '{SEED_HASH}'" if first else (
         f"AND u.username = access.username AND u.password <> '{SEED_HASH}'"
     )
-    # COPY supplies the password separately from SQL text. No password is persisted
-    # in the database, supplied as a command argument or quoted in statement logs.
+    # COPY supplies the password separately from SQL text. Suppress COPY's row
+    # context in both server and client errors during this transaction.
     app.cli('db', 'psql', '-X', '-U', 'app', '-d', 'app', '-q', '-v', 'ON_ERROR_STOP=1', data=f"""
+\\set VERBOSITY terse
 BEGIN;
+SET LOCAL log_error_verbosity = 'terse';
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TEMP TABLE first_access (username text, password text) ON COMMIT DROP;
 COPY first_access FROM STDIN;
