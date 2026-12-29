@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import platform
 import runpy
 import shutil
 import signal
@@ -30,6 +31,7 @@ CHECKS = Path('/var/tmp/exchange-checks')
 PROGRAM = Path('/usr/lib/pxe-tools/pxe-tools-server')
 OLD_DEB, = (FIXTURE/'old').glob('pxe-tools_*.deb')
 MODULE = sys.argv[3] == 'with'
+UBUNTU = platform.freedesktop_os_release()['ID'] == 'ubuntu'
 
 
 def invoke(*args, **kwargs):
@@ -467,7 +469,9 @@ def recover(scenario, version):
     configured = subprocess.run(['dpkg', '--configure', '-a'], check=False)
     if configured.returncode:
         assert scenario != 'download' and output('dpkg', '--audit')
-    apt_exchange('--fix-broken', 'install')
+    # On Ubuntu the old package cannot be configured again, so the documented
+    # repair upgrades it together with the new package.
+    apt_exchange('--fix-broken', 'install', *([CORE, OLD] if UBUNTU else []))
     apt_exchange('full-upgrade')
     if scenario == 'transition':
         assert invocations == [output('systemctl', 'show', '-p', 'InvocationID', '--value', unit)

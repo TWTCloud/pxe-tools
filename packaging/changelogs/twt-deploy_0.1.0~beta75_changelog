@@ -2,6 +2,7 @@ twt-deploy (0.1.0~beta75) stable; urgency=medium
 
   * Donner une clé de signature à chaque canal (#544)
   * La mise à jour aboutit de nouveau sur Ubuntu. Si votre serveur est bloqué,
-    lancez sudo apt update puis sudo apt-get --fix-broken install twt-deploy.
+    lancez sudo apt update puis
+    sudo apt-get --fix-broken install twt-deploy pxe-tools.
 
  -- PXE Tools <security@pxetools.com>  Tue, 29 Dec 2026 07:01:16 +0100

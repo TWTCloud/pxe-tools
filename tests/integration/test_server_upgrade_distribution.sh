@@ -219,17 +219,22 @@ if [ "$variant" = apt ]; then
         options=()
         if [[ -f /var/tmp/baseline.deb ]]; then
             systemctl start dbus.socket pxe-tools-worker.service
-            ready=false
-            for _ in {1..60}; do
+            # The package refuses to stop a worker that still has a subprocess.
+            settled=0
+            for _ in {1..120}; do
                 busy=$(sqlite3 -readonly /var/lib/pxe-tools/pxe-tools.sqlite \
                     "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE status IN ('pending','running'));")
-                if [[ "$busy" == 0 ]] && systemctl is-active --quiet pxe-tools-worker.service; then
-                    ready=true
-                    break
+                worker=$(systemctl show -p MainPID --value pxe-tools-worker.service)
+                group=$(systemctl show -p ControlGroup --value pxe-tools-worker.service)
+                if [[ "$busy" == 0 && "$worker" != 0 && "$(cat "/sys/fs/cgroup$group/cgroup.procs")" == "$worker" ]]; then
+                    settled=$((settled + 1))
+                    if [[ "$settled" == 5 ]]; then break; fi
+                else
+                    settled=0
                 fi
                 sleep 1
             done
-            test "$ready" = true
+            test "$settled" = 5
             # A reinstallation runs the published preinst and postinst with
             # an already configured instance, reproducing the half-configured state.
             if [[ "$ID" = ubuntu && "$1" = '0.1.0~beta75' ]]; then

@@ -650,8 +650,8 @@ class Lifecycle:
         if prior['phase'] != 'configuring' or prior['version'] == version:
             return
         # Beta 74 marked configuration as started before disabling the old
-        # monitor. Beta 75 can continue the same migrations on Ubuntu.
-        if (prior['version'], version) == ('0.1.0~beta74', '0.1.0~beta75'):
+        # monitor. Later versions can continue the same migrations on Ubuntu.
+        if prior['version'] == '0.1.0~beta74':
             os_release = self.path('/etc/os-release')
             if (prior.get('snapshot') and (self.home / prior['id'] / 'manifest.json').is_file()
                     and os_release.is_file()

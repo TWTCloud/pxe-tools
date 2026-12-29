@@ -131,10 +131,11 @@ livre `/etc/apt/apt.conf.d/01twt-deploy`, qui protège les deux paquets renommé
 du retrait automatique. Une désinstallation complète efface aussi les sauvegardes de
 `/var/lib/pxe-tools-native/upgrade/` après votre accord.
 
-Si la désactivation de l’ancien service bloque la mise à jour sur Ubuntu en
-bêta 73 ou 74, installez la bêta 75 depuis le canal Test. Exécutez
-`sudo apt update`, puis `sudo apt-get --fix-broken install twt-deploy`.
-La mise à jour reprend avec les données et la sauvegarde existantes.
+Sur Ubuntu, la désactivation de l’ancien service peut bloquer une mise à jour
+depuis la bêta 74 ou une version plus ancienne. Exécutez `sudo apt update`,
+puis `sudo apt-get --fix-broken install twt-deploy pxe-tools`, en nommant les
+deux paquets. La mise à jour reprend avec les données et la sauvegarde
+existantes.
 
 ### Retour à la bêta 71
 
