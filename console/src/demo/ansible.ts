@@ -1,4 +1,5 @@
 /** Ansible dans la démonstration : réglages gardés le temps de la visite. */
+import { ErreurApi } from "../api/client.ts";
 import type { ReglagesAnsible, SaisieGit, SaisieModule } from "../api/types.ts";
 
 let reglages: ReglagesAnsible = {
@@ -22,12 +23,18 @@ let reglages: ReglagesAnsible = {
         { name: "base", digest: "demo-base", approved: false, changes: { added: [], modified: ["roles/base/tasks/main.yml"], removed: [] } },
       ],
     },
-    variables: [],
+    variables: [
+      { playbook: "base", used_by: ["modèle Atelier", "appareil atelier-01"], text: String.raw`{
+  "site": "d\u{e9}monstration"
+}`, digest: "demo-variables-base", approvable: true, approved: false },
+      { playbook: "atelier", used_by: ["appareil atelier-02"], text: "@atelier.yml", digest: "demo-variables-fichier", approvable: false, approved: false },
+      { playbook: "atelier", used_by: ["modèle Salle de cours"], text: '{\n  "site": "cours"\n}', digest: "demo-variables-atelier", approvable: true, approved: true },
+    ],
   },
   vault_pending: false,
 };
 
-export const ansibleDemo = () => reglages;
+export const ansibleDemo = () => reglages.git.approved_sources ? reglages : { ...reglages, approval: null };
 
 export function gitDemo({ github_token, github_token_clear, ...saisie }: SaisieGit) {
   reglages = { ...reglages, git: { ...saisie, token_saved: !github_token_clear && (reglages.git.token_saved || github_token !== "") } };
@@ -48,6 +55,17 @@ export function approuverDemo(nom: string) {
   reglages = {
     ...reglages,
     approval: { ...approval, candidate: { ...candidate, playbooks: candidate.playbooks.map((p) => (p.name === nom ? { ...p, approved: true, changes: null } : p)) } },
+  };
+}
+
+export function approuverVariablesDemo(digest: string) {
+  const { approval } = ansibleDemo();
+  if (!approval?.variables.some((v) => v.digest === digest && v.approvable)) {
+    throw new ErreurApi(409, "Les variables ont changé. Relisez-les avant de les approuver.", "conflict");
+  }
+  reglages = {
+    ...reglages,
+    approval: { ...approval, variables: approval.variables.map((v) => v.digest === digest ? { ...v, approved: true } : v) },
   };
 }
 

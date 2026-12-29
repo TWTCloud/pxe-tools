@@ -20,7 +20,7 @@ import {
   reglerReseauDemo, reseauDemo, servicesDemo,
 } from "./reglages.ts";
 import { applicationsDemo, catalogueApplicationsDemo, programmerApplicationsDemo } from "./applications.ts";
-import { ansibleDemo, approuverDemo, coffreDemo, gitDemo, moduleDemo, secretDemo } from "./ansible.ts";
+import { ansibleDemo, approuverDemo, approuverVariablesDemo, coffreDemo, gitDemo, moduleDemo, secretDemo } from "./ansible.ts";
 import {
   changerCompteDemo, comptesDemo, connexionDemo, creerCompteDemo, creerJetonDemo, jetonsDemo, journalDemo, renouvelerJetonDemo, revoquerJetonDemo,
 } from "./comptes.ts";
@@ -304,6 +304,7 @@ export const source: Source = {
     return { secret: "exemple-de-secret-de-demonstration" };
   },
   approuverSources: async (playbook) => approuverDemo(playbook),
+  approuverVariables: async (digest) => approuverVariablesDemo(digest),
   deverrouillerCoffre: async () => coffreDemo(),
   installerModuleAnsible: async () => undefined,
   commandeAnsible: async () => ({ job_id: "1", action_id: null }),

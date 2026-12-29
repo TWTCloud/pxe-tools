@@ -1526,6 +1526,15 @@ export interface VariablesAApprouver {
   approved: boolean;
 }
 
+/** Bilan en lecture seule des réglages Ansible. */
+export interface EtatVariablesAnsible {
+  approved: number;
+  pending: number;
+  blocked: number;
+}
+
+export type VueAnsible = ReglagesAnsible | { variable_status: EtatVariablesAnsible | null };
+
 export interface SaisieGit {
   sync_presets: boolean;
   repo_url: string;

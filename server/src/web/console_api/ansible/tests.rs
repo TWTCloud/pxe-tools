@@ -283,6 +283,58 @@ async fn seul_un_administrateur_approuve_les_variables() {
 }
 
 #[tokio::test]
+async fn la_lecture_des_reglages_donne_seulement_le_bilan_des_variables() {
+    let bench = Bench::new();
+    let reader = "lecteur";
+    account(&bench, reader, &[Permission::SettingsRead]);
+    let me = "/admin/api/me";
+    let section_visible = |view: Value| {
+        view["sections"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("ansible"))
+    };
+    assert!(!section_visible(get(&bench, reader, me).await));
+    assert_eq!(
+        get(&bench, reader, SETTINGS).await,
+        json!({ "variable_status": null })
+    );
+
+    set(&bench, "ansible_approved_sources", "on");
+    let approved = r#"{"site":"atelier"}"#;
+    model_with_variables(&bench, "Atelier", approved);
+    model_with_variables(&bench, "Salle", r#"{"site":"salle"}"#);
+    model_with_variables(&bench, "Fichier", "@vars.yml");
+    set(
+        &bench,
+        &approved_sources::variables_key("base", approved),
+        approved,
+    );
+    assert!(section_visible(get(&bench, reader, me).await));
+    assert_eq!(
+        get(&bench, reader, SETTINGS).await,
+        json!({ "variable_status": { "approved": 1, "pending": 1, "blocked": 1 } })
+    );
+    let view = get(&bench, ROOT, SETTINGS).await;
+    let variables = view["approval"]["variables"].as_array().unwrap();
+    let pending = variables
+        .iter()
+        .find(|entry| entry["approvable"] == true && entry["approved"] == false)
+        .unwrap();
+    let body = json!({ "digest": pending["digest"] }).to_string();
+    let refused = send(
+        &bench,
+        reader,
+        "POST",
+        &format!("{SETTINGS}/approve-variables"),
+        &body,
+    )
+    .await;
+    assert_error(&refused, 403, "forbidden");
+    assert_eq!(approved_variables(&bench).len(), 1);
+}
+
+#[tokio::test]
 async fn les_reglages_ansible_reprennent_les_controles_des_pages() {
     let bench = Bench::new();
     let git = format!("{SETTINGS}/git");

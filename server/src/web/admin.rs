@@ -857,7 +857,7 @@ impl Console {
                     return route.serve(&db, &db_path, &account).ok();
                 }
                 if let Action::ApiAnsible(route) = &action {
-                    return route.serve(&db, &db_path).ok();
+                    return route.serve(&db, &db_path, &account).ok();
                 }
                 if let Action::ApiAccounts(route) = &action {
                     return route

@@ -2,7 +2,7 @@
 /** Ansible : les réglages du module, et les commandes sur la fiche d’un appareil. */
 import { randomBytes } from "node:crypto";
 import { expect, test, type Page } from "./outils/essai.ts";
-import { champSecret, ouvrir, sansDebordement } from "./outils/controles.ts";
+import { champSecret, ouvreEtFermeAuClavier, ouvrir, sansDebordement } from "./outils/controles.ts";
 import { colle } from "./outils/presse-papiers.ts";
 import { dossierInstalle, ouvrirSection } from "./outils/reglages.ts";
 import { jouer, modifierReponse } from "./outils/reponses.ts";
@@ -94,6 +94,77 @@ test("les sources à approuver se relisent à 320 px, puis s’approuvent une pa
   await ansible.getByRole("button", { name: "Approuver" }).click();
   await expect(page.getByText("Sources approuvées")).toBeVisible();
   expect(demandes.map((d) => JSON.parse(d) as object)).toEqual([{ playbook: "atelier", digest }]);
+});
+
+test("à 320 px, le clavier permet de relire, annuler et approuver les variables à jour", async ({ page, serveur, surveillance }) => {
+  surveillance.tolerer(/status of 409/);
+  const nom = `Variables ${randomBytes(3).toString("hex")}`;
+  const ancien = JSON.stringify({ site: `démo<${"a".repeat(90)}>` });
+  const nouveau = JSON.stringify({ site: nom });
+  const cle = "ansible_approved_sources";
+  const precedent = serveur.base((b) => b.prepare("SELECT value FROM settings WHERE key=?").get(cle)?.value as string | undefined);
+  const activer = (valeur: string) => serveur.base((b) => b.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)").run(cle, valeur));
+  const id = serveur.base((b) => b.prepare(
+    "INSERT INTO presets(name,distro,admin_user_login,ansible_role,ansible_extra_vars) VALUES (?,'debian','technique','atelier',?)",
+  ).run(nom, ancien).lastInsertRowid);
+  const demandes: unknown[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && new URL(r.url()).pathname === `${REGLAGES}/approve-variables`) demandes.push(r.postDataJSON());
+  });
+  try {
+    await dossierInstalle(page);
+    await page.setViewportSize({ width: 320, height: 720 });
+    activer("off");
+    const ansible = await ouvrirAnsible(page);
+    await expect(ansible.getByRole("button", { name: "Enregistrer le dépôt" })).toBeVisible();
+    const titre = ansible.getByRole("heading", { name: "Variables supplémentaires" });
+    await expect(titre).toHaveCount(0);
+
+    activer("on");
+    await page.reload();
+    await expect(titre).toBeVisible();
+    await expect(ansible.getByText(`modèle ${nom}`, { exact: false })).toBeVisible();
+    const contenu = String.raw`d\u{e9}mo<${"a".repeat(90)}>`;
+    await expect(ansible.locator("pre")).toContainText(contenu);
+    await sansDebordement(page);
+    const bouton = ansible.getByRole("button", { name: "Approuver ces variables" });
+    const confirmation = page.getByRole("alertdialog", { name: "Approuver ces variables ?" });
+    await ouvreEtFermeAuClavier(page, bouton, confirmation);
+    expect(demandes).toEqual([]);
+
+    const confirmer = async (texte: string) => {
+      await bouton.press("Enter");
+      await expect(confirmation.locator("pre")).toContainText(texte);
+      await expect(confirmation.getByText(`modèle ${nom}`, { exact: false })).toBeVisible();
+      await sansDebordement(page);
+      const valider = confirmation.getByRole("button", { name: "Approuver", exact: true });
+      await confirmation.getByRole("button", { name: "Annuler" }).focus();
+      await page.keyboard.press("Tab");
+      await expect(valider).toBeFocused();
+      await page.keyboard.press("Enter");
+    };
+
+    serveur.base((b) => b.prepare("UPDATE presets SET ansible_extra_vars=? WHERE id=?").run(nouveau, id));
+    await confirmer(contenu);
+    await expect(page.getByText("Les variables ont changé. Relisez-les avant de les approuver.")).toBeVisible();
+    await expect(ansible.locator("pre")).toContainText(nom);
+    const [ancienneDemande] = demandes;
+    expect(ancienneDemande).toEqual({ digest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+
+    await confirmer(nom);
+    await expect(ansible.getByText("Variables approuvées", { exact: true })).toBeVisible();
+    await expect(bouton).toHaveCount(0);
+    expect(demandes).toHaveLength(2);
+    expect(demandes[1]).toEqual({ digest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(demandes[1]).not.toEqual(ancienneDemande);
+  } finally {
+    serveur.base((b) => {
+      b.prepare("DELETE FROM presets WHERE id=?").run(id);
+      b.prepare("DELETE FROM settings WHERE key LIKE 'ansible_approved_variables:%' AND value=?").run(nouveau);
+      if (precedent === undefined) b.prepare("DELETE FROM settings WHERE key=?").run(cle);
+    });
+    if (precedent !== undefined) activer(precedent);
+  }
 });
 
 test("le mot de passe du coffre part au serveur et quitte le champ", async ({ page }) => {

@@ -1,11 +1,11 @@
-/** Ansible : module, dépôt Git, clés, redéploiement, approbation des sources et coffre. */
+/** Ansible : module, dépôt Git, clés, redéploiement, approbations et coffre. */
 import { source } from "@donnees";
 import { Badge, Button, Checkbox, Input, InputArea, SensitiveInput, Switch } from "@cloudflare/kumo";
 import { useState, type ReactNode } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
-import type { ReglagesAnsible, SaisieModule, SourcesAApprouver } from "../api/types.ts";
-import { Copiable } from "../composants.tsx";
+import type { EtatVariablesAnsible, ReglagesAnsible, SaisieModule, SourcesAApprouver, VariablesAApprouver } from "../api/types.ts";
+import { Confirmation, Copiable } from "../composants.tsx";
 import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { enErreur } from "../modeles/champs.tsx";
@@ -41,15 +41,20 @@ export function Ansible() {
   const [installation, setInstallation] = useState(false);
   const { donnees: r, erreur } = useLecture(source.ansible, installation ? 3000 : undefined);
   // Ajusté pendant le rendu : la cadence découle de la dernière réponse.
-  if (r && (r.module.state === "installing") !== installation) setInstallation(r.module.state === "installing");
+  const enInstallation = !!r && "module" in r && r.module.state === "installing";
+  if (enInstallation !== installation) setInstallation(enInstallation);
+  if (!r) return <Section id="ansible"><Attente erreur={erreur} /></Section>;
+  if ("variable_status" in r) {
+    return r.variable_status && <Section id="ansible"><BilanVariables etat={r.variable_status} /></Section>;
+  }
   return (
-    <Section id="ansible" commande={r?.module.state === "installed" && (
+    <Section id="ansible" commande={r.module.state === "installed" && (
       <Switch size="sm" aria-label="Activer Ansible" checked={r.module.enabled}
         onCheckedChange={(enabled) => void executer(source.reglerModuleAnsible(saisieModule(r, { enabled })), enabled ? "Ansible activé" : "Ansible désactivé")} />
     )}>
       <div className="flex flex-col gap-5">
         <p className={texte}>Configure les appareils automatiquement après leur installation, avec vos propres recettes. Module facultatif, utile si vous connaissez déjà Ansible.</p>
-        {r ? <Contenu r={r} /> : <Attente erreur={erreur} />}
+        <Contenu r={r} />
       </div>
     </Section>
   );
@@ -65,6 +70,7 @@ function Contenu({ r }: { r: ReglagesAnsible }) {
       <Depot key={JSON.stringify(r.git)} git={r.git} />
       {installe && <Module key={JSON.stringify([r.module, r.webhook])} r={r} secret={secret} surSecret={setSecret} />}
       {r.approval && <Approbation candidat={r.approval.candidate} />}
+      <VariablesSupplementaires variables={r.approval?.variables} />
       {installe && <Coffre enAttente={r.vault_pending} />}
     </>
   );
@@ -196,6 +202,55 @@ export function Approbation({ candidat }: { candidat: SourcesAApprouver | null }
           ))}
         </>
       )}
+    </Bloc>
+  );
+}
+
+function TexteVariables({ variables }: { variables: VariablesAApprouver }) {
+  return (
+    <>
+      <p className={`${texte} wrap-anywhere`}>Playbook <span className="font-mono">{variables.playbook}</span> · {variables.used_by.join(", ")}</p>
+      <pre className="m-0 rounded-md bg-kumo-tint p-3 text-sm wrap-anywhere whitespace-pre-wrap text-kumo-default"><code>{variables.text}</code></pre>
+    </>
+  );
+}
+
+export function VariablesSupplementaires({ variables }: { variables: VariablesAApprouver[] | undefined }) {
+  const [choix, setChoix] = useState<VariablesAApprouver>();
+  if (!variables?.length) return null;
+  return (
+    <Bloc titre="Variables supplémentaires">
+      <p className={note}>Ces variables peuvent changer le résultat du playbook. Relisez-les avant de les approuver. Les caractères hors ASCII sont écrits <code>{String.raw`\u{…}`}</code>.</p>
+      {variables.map((v) => (
+        <div key={v.digest} className="flex min-w-0 flex-col gap-2 border-t border-kumo-hairline pt-3">
+          <TexteVariables variables={v} />
+          {v.approved ? <Badge variant="success">Variables approuvées</Badge> : v.approvable ? (
+            <>
+              <p className={note}>À approuver</p>
+              <Button size="sm" variant="secondary" className="self-start" onClick={() => setChoix(v)}>Approuver ces variables</Button>
+            </>
+          ) : <p className={note}>Impossible à approuver. Il faut un objet JSON simple. Les clés qui commencent par <code>__ansible</code> sont réservées.</p>}
+        </div>
+      ))}
+      <Confirmation ouvert={choix !== undefined} fermer={() => setChoix(undefined)}
+        titre="Approuver ces variables ?" texte="Relisez les valeurs qui seront utilisées par le playbook."
+        action="Approuver" surAction={async () => {
+          if (choix) await executer(source.approuverVariables(choix.digest), "Variables approuvées");
+        }}>
+        {choix && <div className="flex min-w-0 flex-col gap-2"><TexteVariables variables={choix} /></div>}
+      </Confirmation>
+    </Bloc>
+  );
+}
+
+export function BilanVariables({ etat }: { etat: EtatVariablesAnsible }) {
+  return (
+    <Bloc titre="Variables supplémentaires">
+      <ul className="m-0 flex list-none flex-col gap-1 p-0 text-base text-kumo-default">
+        <li>Approuvées ({etat.approved})</li>
+        <li>À approuver ({etat.pending})</li>
+        <li>Impossible à approuver ({etat.blocked})</li>
+      </ul>
     </Bloc>
   );
 }

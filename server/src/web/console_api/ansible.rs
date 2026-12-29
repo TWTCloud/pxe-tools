@@ -15,7 +15,7 @@ use super::{
 use crate::{
     apt_updates, setting,
     web::{
-        access::Permission,
+        access::{Account, Permission},
         ansible_settings::{self, Fields, DEFAULT_TARGET_USER, DEFAULT_WORKDIR},
         ansible_webhook,
         device_ansible::{self, Outcome},
@@ -168,17 +168,27 @@ impl Route {
         Ok(Some(route))
     }
 
-    /// Les commandes d’un appareil demandent le droit Ansible ; les réglages, un administrateur.
+    /// La lecture des réglages se limite au bilan des variables pour un lecteur.
     pub(in crate::web) fn permission(&self) -> Permission {
         match self {
+            Self::View => Permission::SettingsRead,
             Self::Device(..) | Self::AutoDeploy(..) => Permission::Ansible,
             _ => Permission::Admin,
         }
     }
 
-    pub(in crate::web) fn serve(&self, db: &Connection, path: &Path) -> Result<Reply, ErrorBox> {
+    pub(in crate::web) fn serve(
+        &self,
+        db: &Connection,
+        path: &Path,
+        account: &Account,
+    ) -> Result<Reply, ErrorBox> {
         match self {
-            Self::View => Ok(json_reply(StatusCode::OK, view(db)?)?),
+            Self::View if !account.admin => json_reply(
+                StatusCode::OK,
+                json!({ "variable_status": variable_status(db)? }),
+            ),
+            Self::View => json_reply(StatusCode::OK, view(db)?),
             Self::Git(Some(body)) => save_git(path, body),
             Self::Module(Some(body)) => save_module(path, body),
             Self::WebhookSecret(Some(_)) => new_secret(path),
@@ -438,10 +448,31 @@ fn view(db: &Connection) -> Result<Value, ErrorBox> {
     }))
 }
 
-/// Nul si aucune approbation n’est exigée. Les variables viennent des modèles et des appareils :
-/// elles se relisent même sans candidat.
+pub(super) fn approval_required(db: &Connection) -> Result<bool, ErrorBox> {
+    Ok(setting(db, "ansible_approved_sources")? == "on")
+}
+
+/// Seul le bilan sort des réglages réservés aux administrateurs.
+fn variable_status(db: &Connection) -> Result<Value, ErrorBox> {
+    if !approval_required(db)? {
+        return Ok(Value::Null);
+    }
+    let (mut approved, mut pending, mut blocked) = (0, 0, 0);
+    for entry in ansible_settings::reviewed_variables(db)? {
+        if entry.approved {
+            approved += 1;
+        } else if entry.approvable {
+            pending += 1;
+        } else {
+            blocked += 1;
+        }
+    }
+    Ok(json!({ "approved": approved, "pending": pending, "blocked": blocked }))
+}
+
+/// Les variables se relisent même sans candidat Git.
 fn approval(db: &Connection) -> Result<Value, ErrorBox> {
-    if setting(db, "ansible_approved_sources")? != "on" {
+    if !approval_required(db)? {
         return Ok(Value::Null);
     }
     Ok(json!({ "candidate": candidate(db)?, "variables": variables(db)? }))
