@@ -72,10 +72,34 @@ class VersionAndBuild(unittest.TestCase):
             self.assertEqual(channel.version_for_commit(SOURCE, STABLE, 10), (VERSION, True))
             notes.assert_called_once_with(SOURCE, VERSION)
         with patch.object(channel, 'tracked_version', return_value=VERSION):
-            self.assertEqual(channel.version_for_commit(SOURCE, STABLE, 10), (test_10, False))
+            self.assertEqual(channel.version_for_commit(SOURCE, STABLE, 10, schema=3), (test_10, False))
         with patch.object(channel, 'tracked_version', side_effect=[STABLE, VERSION]):
             with self.assertRaisesRegex(ValueError, 'increase'):
                 channel.version_for_commit(SOURCE, STABLE, 10)
+
+    def test_ordinary_build_follows_the_numbered_release_on_main(self):
+        stable = '0.1.0~beta73'
+        tracked = '0.1.0~beta75'
+        candidate = f'{tracked}+git.319.{SOURCE[:12]}'
+        with patch.object(channel, 'tracked_version', return_value=tracked):
+            self.assertEqual(channel.version_for_commit(SOURCE, stable, 319), (candidate, False))
+        self.assertTrue(channel.compare(candidate, 'ge', channel.EXCHANGE_VERSION))
+        self.assertTrue(channel.compare(tracked, 'lt', candidate))
+        self.assertTrue(channel.compare(candidate, 'lt', '0.1.0~beta76'))
+        with patch.object(channel, 'tracked_version', return_value=stable):
+            self.assertEqual(channel.version_for_commit(SOURCE, tracked, 319), (candidate, False))
+
+        ordinary = dict(plan(), schema=4, numbered=False, version=candidate, stable_version=stable)
+        legacy = dict(ordinary, schema=3, version=channel.test_version(stable, 319, SOURCE))
+        for manifest in (ordinary, legacy):
+            channel.validate_plan(manifest)
+            with patch.object(channel, 'git', side_effect=[SOURCE, '319']), \
+                    patch.object(channel, 'tracked_version', return_value=tracked):
+                channel.verify_source(manifest, SOURCE)
+        with self.assertRaisesRegex(ValueError, 'differs from the approved product source'), \
+                patch.object(channel, 'git', side_effect=[SOURCE, '319']), \
+                patch.object(channel, 'tracked_version', return_value=stable):
+            channel.verify_source(ordinary, SOURCE)
 
     def test_run_must_be_first_attempt_success_on_exact_main_push(self):
         build = run_record(channel.BUILD)
@@ -106,6 +130,8 @@ class VersionAndBuild(unittest.TestCase):
         channel.validate_plan(ordinary)
         with self.assertRaisesRegex(ValueError, 'suffix'):
             channel.validate_plan(dict(ordinary, numbered=True))
+        with self.assertRaisesRegex(ValueError, 'reserved for ordinary Test builds'):
+            channel.validate_plan(dict(plan(), schema=4))
 
     def test_twt_core_requires_the_keyring_at_its_build_version(self):
         with tempfile.TemporaryDirectory() as work:
@@ -165,7 +191,7 @@ class VersionAndBuild(unittest.TestCase):
         directory = Path(os.environ['PXE_APT_DRY_BUILD'])
         manifest = json.loads((directory / 'manifest.json').read_text())
         channel.validate_manifest(manifest, directory)
-        self.assertEqual(manifest["schema"], 3)
+        self.assertEqual(manifest["schema"], 3 if manifest['numbered'] else 4)
         self.assertEqual(len(manifest["packages"]), 7)
         keyring = directory / manifest['packages']['keyring-all']['asset']
         channel.check_keyring_sources(keyring, manifest['source_commit'])
