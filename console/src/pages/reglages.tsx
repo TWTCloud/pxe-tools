@@ -37,8 +37,14 @@ function tenirEnHaut(section: HTMLElement, contenu: HTMLElement) {
     section.scrollIntoView({ block: "start" });
     if (!contenu.querySelector("[data-attente]")) arreter();
   };
-  const hauteur = new ResizeObserver(placer);
+  // Défiler pendant la mesure en relance une : WebKit le signale comme une erreur. L’image suivante l’évite.
+  let image = 0;
+  const hauteur = new ResizeObserver(() => {
+    cancelAnimationFrame(image);
+    image = requestAnimationFrame(placer);
+  });
   const arreter = () => {
+    cancelAnimationFrame(image);
     hauteur.disconnect();
     for (const geste of GESTES) window.removeEventListener(geste, arreter, { capture: true });
   };
