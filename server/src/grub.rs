@@ -318,12 +318,28 @@ pub fn serve(
         "local" => {
             let local = render(LOCAL, menu, machine.as_ref());
             let loader = match (config["distro"].as_str().and_then(efi_folder), arch) {
+                (Some(folder @ ("opensuse" | "sles")), _) => format!("/EFI/{folder}/shim.efi"),
                 (Some(folder), "arm64") => format!("/EFI/{folder}/shimaa64.efi"),
                 (Some(folder), _) => format!("/EFI/{folder}/shimx64.efi"),
                 (None, "arm64") => "/EFI/debian/grubaa64.efi".into(),
                 (None, _) => "/EFI/debian/shimx64.efi".into(),
             };
-            body.push_str(&local.replace("/EFI/debian/shimx64.efi", &loader));
+            let mut local = local.replace("/EFI/debian/shimx64.efi", &loader);
+            if config["distro"] == "oracle" {
+                let oracle = loader.replace("/redhat/", "/oracle/");
+                let search = format!("    if search --no-floppy --file --set=root {loader}; then");
+                local = local.replace(&search, &format!(
+                    "    if search --no-floppy --file --set=root {oracle}; then\n        if chainloader {oracle}; then\n            boot\n        fi\n    fi\n{search}"
+                ));
+            }
+            if config["distro"] == "xcp-ng" {
+                let fallback = "/EFI/xenserver/grubx64.efi";
+                let firmware = "    echo \"Retour au firmware dans 10 secondes.\"";
+                local = local.replace(firmware, &format!(
+                    "    if search --no-floppy --file --set=root {fallback}; then\n        if chainloader {fallback}; then\n            boot\n        fi\n    fi\n{firmware}"
+                ));
+            }
+            body.push_str(&local);
         }
         _ => body.push_str(&render(DISCOVERY, menu, machine.as_ref())),
     }
@@ -340,9 +356,12 @@ fn efi_folder(distro: &str) -> Option<&'static str> {
         "almalinux" => Some("almalinux"),
         "centos" => Some("centos"),
         "fedora" => Some("fedora"),
-        "proxmox" => Some("proxmox"),
-        "rhel" => Some("redhat"),
+        "proxmox" | "proxmox-backup" => Some("proxmox"),
+        "rhel" | "oracle" => Some("redhat"),
         "rocky" => Some("rocky"),
+        "opensuse" => Some("opensuse"),
+        "sles" => Some("sles"),
+        "xcp-ng" => Some("xenserver"),
         "ubuntu" => Some("ubuntu"),
         _ => None,
     }
@@ -612,9 +631,17 @@ mod tests {
             ("almalinux", "amd64", "/EFI/almalinux/shimx64.efi"),
             ("rocky", "arm64", "/EFI/rocky/shimaa64.efi"),
             ("rhel", "amd64", "/EFI/redhat/shimx64.efi"),
+            ("oracle", "amd64", "/EFI/redhat/shimx64.efi"),
+            ("oracle", "arm64", "/EFI/redhat/shimaa64.efi"),
+            ("opensuse", "amd64", "/EFI/opensuse/shim.efi"),
+            ("opensuse", "arm64", "/EFI/opensuse/shim.efi"),
+            ("sles", "amd64", "/EFI/sles/shim.efi"),
+            ("sles", "arm64", "/EFI/sles/shim.efi"),
+            ("xcp-ng", "amd64", "/EFI/xenserver/shimx64.efi"),
             ("ubuntu", "amd64", "/EFI/ubuntu/shimx64.efi"),
             ("ubuntu", "arm64", "/EFI/ubuntu/shimaa64.efi"),
             ("proxmox", "amd64", "/EFI/proxmox/shimx64.efi"),
+            ("proxmox-backup", "amd64", "/EFI/proxmox/shimx64.efi"),
             ("proxmox", "arm64", "/EFI/proxmox/shimaa64.efi"),
             ("debian", "amd64", "/EFI/debian/shimx64.efi"),
             ("debian", "arm64", "/EFI/debian/grubaa64.efi"),
@@ -629,7 +656,28 @@ mod tests {
                 serve(&mut db, Some(client.into()), "02:00:00:00:00:44", arch, None).unwrap();
             let body = String::from_utf8(response.into_reader().into_inner()).unwrap();
             assert!(body.contains(&format!("if chainloader {loader}; then")), "{body}");
-            assert_eq!(body.matches("/EFI/").count(), body.matches(loader).count(), "{body}");
+            let fallback = if distro == "oracle" {
+                let oracle = loader.replace("/redhat/", "/oracle/");
+                assert!(
+                    body.contains(&format!("if chainloader {oracle}; then")),
+                    "{body}"
+                );
+                body.matches(&oracle).count()
+            } else if distro == "xcp-ng" {
+                let grub = "/EFI/xenserver/grubx64.efi";
+                assert!(
+                    body.contains(&format!("if chainloader {grub}; then")),
+                    "{body}"
+                );
+                body.matches(grub).count()
+            } else {
+                0
+            };
+            assert_eq!(
+                body.matches("/EFI/").count(),
+                body.matches(loader).count() + fallback,
+                "{body}"
+            );
         }
     }
 

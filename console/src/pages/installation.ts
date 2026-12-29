@@ -4,7 +4,7 @@
  */
 import { ErreurApi } from "../api/client.ts";
 import type { DemandeInstallation, DisqueAppareil, Famille, GroupeReglages, ImageDebian, ImageLinux, InstallationDebian, ModeAnsible, ModeleDebian, ModeleWindows, OptionsInstallation } from "../api/types.ts";
-import { famille } from "../systemes.ts";
+import { estProxmox, famille } from "../systemes.ts";
 
 export type Etape = "systeme" | "disque" | "reglages" | "applications" | "verification";
 
@@ -12,6 +12,11 @@ export type Systeme =
   | { cle: string; type: "debian"; famille: "debian"; nom: string; image: ImageDebian }
   | { cle: string; type: "linux"; famille: Famille; nom: string; image: ImageLinux }
   | { cle: string; type: "windows"; famille: "windows"; nom: string; modeles: ModeleWindows[] };
+
+export function proposeAnsible(systeme: Systeme): boolean {
+  return systeme.type !== "linux"
+    || ["ubuntu", "fedora", "almalinux", "rocky", "centos", "rhel", "oracle"].includes(systeme.famille);
+}
 
 export function systemesDe({ debian, linux, windows }: OptionsInstallation): Systeme[] {
   const editions = new Map<string, ModeleWindows[]>();
@@ -71,10 +76,12 @@ export interface DisquePropose {
 }
 
 /** Ce que l’installateur du système ne saurait pas retrouver : les règles de `install_disks`, `windows.rs` et `linux.rs` du moteur. */
-function refusDuSysteme({ type, famille: id }: Systeme, { identity: { kind, value } }: DisqueAppareil): string | undefined {
+function refusDuSysteme(systeme: Systeme, { identity: { kind, value } }: DisqueAppareil): string | undefined {
+  const { type, famille: id } = systeme;
   if (type === "debian") return undefined;
   if (!/^[A-Za-z0-9._-]+$/.test(value ?? "")) return "Son numéro de série contient un caractère que ce système ne sait pas relire.";
-  if (id === "proxmox" && kind === "single") return "Proxmox VE demande un disque avec un numéro de série ou un WWID.";
+  const rhel10 = type === "linux" && id === "rhel" && systeme.image.version.startsWith("10.");
+  if (kind === "single" && (estProxmox(id) || id === "opensuse" || id === "sles" || id === "xcp-ng" || rhel10)) return `${famille(id).nom} demande un disque avec un numéro de série ou un WWID.`;
   if (type === "windows" && kind === "wwid" && !value!.startsWith("NAA.6")) return "Windows ne reconnaît pas l’identifiant de ce disque.";
   return undefined;
 }
@@ -188,7 +195,7 @@ export function erreursDe(choix: Choix): Erreurs {
   const { systeme, modele, reglages: r } = choix;
   const debian = systeme.type === "debian";
   const linux = systeme.type === "linux";
-  const proxmox = systeme.famille === "proxmox";
+  const proxmox = estProxmox(systeme.famille);
   const prepare = prepareWindows(choix);
   const serveur = estServeurWindows(systeme);
   const sansModele = linux && !modele;
@@ -217,7 +224,7 @@ export function erreursDe(choix: Choix): Erreurs {
   }
   if (sansModele) {
     if (proxmox) refuser("courriel", !/^\S+@\S+\.\S+$/.test(r.courriel) && "Proxmox y envoie ses alertes. Exemple : admin@exemple.test");
-    else refuser("compte", r.compte === "root" ? "« root » est refusé. Choisissez un autre nom." : !COMPTE_LINUX.test(r.compte) && "Minuscules sans accent et chiffres. Exemple : admin");
+    else if (systeme.famille !== "xcp-ng") refuser("compte", r.compte === "root" ? "« root » est refusé. Choisissez un autre nom." : !COMPTE_LINUX.test(r.compte) && "Minuscules sans accent et chiffres. Exemple : admin");
     refuser("motDePasse", (r.motDePasse.length < 12 || r.motDePasse.length > 128) && "De 12 à 128 caractères.");
     refuser("motDePasse2", r.motDePasse2 !== r.motDePasse && "Les deux mots de passe sont différents.");
   }
@@ -320,12 +327,14 @@ export function demandeDe(choix: Choix, disque: string, { enTest, redemarrer }: 
       systeme: "linux",
       corps: {
         system: systeme.image.family, image: systeme.image.id, disk: disque, hostname: r.nom, confirm: true,
-        ...(systeme.famille !== "proxmox" ? demandeAnsible(r) : {}),
+        ...(proposeAnsible(systeme) ? demandeAnsible(r) : {}),
         ...(modele
           ? { preset: modele.id, ...(modele.remplace ? { replace_image: true } : {}) }
-          : systeme.famille === "proxmox"
-            ? { proxmox_email: r.courriel, password: r.motDePasse, password_confirm: r.motDePasse2 }
-            : { login: r.compte, password: r.motDePasse, password_confirm: r.motDePasse2 }),
+          : {
+            password: r.motDePasse, password_confirm: r.motDePasse2,
+            ...(estProxmox(systeme.famille) ? { proxmox_email: r.courriel }
+              : systeme.famille === "xcp-ng" ? {} : { login: r.compte }),
+          }),
       },
     };
   const iso = choisitSonDisque(systeme);

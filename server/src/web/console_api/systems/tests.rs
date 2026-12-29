@@ -173,6 +173,55 @@ async fn liste_reunit_les_sources() {
 }
 
 #[tokio::test]
+async fn rhel_10_and_9_share_the_imported_media_addresses() {
+    use crate::web::linux_boot::{self, RhelRepositories};
+
+    let bench = bench();
+    for (version, arch, digit) in [
+        ("9.9", "amd64", "1"),
+        ("10.3", "amd64", "2"),
+        ("10.3", "arm64", "3"),
+    ] {
+        let key = format!("rhel9/{}", digit.repeat(64));
+        let tree = bench.fixture.0.join("media").join(&key);
+        for name in linux_boot::RHEL_DVD_FILES {
+            let file = tree.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        std::fs::write(
+            tree.join(".pxe-media.json"),
+            format!(r#"{{"version":"{version}","arch":"{arch}"}}"#),
+        )
+        .unwrap();
+        let list = get(&bench, ROOT, "/admin/api/systems").await;
+        let medium = list["media"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|medium| medium["key"] == key)
+            .expect("DVD RHEL dans la bibliothèque");
+        assert_eq!(
+            medium["title"],
+            format!("Red Hat Enterprise Linux {version}")
+        );
+        assert_eq!(medium["arch"], arch);
+        assert_eq!(medium["state"], "ready");
+    }
+    let incomplete = bench.fixture.0.join("media/rhel9").join("3".repeat(64));
+    std::fs::remove_file(incomplete.join("images/install.img")).unwrap();
+    let offered = linux_boot::available(
+        &bench.database.open(),
+        &bench.fixture.0,
+        &RhelRepositories::default(),
+        "arm64",
+        "127.0.0.1",
+    )
+    .unwrap();
+    assert!(offered.is_empty());
+}
+
+#[tokio::test]
 async fn un_transfert_muet_ne_se_relance_pas_en_lecture_seule() {
     let bench = bench();
     bench
@@ -232,6 +281,281 @@ async fn un_transfert_muet_se_signale_et_se_relance() {
         .query_row("SELECT status FROM os_images WHERE id=2", [], |row| row.get(0))
         .unwrap();
     assert_eq!(status, "pending");
+}
+
+#[tokio::test]
+async fn oracle_figure_au_catalogue_et_se_telecharge_par_la_selection_commune() {
+    let bench = bench();
+    let db = bench.database.open();
+    for (id, version, arch, major) in [
+        (31, "9.9", "amd64", 9),
+        (32, "9.9", "arm64", 9),
+        (33, "10.3", "amd64", 10),
+        (34, "10.3", "arm64", 10),
+    ] {
+        let iso = crate::catalog::oracle::media(version, arch).unwrap().dvd;
+        db.execute(
+            "INSERT INTO catalog_entries(id,distro,version_full,major,arch,extract_method,iso_url)
+             VALUES(?1,'oracle',?2,?3,?4,'iso_extract',?5)",
+            rusqlite::params![id, version, major, arch, iso],
+        )
+        .unwrap();
+    }
+    let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    assert_eq!(
+        catalog["rhel_import"],
+        serde_json::json!({"versions": ["9", "10"], "arches": ["amd64", "arm64"]}),
+    );
+    let oracle = catalog["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "oracle")
+        .unwrap();
+    assert_eq!(oracle["title"], "Oracle Linux");
+    let series = oracle["series"].as_array().unwrap();
+    assert_eq!(series.len(), 2);
+    for (index, version) in ["10.3", "9.9"].iter().enumerate() {
+        let release = &series[index]["versions"][0];
+        assert_eq!(release["version"], *version);
+        assert!(release["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|cell| cell["state"] == "available"));
+    }
+    let selected = send(
+        &bench,
+        ROOT,
+        "POST",
+        "/admin/api/catalog/selection",
+        r#"{"images":["31","32","33","34"]}"#,
+    )
+    .await;
+    assert_eq!(selected.status, 202, "{}", selected.body);
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let oracle: Vec<_> = list["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|image| image["distro"] == "oracle")
+        .collect();
+    assert_eq!(oracle.len(), 4);
+    assert!(oracle.iter().all(|image| image["state"] == "pending"
+        && image["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("Oracle Linux ")));
+}
+
+#[tokio::test]
+async fn xcp_ng_catalog_and_selection_only_offer_8_3_amd64() {
+    let bench = bench();
+    let db = bench.database.open();
+    for (id, version, major, arch) in [
+        (31, "8.3", 8, "amd64"),
+        (32, "8.3", 8, "arm64"),
+        (33, "9.0", 9, "amd64"),
+    ] {
+        db.execute(
+            "INSERT INTO catalog_entries(id,distro,version_full,major,arch,extract_method,iso_url)
+             VALUES(?1,'xcp-ng',?2,?3,?4,'iso_extract',?5)",
+            rusqlite::params![id, version, major, arch, crate::catalog::xcp_ng::ISO],
+        )
+        .unwrap();
+    }
+    let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    let family = catalog["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "xcp-ng")
+        .unwrap();
+    assert_eq!(family["title"], "XCP-ng");
+    let series = family["series"].as_array().unwrap();
+    assert_eq!(series.len(), 1);
+    let version = &series[0]["versions"][0];
+    assert_eq!(version["version"], "8.3");
+    assert_eq!(version["cells"][0]["state"], "available");
+    assert!(version["cells"][1].is_null());
+    let selected = send(
+        &bench,
+        ROOT,
+        "POST",
+        "/admin/api/catalog/selection",
+        r#"{"images":["31"]}"#,
+    )
+    .await;
+    assert_eq!(selected.status, 202, "{}", selected.body);
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let image = list["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["distro"] == "xcp-ng")
+        .unwrap();
+    assert_eq!(image["title"], "XCP-ng 8.3");
+    assert_eq!(image["state"], "pending");
+}
+
+#[tokio::test]
+async fn suse_leap_se_telecharge_et_sles_demande_le_media_full_et_son_empreinte() {
+    let bench = bench();
+    let db = bench.database.open();
+    for (id, arch) in [(31, "amd64"), (32, "arm64")] {
+        db.execute(
+            "INSERT INTO catalog_entries(id,distro,version_full,major,arch,extract_method,iso_url)
+             VALUES(?1,'opensuse','16.1',16,?2,'iso_extract','https://download.opensuse.org/leap.iso')",
+            rusqlite::params![id, arch],
+        ).unwrap();
+    }
+    let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    assert_eq!(
+        catalog["sles_import"],
+        serde_json::json!({"versions": ["16.0"], "arches": ["amd64", "arm64"]}),
+    );
+    let leap = catalog["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "opensuse")
+        .unwrap();
+    assert_eq!(leap["title"], "openSUSE Leap");
+    let cells = leap["series"][0]["versions"][0]["cells"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cells.len(), 2);
+    assert!(cells.iter().all(|cell| cell["state"] == "available"));
+    let selected = send(
+        &bench,
+        ROOT,
+        "POST",
+        "/admin/api/catalog/selection",
+        r#"{"images":["31","32"]}"#,
+    )
+    .await;
+    assert_eq!(selected.status, 202, "{}", selected.body);
+
+    let sha256 = "a".repeat(64);
+    for (source, digest, confirmed, status) in [
+        ("sles-full.iso", "", true, 422),
+        ("sles-full.iso", sha256.as_str(), false, 422),
+        ("https://example.test/sles.iso", sha256.as_str(), true, 422),
+        ("sles-full.iso", sha256.as_str(), true, 202),
+    ] {
+        let body = serde_json::json!({"kind":"sles", "source":source, "sha256":digest, "confirmed":confirmed});
+        let reply = send(&bench, ROOT, "POST", "/admin/api/media", &body.to_string()).await;
+        assert_eq!(reply.status, status, "{}", reply.body);
+    }
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    assert_eq!(
+        list["preparations"][0]["title"],
+        "Média SUSE Linux Enterprise Server"
+    );
+    let images = list["images"].as_array().unwrap();
+    assert_eq!(
+        images
+            .iter()
+            .filter(|image| image["distro"] == "opensuse" && image["state"] == "pending")
+            .count(),
+        2
+    );
+
+    let folder = bench.fixture.0.join("media/sles").join(&sha256);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".pxe-media.json"), r#"{"arch":"arm64"}"#).unwrap();
+    for file in ["linux", "initrd.gz", "source.iso"] {
+        std::fs::write(folder.join(file), b"x").unwrap();
+    }
+    let job = list["preparations"][0]["job"].as_str().unwrap();
+    db.execute("UPDATE init_jobs SET status='success' WHERE id=?1", [job])
+        .unwrap();
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let key = format!("sles/{sha256}");
+    let sles = list["media"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|medium| medium["key"] == key)
+        .unwrap();
+    assert_eq!(sles["family"], "sles");
+    assert_eq!(sles["arch"], "arm64");
+    assert_eq!(sles["state"], "ready");
+    let reply = send(
+        &bench,
+        ROOT,
+        "DELETE",
+        &format!("/admin/api/media/{key}"),
+        "{}",
+    )
+    .await;
+    assert_eq!(reply.status, 202, "{}", reply.body);
+}
+
+#[tokio::test]
+async fn proxmox_backup_a_son_catalogue_et_son_media() {
+    let bench = bench();
+    let db = bench.database.open();
+    let cache = serde_json::json!({"checked": true, "unavailable": false, "images": [
+        {"version": "9.3-1", "arch": "amd64", "sha256": "a".repeat(64)},
+        {"product": "backup", "version": "4.2-1", "arch": "amd64", "sha256": "b".repeat(64)}
+    ]});
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES('proxmox_iso_catalog',?1)",
+        [cache.to_string()],
+    )
+    .unwrap();
+    let catalog = get(&bench, ROOT, "/admin/api/catalog").await;
+    let families = catalog["families"].as_array().unwrap();
+    let backup = families
+        .iter()
+        .find(|f| f["code"] == "proxmox-backup")
+        .unwrap();
+    let ve = families.iter().find(|f| f["code"] == "proxmox").unwrap();
+    assert_eq!(backup["title"], "Proxmox Backup Server");
+    let cells = &backup["series"][0]["versions"][0]["cells"];
+    assert_eq!(cells[0]["value"], "proxmox-backup:4.2-1/amd64");
+    assert!(cells[1].is_null());
+    assert_eq!(ve["series"][0]["versions"][0]["version"], "9.3-1");
+
+    let configuration = format!("192.0.2.1:8443:{}", "a".repeat(64));
+    for (choice, status) in [
+        ("proxmox:4.2-1/amd64", 409),
+        ("proxmox-backup:4.2-1/arm64", 409),
+        ("proxmox-backup:4.2-1/amd64", 202),
+    ] {
+        let reply =
+            super::select(&bench.database.0, &[choice.into()], Some(&configuration)).unwrap();
+        assert_eq!(reply.status(), status, "{choice}");
+    }
+    let request: String = db
+        .query_row(
+            "SELECT value FROM settings WHERE key GLOB 'media_import_request_*'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let request: crate::media::Import = serde_json::from_str(&request).unwrap();
+    assert!(request.valid());
+    assert_eq!(request.kind, "proxmox-backup");
+    assert_eq!(request.sha256, "b".repeat(64));
+    assert_eq!(request.proxmox_version.as_deref(), Some("4.2-1"));
+
+    let pbs = bench.fixture.0.join("netboot/proxmox-backup/4.2-1/amd64");
+    std::fs::create_dir_all(&pbs).unwrap();
+    for name in ["linux", "initrd.gz", "source.iso", ".managed-answer"] {
+        std::fs::write(pbs.join(name), b"x").unwrap();
+    }
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let media = list["media"].as_array().unwrap();
+    let pbs = media
+        .iter()
+        .find(|m| m["family"] == "proxmox-backup")
+        .unwrap();
+    assert_eq!(pbs["key"], "proxmox-backup/4.2-1/amd64");
+    assert_eq!(pbs["title"], "Proxmox Backup Server 4.2-1");
+    assert_eq!(pbs["state"], "ready");
+    assert_eq!(pbs["delete"]["allowed"], false);
 }
 
 #[tokio::test]

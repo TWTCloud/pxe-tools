@@ -221,6 +221,7 @@ class Engine(unittest.TestCase):
             ('remove', -15, {}, 'application'),
             ('restore', -16, {'backup': '/var/lib/pxe-tools-applications/backups/api-1-13.tar'}, 'controle'),
             ('backup', 17, {'backup': '/var/lib/pxe-tools-applications/backups/api-1-17.tar'}, 'base'),
+            ('backup', 18, {'backup': '/var/lib/pxe-tools-applications/backups/api-1-18.tar'}, None),
         ]
         for action, identifier, fields, step in cases:
             with self.subTest(action=action, identifier=identifier):
@@ -240,6 +241,8 @@ class Engine(unittest.TestCase):
                     paths = json.loads(command[-1])
                     self.assertEqual(json.loads(Path(paths['applications_request']).read_text()),
                                      {'action': action, 'application': 'nextcloud', **fields})
+                    if step is None:
+                        return None
                     if failed:
                         report('    "msg": "PXE_APPLICATION_STEP base echec"\n')
                         message = 'L’opération a échoué.\nJournal technique sur la cible : '
@@ -270,6 +273,10 @@ class Engine(unittest.TestCase):
                 session.assert_called_once_with(9, 'fixture')
                 with worker.db_connect() as db:
                     row = db.execute("SELECT * FROM application_installs").fetchone()
+                if step is None:
+                    self.assertEqual(row['status'], 'failed')
+                    self.assertIn('Une commande déjà lancée sur « debian » peut encore être en cours.', row['reason'])
+                    continue
                 if failed:
                     self.assertEqual((row['status'], row['step'], row['step_status']), ('failed', 'base', 'echec'))
                     self.assertIn('Journal technique sur la machine : /var/lib/pxe-tools-applications/nextcloud.failure.log', row['reason'])

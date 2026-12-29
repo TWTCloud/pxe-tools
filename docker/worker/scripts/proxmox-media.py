@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Prepare verified upstream Proxmox VE media with the vendor's assistant."""
+"""Prepare verified upstream Proxmox media with the vendor's assistant."""
 
 from contextlib import ExitStack
 from ipaddress import IPv4Address
@@ -27,10 +27,14 @@ ASSISTANT_HASH = {
 def prepare(request, root, download, fingerprint, directory, sign_kernel, error, progress, iso_storage=None):
     arch = request["source"]
     version = request.get("proxmox_version", LEGACY_VERSION)
+    family = request["kind"]
+    backup = family == "proxmox-backup"
     sha256 = request["sha256"]
     address, port, pin = request["profile"].split(":")
     ip = IPv4Address(address)
-    if (arch not in ("amd64", "arm64") or request["remote"]
+    if (family not in ("proxmox", "proxmox-backup")
+            or arch not in ("amd64", "arm64") or request["remote"]
+            or (backup and (arch != "amd64" or not re.fullmatch(r"4\.[1-9][0-9]{0,3}-(?:0|[1-9][0-9]{0,3})", version)))
             or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}-[0-9]{1,4}", version)
             or not re.fullmatch(r"[0-9a-f]{64}", sha256)
             or ip.is_unspecified or ip.is_loopback or ip.is_multicast or not 0 < int(port) <= 65535
@@ -39,11 +43,15 @@ def prepare(request, root, download, fingerprint, directory, sign_kernel, error,
     host_arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
     if host_arch is None or not all(shutil.which(tool) for tool in ("xorriso", "dpkg-deb")):
         raise error("La préparation Proxmox nécessite xorriso et dpkg-deb sur un serveur amd64 ou ARM64.")
-    parent = directory(root, f"netboot/proxmox/{version}")
+    title, prefix, iso_host, answer = (
+        ("Proxmox Backup Server", "proxmox-backup-server", "enterprise.proxmox.com", "backup/answer")
+        if backup else ("Proxmox VE", "proxmox-ve", ISO_HOST, "answer")
+    )
+    parent = directory(root, f"netboot/{family}/{version}")
     target = parent / arch
     marker = target / ".managed-answer"
     metadata = json.dumps({"pin": pin, "authority": f"{ip}:{port}", "source_sha256": sha256}, sort_keys=True)
-    identity = ("proxmox", version, arch)
+    identity = (family, version, arch)
     cached_iso = (target / "source.iso" if iso_storage is None
                   else volume_path(iso_storage, identity, directory))
     if target.is_dir() and not target.is_symlink():
@@ -55,7 +63,7 @@ def prepare(request, root, download, fingerprint, directory, sign_kernel, error,
                 and (not record.exists() and not record.is_symlink() if iso_storage is None
                      else matches(record, iso_storage, cached_iso))):
             sign_kernel(target / "linux")
-            return f"Proxmox VE {version} {arch} est déjà prêt."
+            return f"{title} {version} {arch} est déjà prêt."
         # Do not overwrite externally prepared media under the same version and architecture.
         if not marker.is_file() or marker.is_symlink():
             raise error("Ce média Proxmox existe déjà. Retirez le média préparé manuellement avant de réessayer.")
@@ -73,9 +81,9 @@ def prepare(request, root, download, fingerprint, directory, sign_kernel, error,
             download_stage = Path(temporary.enter_context(
                 TemporaryDirectory(prefix=".pxe-iso-", dir=iso_storage)
             ))
-        iso_name = f"proxmox-ve_{version}{'-arm64' if arch == 'arm64' else ''}.iso"
+        iso_name = f"{prefix}_{version}{'-arm64' if arch == 'arm64' else ''}.iso"
         progress(15)
-        iso = download(f"https://{ISO_HOST}/iso/{iso_name}", download_stage / iso_name, {ISO_HOST}, progress)
+        iso = download(f"https://{iso_host}/iso/{iso_name}", download_stage / iso_name, {iso_host}, progress)
         progress(85)
         if fingerprint(iso) != sha256:
             raise error("L’empreinte de l’ISO Proxmox diffère de celle publiée par l’éditeur.")
@@ -94,7 +102,7 @@ def prepare(request, root, download, fingerprint, directory, sign_kernel, error,
         output.mkdir()
         subprocess.run([
             extract / "usr/bin/proxmox-auto-install-assistant", "prepare-iso", iso,
-            "--fetch-from", "http", "--url", f"https://{ip}:{port}/pxe/proxmox/answer",
+            "--fetch-from", "http", "--url", f"https://{ip}:{port}/pxe/proxmox/{answer}",
             "--cert-fingerprint", pin, "--pxe", "--output", output,
         ], check=True, capture_output=True)
         prepared = list(output.glob("*.iso"))
@@ -127,4 +135,4 @@ def prepare(request, root, download, fingerprint, directory, sign_kernel, error,
             if (stage / "previous").exists():
                 (stage / "previous").rename(target)
             raise
-    return f"Proxmox VE {version} {arch} prêt dans le menu PXE."
+    return f"{title} {version} {arch} prêt dans le menu PXE."

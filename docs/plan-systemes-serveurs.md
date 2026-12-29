@@ -1,7 +1,7 @@
 # Plan : systèmes serveurs à compléter et à ajouter
 
-Décidé le 27 décembre 2026 : ajouter tous les systèmes de ce plan, XCP-ng et SUSE compris. Le code commence
-après la nouvelle console. L'ordre des lots va du moins au plus de travail.
+Décidé le 27 décembre 2026 : ajouter tous les systèmes de ce plan, XCP-ng et SUSE compris.
+Le propriétaire a levé l’attente de la nouvelle console. Le lot 6 passe avant XCP-ng.
 
 ## Ce qui existe
 
@@ -17,15 +17,21 @@ Aucun essai sur une machine physique n'est encore consigné.
 | Ubuntu Server 22.04 | Automatique | Installation interactive seulement |
 | Proxmox VE 9.2 | Automatique | Oui, version de test, amd64 |
 | Proxmox VE 9.3 | Automatique | Non consigné |
+| Proxmox Backup Server 4.1 et 4.2 | Automatique, amd64 | Non essayé |
+| XCP-ng 8.3 | Automatique, amd64 | Non essayé |
 | AlmaLinux 10 | Automatique | Oui, version de test, amd64 et arm64 |
 | AlmaLinux 9 | Automatique | Oui, version de test, amd64 |
 | Rocky Linux 9 | Automatique | Oui, version de test, amd64 et arm64 |
 | AlmaLinux 8, Rocky Linux 8 et 10 | Automatique | Non consigné |
 | Fedora Server | Automatique | Oui, Fedora 44, version de test, amd64 |
 | CentOS Stream 9 et 10 | Automatique | Non consigné |
+| openSUSE Leap 16.1 | Automatique, amd64 et arm64 | Non essayé |
+| SUSE Linux Enterprise Server 16.0 | ISO Full et SHA-256 à fournir, amd64 et arm64 | Non essayé |
+| Oracle Linux 9.9 et 10.3 | Automatique | Non essayé |
 | Windows Server 2025 | Évaluation de 180 jours, ou ISO à fournir | Oui, version de test |
 | Windows Server 2022 | Évaluation de 180 jours, ou ISO à fournir | Non consigné |
 | Red Hat Enterprise Linux 9 | Jeton Red Hat ou DVD à fournir | 9.9, avec une ancienne bêta |
+| Red Hat Enterprise Linux 10 | DVD officiel et SHA-256 à fournir, amd64 et arm64 | Non essayé |
 | Windows 11 | Lien Microsoft valable 24 heures, ou ISO | Pro, avec une ancienne bêta |
 | Windows 10 | Lien Microsoft valable 24 heures, ou ISO | Non consigné |
 
@@ -49,8 +55,8 @@ Pour AlmaLinux, Rocky Linux, CentOS Stream et Fedora, cet écart se réduit avec
 | 2 | Red Hat Enterprise Linux 10 | Même installateur que la version 9 |
 | 3 | Proxmox Backup Server 4 | Même index signé et même outil de préparation que Proxmox VE |
 | 4 | Oracle Linux 9 et 10 | Même Kickstart qu'AlmaLinux, autre source de médias |
-| 5 | XCP-ng 8.3 | Fichier de réponses et démarrage différents |
 | 6 | openSUSE Leap 16, puis SUSE Linux Enterprise Server 16 | Nouvel installateur (Agama), nouveau format de réponses |
+| 5 | XCP-ng 8.3 | Fichier de réponses et démarrage différents |
 
 Chaque lot livre le téléchargement vérifié, l'installation automatique d'une machine, le suivi jusqu'au premier
 démarrage, les deux architectures quand l'éditeur les publie, et la ligne du README.
@@ -62,8 +68,8 @@ démarrage, les deux architectures quand l'éditeur les publie, et la ligne du R
   [documentée par Proxmox](https://pbs.proxmox.com/docs/installation.html). Contrôler `prepare-iso --pxe` sur cette ISO
   et le signal de premier démarrage, qui attend aujourd'hui `pveproxy` sur le port 8006.
 - **Oracle Linux** : les ISO sont [publiques](https://yum.oracle.com/oracle-linux-isos.html) et leurs empreintes signées.
-  Les dépôts `BaseOS` essayés ne publient pas de `.treeinfo` : prendre le noyau dans l'ISO, comme pour le DVD Red Hat.
-  Choisir entre le noyau UEK et le noyau compatible Red Hat.
+  Les dépôts `BaseOS` relevés ne publient pas de `.treeinfo`. Le lot 4 prend l’environnement de démarrage
+  dans l’ISO RHCK sur amd64 et l’ISO UEK sur arm64, et les dépôts de paquets dans le DVD correspondant.
 - **XCP-ng** : [fichier de réponses XML](https://docs.xcp-ng.org/appendix/answerfile), démarrage de Xen avant Linux.
   Vérifier le démarrage UEFI par GRUB et ce que Secure Boot permet, avant de promettre l'un ou l'autre.
 - **SUSE** : [profil JSON d'Agama](https://documentation.suse.com/sles/16.0/html/SLES-x86-64-agama-automated-installation/index.html).

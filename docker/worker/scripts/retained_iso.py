@@ -22,7 +22,7 @@ BLOCK = 1 << 20
 
 def volume_path(volume, identity, directory):
     distro, version, arch = identity
-    if (distro not in ('ubuntu', 'proxmox') or arch not in ('amd64', 'arm64')
+    if (distro not in ('ubuntu', 'proxmox', 'proxmox-backup') or arch not in ('amd64', 'arm64')
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,99}', version) or '..' in version):
         raise ValueError('unsupported retained ISO identity')
     # The Rust worker has checked the volume authorization. Check the child

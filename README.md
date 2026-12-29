@@ -18,24 +18,43 @@ machine is recorded yet.
 | --- | --- | --- |
 | Debian | 12, 13, and testing | Debian 13 on amd64 (BIOS, and UEFI with Secure Boot) and arm64 (UEFI) |
 | Ubuntu Server | 22.04, 24.04, 26.04 | 24.04 on amd64, with an earlier beta |
-| Red Hat Enterprise Linux | 9 | 9.9 on amd64, with an earlier beta |
+| Red Hat Enterprise Linux | 9 and 10, amd64 and arm64 | 9.9 on amd64, with an earlier beta. 10 not tested |
 | Windows | 10 and 11, x86-64 | Windows 11 Pro, with an earlier beta |
 | Windows Server | 2022 and 2025, x86-64 | 2025 on amd64 (evaluation edition) |
 | AlmaLinux, Rocky Linux | 8, 9, 10 | AlmaLinux 10 on amd64 |
 | CentOS Stream | 9, 10 | Not tested |
+| openSUSE Leap | 16.1, amd64 and arm64 | Not tested |
+| SUSE Linux Enterprise Server | 16.0, amd64 and arm64 | Not tested |
+| Oracle Linux | 9.9 and 10.3, amd64 and arm64 | Not tested |
 | Proxmox VE | 9.2 and later | Not tested |
+| Proxmox Backup Server | 4.1 and later in the 4.x series, amd64 | Not tested |
+| XCP-ng | 8.3, amd64 | Not tested |
 
 “Not tested” means that the feature is in the console, but that no complete
 installation is recorded.
 
 - Debian installs in BIOS or UEFI mode. The other systems need a client in UEFI
-  mode and a disk that reports a serial number.
-- For Secure Boot with Debian, first enroll the key of your server on each x86
-  client. Turn Secure Boot off on arm64 clients, and on clients that install
-  another Linux system.
-- For RHEL, provide the DVD or a Red Hat token. For Windows 10 and 11, provide
-  the ISO or a Microsoft link. For Windows Server, TWT Deploy can download the
-  evaluation ISO.
+  mode. For Proxmox VE and Proxmox Backup Server, select the disk by serial
+  number or WWID.
+- For XCP-ng, download the verified full ISO from the catalog. Set the root
+  password and select a disk by serial number or WWID. Use an untagged PXE
+  network and disable Secure Boot. PXE and disk boot with Secure Boot remain
+  to be tested.
+- For Secure Boot with Debian or Oracle Linux, first enroll your server’s key
+  on the client. The server must provide a signed PXE chain for the client’s
+  architecture. See the Linux installer guide.
+- For RHEL 9, provide the DVD or a Red Hat token. For RHEL 10, import the
+  official DVD with its SHA-256 from the Red Hat portal. Select the target disk
+  by serial number or WWID. RHEL 10 on amd64 requires x86-64-v3. Secure Boot
+  remains to be tested on both architectures.
+- For openSUSE Leap, select the official offline installer in the catalog.
+  For SUSE Linux Enterprise Server, provide the official **Full** ISO and its
+  SHA-256 from the SUSE download portal. The Full ISO permits installation without
+  registration. An Online ISO requires a registration code and uses a different
+  workflow. With Agama, select the disk by serial number or WWID. PXE and disk
+  boot with Secure Boot remain to be tested.
+- For Windows 10 and 11, provide the ISO or a Microsoft link. For Windows
+  Server, TWT Deploy can download the evaluation ISO.
 - An installation erases the selected disk. With v0.1.0-beta71 and earlier,
   unplug the disks you want to keep before an automated Proxmox VE installation.
   Its installer can pick the wrong disk if the disk names have changed.
@@ -54,7 +73,9 @@ and the [Windows Server guide](docs/windows-server.md).
 - Accounts with permissions, API tokens, and OpenID Connect sign-in. OpenID
   Connect is tested with Keycloak only.
 - With the Ansible module, a playbook can run after installing Debian, Ubuntu,
-  Windows Server, AlmaLinux, Rocky Linux, CentOS Stream, Fedora or RHEL.
+  Windows Server, AlmaLinux, Rocky Linux, CentOS Stream, Fedora, RHEL or
+  Oracle Linux. After a timeout, check on the machine that the task has
+  finished before retrying. [Ansible module guide](modules/ansible/NATIVE.md)
 - The source tree includes Ansible installations for Nextcloud, Dolibarr and
   DocuSeal on Debian 13, Ubuntu 24.04 and 26.04, and Fedora 43 to 45.
   All six releases use Docker and Compose from their distribution repositories. [Applications playbook](modules/applications/README.md) ·

@@ -174,6 +174,265 @@ async fn un_blocage_est_dit_en_toutes_lettres() {
 }
 
 #[tokio::test]
+async fn proxmox_backup_se_programme_avec_un_disque_identifie() {
+    let bench = bench();
+    let folder = bench.http_root().join("netboot/proxmox-backup/4.2-1/amd64");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["linux", "initrd.gz", "source.iso", ".managed-answer"] {
+        std::fs::write(folder.join(name), b"x").unwrap();
+    }
+    let db = bench.database.open();
+    db.execute_batch(
+        r#"UPDATE machines SET inventory_json='{
+          "boot_mac":"02:00:00:00:00:07","discovery_ip":"192.0.2.50","inventory":{"boot_mode":"UEFI"},
+          "disks":[{"name":"sda","size_bytes":64000000000}]}' WHERE id=7;"#,
+    ).unwrap();
+    let mut body = json!({
+        "system": "proxmox-backup", "image": "proxmox-backup-4.2-1",
+        "disk": "/dev/sda:64000000000", "hostname": "pbs01.example.test", "confirm": true,
+        "proxmox_email": "admin@example.test",
+        "password": "un-mot-de-passe-de-test", "password_confirm": "un-mot-de-passe-de-test",
+    });
+    let reply = call(&bench, ROOT, "POST", "/devices/7/install/linux", &body).await;
+    assert_error(&reply, 409, "refused");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).unwrap()["field"],
+        "disk"
+    );
+    assert_eq!(scheduled(&bench).0, "discovered");
+
+    db.execute_batch(
+        r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',
+          json('[{"name":"sda","serial":"DEMO-01","identity":{"kind":"serial","value":"DEMO-01","status":"valid"}}]')) WHERE id=7;"#,
+    ).unwrap();
+    let options = get(&bench, ROOT, "/admin/api/devices/7/install-options").await;
+    let image = options["linux"]["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|image| image["id"] == "proxmox-backup-4.2-1")
+        .unwrap();
+    assert_eq!(image["family"], "proxmox-backup");
+    assert_eq!(image["version"], "4.2-1");
+    assert!(image["applications_unavailable"].is_string());
+    body["disk"] = json!("/dev/sda:DEMO-01");
+    let ansible = with(body.clone(), "ansible_role", json!("site"));
+    let reply = call(&bench, ROOT, "POST", "/devices/7/install/linux", &ansible).await;
+    assert_error(&reply, 422, "invalid_request");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).unwrap()["field"],
+        "ansible_role"
+    );
+    accepted(
+        &bench,
+        "POST",
+        "/devices/7/install/linux",
+        body.clone(),
+        201,
+    )
+    .await;
+    let snapshot = plan(&bench);
+    assert_eq!(snapshot["distro"], "proxmox-backup");
+    assert_eq!(
+        snapshot["linux_deployment"]["source"],
+        json!({"ProxmoxBackup": "4.2-1"})
+    );
+    assert_eq!(snapshot["linux_deployment"]["serial"], "DEMO-01");
+    assert_eq!(snapshot["linux_deployment"]["login"], "root");
+    installed(&bench);
+    db.execute_batch("UPDATE machines SET status='discovered', boot_arch='arm64' WHERE id=7;")
+        .unwrap();
+    let options = get(&bench, ROOT, "/admin/api/devices/7/install-options").await;
+    assert!(!options["linux"]["images"]
+        .to_string()
+        .contains("proxmox-backup"));
+    let reply = call(&bench, ROOT, "POST", "/devices/7/install/linux", &body).await;
+    assert_error(&reply, 409, "refused");
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).unwrap()["field"],
+        "image"
+    );
+}
+
+#[tokio::test]
+async fn la_programmation_filtre_les_applications_pour_toutes_les_familles() {
+    use crate::catalog::{oracle, suse, xcp_ng};
+
+    let bench = bench();
+    let db = bench.database.open();
+    db.execute_batch(
+        r#"UPDATE machines SET inventory_json=json_set(inventory_json,
+              '$.boot_mac','02:00:00:00:00:07','$.discovery_ip','192.0.2.50',
+              '$.inventory',json('{"boot_mode":"UEFI"}'));
+           INSERT INTO settings(key,value) VALUES ('ansible_enabled','on'),
+             ('ansible_ssh_pubkey','ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif');"#,
+    )
+    .unwrap();
+    let root = bench.http_root();
+    let write = |folder: &std::path::Path, files: &[&str]| {
+        for name in files {
+            let path = folder.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+    };
+    let digest = "a".repeat(64);
+    for (family, version, method) in [
+        ("ubuntu", "26.04", "iso_extract"),
+        ("fedora", "45", "direct"),
+        ("almalinux", "9", "direct"),
+        ("rocky", "9", "direct"),
+        ("centos", "10", "direct"),
+        ("oracle", "10.3", "iso_extract"),
+        ("opensuse", suse::LEAP, "iso_extract"),
+        (xcp_ng::FAMILY, xcp_ng::VERSION, "iso_extract"),
+    ] {
+        db.execute(
+            "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+             VALUES(?1,?2,?2,'amd64',?3,1,'downloaded')",
+            [family, version, method],
+        )
+        .unwrap();
+        let folder = root.join(format!("netboot/{family}/{version}/amd64"));
+        match family {
+            "oracle" => write(
+                &folder.join(oracle::TREE),
+                &[
+                    "linux",
+                    "initrd.gz",
+                    "boot/.treeinfo",
+                    "boot/images/install.img",
+                    "repo/.treeinfo",
+                    "repo/BaseOS/repodata/repomd.xml",
+                    "repo/AppStream/repodata/repomd.xml",
+                ],
+            ),
+            "xcp-ng" => write(&folder.join(xcp_ng::TREE), xcp_ng::FILES),
+            "opensuse" | "ubuntu" => write(&folder, suse::FILES),
+            _ => {
+                write(&folder, &["linux", "initrd.gz"]);
+                let repo = crate::catalog::rpm_repository(family, version, "amd64").unwrap();
+                let marker = format!("{repo}\n{digest}  images/pxeboot/vmlinuz\n{digest}  images/pxeboot/initrd.img\n");
+                std::fs::write(folder.join(".rpm-verified"), marker).unwrap();
+            }
+        }
+    }
+    for (family, version) in [("proxmox", "9.2-1"), ("proxmox-backup", "4.2-1")] {
+        write(
+            &root.join(format!("netboot/{family}/{version}/amd64")),
+            &["linux", "initrd.gz", "source.iso", ".managed-answer"],
+        );
+    }
+    let sles = root.join("media/sles").join(&digest);
+    write(&sles, suse::FILES);
+    std::fs::write(sles.join(".pxe-media.json"), br#"{"arch":"amd64"}"#).unwrap();
+    let rhel = root.join("media/rhel9").join(&digest);
+    write(&rhel, crate::web::linux_boot::RHEL_DVD_FILES);
+    std::fs::write(
+        rhel.join(".pxe-media.json"),
+        br#"{"arch":"amd64","version":"10.3"}"#,
+    )
+    .unwrap();
+    let debian_root = std::path::PathBuf::from(std::env::var_os("PXE_HTTP_ROOT").unwrap());
+    write(
+        &debian_root.join("netboot/debian/12.9/amd64"),
+        &["linux", "initrd.gz"],
+    );
+    db.execute_batch(
+        "INSERT INTO os_images(id,distro,version,version_full,arch,codename,extract_method,status,enabled)
+           VALUES(12,'debian','bookworm','12.9','amd64','bookworm','direct','downloaded',1);
+         INSERT INTO presets(id,name,distro,codename,network_mode,partition_mode,root_login_mode,admin_user_login,admin_user_pwhash)
+           VALUES(2,'Debian 12','debian','bookworm','dhcp','default','disabled','technique','$6$demo');",
+    ).unwrap();
+
+    let options = get(&bench, ROOT, "/admin/api/devices/7/install-options").await;
+    for family in crate::deployment_model::SYSTEMS
+        .iter()
+        .map(|(family, _)| *family)
+        .chain([xcp_ng::FAMILY, "debian-12"])
+    {
+        let linux = options["linux"]["images"].as_array().unwrap();
+        let image = match family {
+            "debian" | "debian-12" => {
+                let id = if family == "debian" { "1" } else { "12" };
+                options["debian"]["images"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|image| image["id"] == id)
+                    .unwrap()
+            }
+            "windows" => &Value::Null,
+            _ => linux
+                .iter()
+                .find(|image| image["family"] == family)
+                .unwrap_or_else(|| panic!("image absente : {family}")),
+        };
+        let compatible = matches!(family, "debian" | "ubuntu" | "fedora");
+        if family != "windows" {
+            assert_eq!(
+                image.get("applications_unavailable") == Some(&Value::Null),
+                compatible,
+                "{family}"
+            );
+        }
+        let mut body = match family {
+            "debian" => debian(),
+            "debian-12" => with(with(debian(), "image", json!("12")), "preset", json!("2")),
+            "windows" => json!({}),
+            _ => json!({
+                "system": family, "image": image["id"], "disk": "/dev/sda:DEMO-01",
+                "hostname": "srv-demo", "confirm": true, "login": "technique",
+                "password": "un-mot-de-passe-de-test", "password_confirm": "un-mot-de-passe-de-test",
+            }),
+        };
+        body["applications"] = json!([{
+            "application": "docuseal", "facade": {"mode": "behind"},
+            "settings": {"hostname": "signature.exemple.test", "admin_name": "Compte exemple",
+                         "admin_email": "exemple@exemple.test", "company": "Société exemple"}
+        }]);
+        let route = match family {
+            "debian" | "debian-12" => "/devices/7/install/debian",
+            "windows" => "/devices/7/install/windows",
+            _ => "/devices/7/install/linux",
+        };
+        if compatible {
+            accepted(&bench, "POST", route, body, 201).await;
+            installed(&bench);
+            let applications = get(&bench, ROOT, "/admin/api/devices/7/applications").await;
+            assert_eq!(
+                applications["items"][0]["application"], "docuseal",
+                "{family}"
+            );
+        } else {
+            db.execute_batch(
+                "CREATE TRIGGER no_install BEFORE INSERT ON actions BEGIN SELECT RAISE(ABORT,'unexpected write'); END;
+                 CREATE TRIGGER no_update BEFORE UPDATE ON machines BEGIN SELECT RAISE(ABORT,'unexpected write'); END;
+                 CREATE TRIGGER no_app BEFORE INSERT ON application_installs BEGIN SELECT RAISE(ABORT,'unexpected write'); END;",
+            ).unwrap();
+            let reply = call(&bench, ROOT, "POST", route, &body).await;
+            assert_eq!(reply.status, 422, "{family}: {}", reply.body);
+            let error: Value = serde_json::from_str(&reply.body).unwrap();
+            assert_eq!(error["field"], "applications", "{family}: {error}");
+            assert!(
+                !error["message"].as_str().unwrap().trim().is_empty(),
+                "{family}"
+            );
+            if family != "windows" {
+                assert_eq!(
+                    error["message"], image["applications_unavailable"],
+                    "{family}"
+                );
+            }
+            db.execute_batch(
+                "DROP TRIGGER no_install; DROP TRIGGER no_update; DROP TRIGGER no_app;",
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn adresse_fixe_refusee_hors_debian() {
     let bench = bench();
     let body = json!({

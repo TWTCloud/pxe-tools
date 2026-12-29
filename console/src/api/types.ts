@@ -565,7 +565,7 @@ export interface OperationCreee {
   action_id: string;
 }
 
-export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "alpine";
+export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "proxmox-backup" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "oracle" | "opensuse" | "sles" | "xcp-ng" | "alpine";
 
 export interface SystemeResume {
   id: string;
@@ -580,6 +580,7 @@ export interface SystemeResume {
  */
 
 export interface ImageDebian {
+  applications_unavailable?: string | null;
   id: string;
   version: string;
   series: string;
@@ -1102,11 +1103,11 @@ export interface Systeme {
   actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
 }
 
-/** Un média de Proxmox VE, Red Hat ou Windows présent sur le serveur, même incomplet. */
+/** Un média de Proxmox, Red Hat ou Windows présent sur le serveur, même incomplet. */
 export interface MediaImporte {
   /** Reprise telle quelle dans l’adresse de l’API : `proxmox/9.2-1/amd64`. */
   key: string;
-  family: "proxmox" | "rhel" | "windows";
+  family: "proxmox" | "proxmox-backup" | "rhel" | "sles" | "windows";
   title: string;
   version: string | null;
   arch: string;
@@ -1176,6 +1177,8 @@ export interface FamilleCatalogue {
 
 export interface Catalogue {
   families: FamilleCatalogue[];
+  rhel_import: { versions: string[]; arches: string[] };
+  sles_import?: { versions: string[]; arches: string[] };
   refresh: { running: boolean; failed: boolean };
   auto: { enabled: boolean; interval_hours: number };
   proxmox_unavailable: boolean;
@@ -1188,7 +1191,7 @@ export interface Stockage {
   http_root: string;
   default_inbox: string;
   inbox: string;
-  /** ISO gardées pour Ubuntu et Proxmox VE ; nul avec le dossier par défaut. */
+  /** ISO gardées pour Ubuntu et Proxmox ; nul avec le dossier par défaut. */
   isos: string | null;
 }
 
@@ -1229,7 +1232,7 @@ export interface OffresMedias {
 }
 
 export interface ImportMedia {
-  kind: "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
+  kind: "sles" | "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
   source: string;
   sha256: string;
   profile: string;

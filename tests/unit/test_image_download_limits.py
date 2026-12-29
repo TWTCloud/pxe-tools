@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """An image comes from a web address, within the size and the time planned for it."""
+import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'docker/worker/scripts'
 TRANSFER = '#!/bin/bash\n[[ "$*" == *" -o "* || "$*" == *" -O "* ]] || exit 0\nulimit -f > "$RECORD/size"\nexit 1\n'
@@ -91,6 +96,259 @@ class ImageDownloadLimits(unittest.TestCase):
                                   'trap \'_iv_fetch https://mirror.example/SHA256SUMS "$RECORD/list"\' EXIT')
         self.assertLessEqual(size, 64 * 1024)
         self.assertLessEqual(delay, 3600)
+
+    def test_proxmox_backup_prepares_only_the_verified_amd64_iso(self):
+        spec = importlib.util.spec_from_file_location('prepare', SCRIPTS / 'prepare-pxe-media.py')
+        media = importlib.util.module_from_spec(spec)
+        with patch.object(sys, 'path', [str(SCRIPTS), *sys.path]):
+            spec.loader.exec_module(media)
+            worker = media.load('proxmox_media', 'proxmox-media.py')
+        iso_name = 'proxmox-backup-server_4.2-1.iso'
+        iso = b'fixture PBS 4.2'
+        digest = hashlib.sha256(iso).hexdigest()
+        request = {
+            'kind': 'proxmox-backup', 'proxmox_version': '4.2-1', 'source': 'amd64',
+            'remote': False, 'profile': f'192.0.2.1:8443:{"a" * 64}', 'sha256': digest,
+        }
+
+        def download(url, destination, hosts, *args):
+            if destination.name == iso_name:
+                self.assertEqual(url, f'https://enterprise.proxmox.com/iso/{iso_name}')
+                self.assertEqual(hosts, {'enterprise.proxmox.com'})
+                destination.write_bytes(iso)
+            else:
+                self.assertTrue(url.endswith('/proxmox-auto-install-assistant_9.2.13_amd64.deb'))
+                self.assertEqual(hosts, {'download.proxmox.com'})
+                destination.write_bytes(b'fixture assistant')
+            return destination
+
+        def assistant(command, **kwargs):
+            if command[0] == 'dpkg-deb':
+                return
+            self.assertEqual(command[1:9], [
+                'prepare-iso', command[2], '--fetch-from', 'http', '--url',
+                'https://192.0.2.1:8443/pxe/proxmox/backup/answer', '--cert-fingerprint', 'a' * 64,
+            ])
+            self.assertEqual(command[2].name, iso_name)
+            self.assertIn('--pxe', command)
+            for name in ('vmlinuz', 'initrd.img', iso_name):
+                (command[-1] / name).write_bytes(iso)
+
+        def fingerprint(path):
+            if path.name == iso_name:
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+            return worker.ASSISTANT_HASH['amd64']
+
+        sign = Mock()
+        with (
+            patch.object(media, 'load', return_value=worker),
+            patch.object(media.native, 'ensure_http_tree',
+                         side_effect=lambda root, relative: (root / relative).mkdir(parents=True, exist_ok=True)),
+            patch.object(media, 'download', side_effect=download),
+            patch.object(media.windows, 'fingerprint', side_effect=fingerprint),
+            patch.object(media, 'sign_kernel', sign),
+            patch.object(worker.platform, 'machine', return_value='x86_64'),
+            patch.object(worker.shutil, 'which', return_value='/usr/bin/fixture'),
+            patch.object(worker.shutil, 'disk_usage', return_value=SimpleNamespace(free=12 * 1024**3)),
+            patch.object(worker.subprocess, 'run', side_effect=assistant) as runs,
+        ):
+            for changes, reason in [
+                ({'source': 'arm64'}, 'Configuration du média Proxmox invalide'),
+                ({'sha256': 'c' * 64}, 'empreinte de l’ISO Proxmox diffère'),
+            ]:
+                with self.assertRaisesRegex(media.MediaError, reason):
+                    media.prepare({**request, **changes}, self.root, Mock())
+            runs.assert_not_called()
+            self.assertEqual(media.prepare(request, self.root, Mock()),
+                             'Proxmox Backup Server 4.2-1 amd64 prêt dans le menu PXE.')
+            self.assertEqual(
+                worker.volume_path(self.root, ('proxmox-backup', '4.2-1', 'amd64'), media.directory),
+                self.root / 'pxe-netboot-iso/proxmox-backup/4.2-1/amd64/source.iso',
+            )
+        media_path = self.root / 'netboot/proxmox-backup/4.2-1/amd64'
+        self.assertTrue((media_path / '.managed-answer').is_file())
+        self.assertEqual((media_path / 'source.iso').read_bytes(), iso)
+        self.assertEqual(sign.call_args.args[0].name, 'linux')
+
+    def test_oracle_uses_only_the_verified_cleartext_and_the_exact_iso_name(self):
+        image = 'OracleLinux-R10-U3-aarch64-boot-uek.iso'
+        contents = b'oracle-boot-fixture'
+        checksum_url = 'https://linux.oracle.com/security/gpg/checksum/OracleLinux-R10-U3-Server-aarch64.checksum'
+        keyring = SCRIPTS.parents[1] / 'pxe-tools/keyrings/pxe-oracle-ol9.gpg'
+        (self.root / image).write_bytes(contents)
+        digest = hashlib.sha256(contents).hexdigest()
+        self.tool('timeout', '#!/bin/bash\nshift\nexec "$@"\n')
+        self.tool('curl', '#!/bin/bash\nset -eu\n'
+                  'while [[ "$1" != -o ]]; do shift; done\n'
+                  '[[ "$3" = "$ORACLE_CHECKSUM_URL" ]]\n'
+                  'printf "empreintes signees" > "$2"\n')
+        self.tool('gpgv', '#!/bin/bash\nset -eu\n'
+                  '[[ "$1" = --keyring && "$2" = "$ORACLE_CD_KEYRING" && -s "$2" ]]\n'
+                  '[[ "$3" = --homedir && "$5" = --output && "$#" = 7 ]]\n'
+                  '[[ "$(cat "$7")" = "empreintes signees" ]]\n'
+                  'printf "%s\\n" "$ORACLE_VERIFIED" > "$6"\n'
+                  'exit "$ORACLE_SIGNATURE_STATUS"\n')
+        for signature, name, sha, success in [
+            (0, image, digest, True),
+            (1, image, digest, False),
+            (0, image.replace('boot-uek', 'dvd'), digest, False),
+            (0, image, '0' * 64, False),
+        ]:
+            with self.subTest(signature=signature, filename=name, digest=sha):
+                result = self.bash(f'source "{SCRIPTS}/lib-image-verify.sh"\n'
+                                   f'verify_iso_gpg "{image}" "https://yum.oracle.com/{image}" oracle',
+                                   ORACLE_CHECKSUM_URL=checksum_url, ORACLE_CD_KEYRING=str(keyring),
+                                   ORACLE_VERIFIED=f'{sha}  {name}', ORACLE_SIGNATURE_STATUS=str(signature))
+                self.assertEqual(result.returncode == 0, success, result.stderr)
+
+    def test_oracle_preparation_takes_the_boot_kernel_and_the_dvd_packages(self):
+        source = SCRIPTS / 'prepare-pxe-media.py'
+        spec = importlib.util.spec_from_file_location('prepare_pxe_media', source)
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        common = {'.treeinfo': b'fixture', **dict.fromkeys(media.RHEL_BOOT, b'boot-iso')}
+        dvd = {**common, media.RHEL_KERNEL: b'dvd-kernel',
+               'BaseOS/repodata/repomd.xml': b'base', 'AppStream/repodata/repomd.xml': b'appstream'}
+        images = {'dvd.iso': dvd, 'boot.iso': common}
+        folder = self.root / 'netboot/oracle/10.3/arm64'
+        folder.mkdir(parents=True)
+
+        def seven_zip_listing(args, **_):
+            return '\n\n'.join(f'Path = {path}\nSize = {len(data)}\nFolder = -'
+                               for path, data in images[args[-1]].items())
+
+        def seven_zip_extract(args, **_):
+            selected = Path(args[-1][1:]).read_text().splitlines()
+            tree = Path(next(arg[2:] for arg in args if arg.startswith('-o')))
+            for path in selected:
+                file = tree / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(images[args[-2]][path])
+
+        with patch.object(media, 'directory', return_value=folder), patch.object(media, 'sign_kernel') as sign, \
+                patch.object(media.subprocess, 'check_output', side_effect=seven_zip_listing), \
+                patch.object(media.subprocess, 'run', side_effect=seven_zip_extract):
+            media.prepare_oracle('dvd.iso', 'boot.iso', self.root, '10.3', 'arm64')
+            tree = folder / 'oracle-install'
+            self.assertEqual((tree / 'linux').read_bytes(), b'boot-iso')
+            self.assertEqual((tree / 'boot/images/install.img').read_bytes(), b'boot-iso')
+            self.assertEqual((tree / 'repo/AppStream/repodata/repomd.xml').read_bytes(), b'appstream')
+            self.assertEqual(sign.call_count, 1)
+            common.pop(media.RHEL_KERNEL)
+            with self.assertRaises(media.MediaError):
+                media.prepare_oracle('dvd.iso', 'boot.iso', self.root, '10.3', 'arm64')
+            self.assertEqual((tree / 'linux').read_bytes(), b'boot-iso')
+
+    def test_xcp_ng_download_requires_the_pinned_sha256_before_extraction(self):
+        image = self.root / 'xcp-ng.iso'
+        image.write_bytes(b'XCP-ng fixture')
+        digest = hashlib.sha256(image.read_bytes()).hexdigest()
+        script = (SCRIPTS / 'bootstrap-download-image-iso.sh').read_text(encoding='utf-8')
+        verify = re.search(r'^verify_downloaded_iso\(\) \{\n.*?^\}', script, re.M | re.S).group(0)
+        for expected, status in [(digest, 0), ('1' * 64, 1), ('', 1)]:
+            result = self.bash(f'distro=xcp-ng\niso_path={image}\n{verify}\nverify_downloaded_iso',
+                               XCP_NG_ISO_SHA256=expected)
+            self.assertEqual(result.returncode, status, result.stderr)
+
+    def test_xcp_ng_keeps_the_xen_boot_chain_and_complete_repository_together(self):
+        spec = importlib.util.spec_from_file_location('prepare_pxe_media', SCRIPTS / 'prepare-pxe-media.py')
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        files = {
+            'boot/xen.gz': b'xen',
+            'boot/vmlinuz': b'kernel',
+            'install.img': b'initial ramdisk',
+            '.treeinfo': b'index',
+            'repodata/repomd.xml': b'repomd',
+            'repodata/repomd.xml.asc': b'signature',
+            'RPM-GPG-KEY-Platform-V1': b'key',
+            'Packages/fixture.x86_64.rpm': b'package',
+        }
+        folder = self.root / 'netboot/xcp-ng/8.3/amd64'
+        folder.mkdir(parents=True)
+
+        def seven_zip_list(*args, **kwargs):
+            return '\n\n'.join(f'Path = {path}\nSize = {len(data)}' for path, data in files.items())
+
+        def seven_zip_extract(command, **kwargs):
+            tree = Path(next(arg[2:] for arg in command if arg.startswith('-o')))
+            for name in Path(command[-1][1:]).read_text().splitlines():
+                path = tree / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(files[name])
+
+        with patch.object(media, 'directory', return_value=folder), \
+                patch.object(media.subprocess, 'check_output', side_effect=seven_zip_list), \
+                patch.object(media.subprocess, 'run', side_effect=seven_zip_extract):
+            self.assertEqual(media.prepare_xcp_ng('fixture.iso', self.root, 'amd64', '8.3'),
+                             sum(map(len, files.values())))
+            tree = folder / 'xcp-ng-install'
+            for name, data in files.items():
+                self.assertEqual((tree / name).read_bytes(), data)
+            for arch, version in [('amd64', '9.0'), ('arm64', '8.3')]:
+                with self.assertRaises(media.MediaError):
+                    media.prepare_xcp_ng('fixture.iso', self.root, arch, version)
+            del files['boot/xen.gz']
+            with self.assertRaises(media.MediaError):
+                media.prepare_xcp_ng('fixture.iso', self.root, 'amd64', '8.3')
+            self.assertEqual((tree / 'boot/xen.gz').read_bytes(), b'xen')
+
+    def test_agama_download_rejects_an_iso_with_a_wrong_or_missing_sha512(self):
+        image = self.root / 'leap.iso'
+        image.write_bytes(b'leap fixture')
+        digest = hashlib.sha512(image.read_bytes()).hexdigest()
+        script = (SCRIPTS / 'bootstrap-download-image-iso.sh').read_text(encoding='utf-8')
+        verify = re.search(r'^verify_downloaded_iso\(\) \{\n.*?^\}', script, re.M | re.S).group(0)
+        for expected, status in [(digest, 0), ('1' * 128, 1), ('', 1)]:
+            result = self.bash(f'distro=opensuse\niso_path={image}\n{verify}\nverify_downloaded_iso',
+                               OPENSUSE_ISO_SHA512=expected)
+            self.assertEqual(result.returncode, status, result.stderr)
+
+    def test_agama_import_verifies_the_full_sles_iso_before_preparation(self):
+        spec = importlib.util.spec_from_file_location('prepare_pxe_media', SCRIPTS / 'prepare-pxe-media.py')
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        iso = self.root / 'dvd.iso'
+        iso.write_bytes(b'SLES Full fixture')
+        files = {
+            'LiveOS/squashfs.img': b'live',
+            'install/repodata/repomd.xml': b'repomd',
+            'install/aarch64/sles-release-16.0-1.aarch64.rpm': b'sles',
+            'boot/aarch64/loader/linux': b'kernel',
+            'boot/aarch64/loader/initrd': b'initrd',
+        }
+        def directory(root, relative):
+            folder = root / relative
+            folder.mkdir(parents=True, exist_ok=True)
+            return folder
+
+        def listing(_):
+            return '-tIso', '\n\n'.join(f'Path = {path}\nSize = {len(data)}' for path, data in files.items())
+
+        def extract(args, *, stdout, **_):
+            stdout.write(files[args[-1]])
+
+        request = dict(kind='sles', source='dvd.iso', sha256='1' * 64, profile='', remote=False, confirmed=True)
+        with patch.object(media, 'directory', side_effect=directory), patch.object(media, 'make_private'), \
+                patch.object(media, 'local_file', return_value=iso), \
+                patch.object(media.windows, 'iso_listing', side_effect=listing) as list_iso, \
+                patch.object(media.subprocess, 'run', side_effect=extract):
+            with self.assertRaisesRegex(media.MediaError, 'ne correspond pas au média'):
+                media.prepare(request, self.root, Mock())
+            list_iso.assert_not_called()
+            digest = hashlib.sha256(iso.read_bytes()).hexdigest()
+            request['sha256'] = digest
+            manifest = self.root / 'media/sles' / digest
+            release = files.pop('install/aarch64/sles-release-16.0-1.aarch64.rpm')
+            with self.assertRaisesRegex(media.MediaError, 'ISO Full officielle'):
+                media.prepare(request, self.root, Mock())
+            self.assertFalse(manifest.exists())
+            files['install/aarch64/sles-release-16.0-1.aarch64.rpm'] = release
+            media.prepare(request, self.root, Mock())
+            self.assertEqual((manifest / 'linux').read_bytes(), b'kernel')
+            self.assertEqual((manifest / 'initrd.gz').read_bytes(), b'initrd')
+            self.assertEqual((manifest / 'source.iso').read_bytes(), iso.read_bytes())
+            self.assertEqual((manifest / '.pxe-media.json').read_text(), '{"arch": "arm64"}')
 
     def test_only_a_web_address_is_requested(self):
         for name in ('wget', 'curl'):

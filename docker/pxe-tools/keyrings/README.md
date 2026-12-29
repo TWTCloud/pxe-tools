@@ -1,8 +1,8 @@
 # Keyrings de confiance — vérification d'intégrité des images OS (F-05)
 
 Clés publiques **officielles** des autorités de signature des images
-d’installation Debian, Ubuntu et Proxmox. Elles servent à `gpgv` pour valider
-les signatures détachées des `SHA256SUMS` des médias avant leur préparation.
+d’installation Debian, Ubuntu, Proxmox et Oracle Linux. Elles servent à `gpgv`
+pour valider les fichiers d’empreintes des médias avant leur préparation.
 
 Le netboot Debian (kernel/initrd direct) n'utilise PAS ces fichiers : sa racine de
 confiance est `debian-archive-keyring` (paquet apt, signe l'`InRelease` des suites).
@@ -30,6 +30,12 @@ Le trousseau Proxmox réunit les fichiers publics `proxmox-release-trixie.gpg` e
 `proxmox-release-bookworm.gpg` d’`enterprise.proxmox.com/debian/`. Le catalogue
 Rust l’embarque et vérifie `SHA256SUMS.asc` avant d’accepter le nouvel index.
 [Empreintes et méthode de vérification Proxmox](https://download.proxmox.com/iso/)
+
+`pxe-oracle-ol9.gpg` — SHA-256 `431d4fe95b1552b0d2130bbad623a12f021cad49fc2301bc2341bd8963e011bb`
+
+- `3E6D826D3FBAB389C2F38E34BC4D06A08D8B756F` — clé des fichiers d’empreintes
+  signés en clair d’Oracle Linux 9 et 10. Copie binaire de la
+  [clé publique Oracle](https://yum.oracle.com/RPM-GPG-KEY-oracle-ol9).
 
 Sources autoritatives des fingerprints : <https://www.debian.org/CD/verify> et
 <https://ubuntu.com/tutorials/tutorial/tutorial-how-to-verify-ubuntu>.

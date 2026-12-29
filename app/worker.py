@@ -1965,8 +1965,10 @@ def run_ansible_retry_job(job: dict) -> None:
 
 PLAYBOOK_TIMEOUT_S = 30 * 60  # for every playbook, whatever asked for it
 PLAYBOOK_STOP_GRACE_S = 10
-PLAYBOOK_TIMED_OUT = (f"le serveur a arrêté le playbook après {PLAYBOOK_TIMEOUT_S // 60} minutes ; "
-                      "une commande déjà lancée sur la machine peut encore s’y terminer")
+PLAYBOOK_TIMED_OUT = (f"le serveur TWT Deploy a arrêté le playbook après {PLAYBOOK_TIMEOUT_S // 60} minutes. "
+                      "Une commande déjà lancée sur « {hostname} » peut encore être en cours. "
+                      "Laissez toute mise à jour en cours se terminer. "
+                      "Consultez le journal Ansible et vérifiez sur cette machine que la tâche est terminée avant de relancer.")
 
 
 def run_ansible_redeploy_job(job: dict) -> None:
@@ -2340,7 +2342,7 @@ def run_application(id: int, bundle: list) -> None:
                 if final_event is not None:
                     record(*final_event)
             if code is None:
-                raise RemoteRefused(PLAYBOOK_TIMED_OUT)
+                raise RemoteRefused(PLAYBOOK_TIMED_OUT.format(hostname=opened.host["name"]))
             if code:
                 reason = "Vérifiez la machine avant de relancer."
                 if failure_journal:
@@ -2542,10 +2544,11 @@ def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: s
         record("warning", f"{title} : exception {e}")
         return
     if returncode is None:
-        _log(f"\n[worker] Échec : {PLAYBOOK_TIMED_OUT}.\n")
-        update_init_job(job_id, status="failed", message=f"{title} ({hostname}/{role}) : {PLAYBOOK_TIMED_OUT}",
+        problem = PLAYBOOK_TIMED_OUT.format(hostname=hostname)
+        _log(f"\n[worker] Échec : {problem}\n")
+        update_init_job(job_id, status="failed", message=f"{title} ({hostname}/{role}) : {problem}",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        record("warning", f"{title} en échec (playbook {role}.yml) : {PLAYBOOK_TIMED_OUT}")
+        record("warning", f"{title} en échec (playbook {role}.yml) : {problem}")
         return
     _log(f"\n[worker] ansible-playbook exit code = {returncode}\n")
 
@@ -4219,10 +4222,11 @@ def run_playbook(job: dict) -> None:
     succeeded = rc == 0 and untouched is None
     final = "success" if succeeded else "failed"
     machine_final = "provisioned" if succeeded else "failed"
+    problem = PLAYBOOK_TIMED_OUT.format(hostname=hostname) if rc is None else untouched
     if rc is None:
-        append_install_log(install_id, f"\n[worker] Échec : {PLAYBOOK_TIMED_OUT}.\n")
+        append_install_log(install_id, f"\n[worker] Échec : {problem}\n")
         _log_machine_event(job["machine_id"], action_id, "warning",
-                           f"Configuration Ansible en échec : {PLAYBOOK_TIMED_OUT}.")
+                           f"Configuration Ansible en échec : {problem}")
     else:
         append_install_log(install_id, f"\n[worker] ansible-playbook exit code = {rc}\n")
     if untouched:
@@ -4235,7 +4239,6 @@ def run_playbook(job: dict) -> None:
     # reste pending gris au lieu de failed rouge. Payload returncode distingue
     # succès/échec, level=error en cas d'échec.
     finished = {"returncode": -1 if rc is None else rc}
-    problem = PLAYBOOK_TIMED_OUT if rc is None else untouched
     if problem:
         finished["error"] = problem
     send_install_checkpoint(job, "ansible_finished", finished, level=None if succeeded else "error")

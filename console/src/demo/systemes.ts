@@ -86,6 +86,7 @@ export function catalogueDemo(): Catalogue {
         }),
       }],
     })),
+    rhel_import: { versions: ["9", "10"], arches: ["amd64", "arm64"] },
     refresh: { running: false, failed: false },
     auto: automatique,
     proxmox_unavailable: false,

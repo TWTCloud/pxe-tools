@@ -90,6 +90,11 @@ pub(crate) fn unavailable(distro: &str, version: &str) -> Option<&'static str> {
         "../../modules/applications/application.schema.json"
     ))
     .expect("compiled applications systems");
+    let version = if distro == "debian" {
+        version.split('.').next().unwrap_or_default()
+    } else {
+        version
+    };
     if systems["x-supported-systems"][distro]
         .as_array()
         .is_some_and(|versions| {
@@ -105,6 +110,7 @@ pub(crate) fn unavailable(distro: &str, version: &str) -> Option<&'static str> {
         return None;
     }
     Some(match distro {
+        "debian" => "Choisissez Debian 13 pour installer des applications.",
         "almalinux" | "rocky" | "centos" | "rhel" =>
             "Compose n’est pas disponible dans les dépôts officiels de ce système. Vous pouvez choisir un playbook Ansible.",
         "ubuntu" => "Les applications demandent Ubuntu 24.04 ou 26.04. Vous pouvez choisir un playbook Ansible.",
@@ -132,7 +138,6 @@ pub(crate) fn machine_unavailable(
     let version = config["version_full"].as_str().unwrap_or_default();
     Ok(match config["distro"].as_str() {
         Some("trixie") | None => None,
-        Some("debian") => unavailable("debian", version.split('.').next().unwrap_or_default()),
         Some(distro) => unavailable(distro, version),
     })
 }

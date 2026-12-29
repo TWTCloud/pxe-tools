@@ -474,7 +474,7 @@ impl Visit {
             return Ok(Err(Refusal(
                 StatusCode::CONFLICT,
                 "proxmox",
-                "Attendez la fin des déploiements et des préparations de média Proxmox VE avant de confirmer.",
+                "Attendez la fin des déploiements et des préparations de média Proxmox avant de confirmer.",
             )));
         }
         if let Err(error) = persist(&self.site.database, self.port) {
@@ -570,11 +570,12 @@ fn proxmox_busy(db: &Connection) -> rusqlite::Result<bool> {
            SELECT 1 FROM machines WHERE status IN ('configured', 'installing')
              AND CASE WHEN json_valid(install_config_json)
                  THEN json_type(install_config_json, '$.linux_deployment.source.Proxmox') = 'text'
+                   OR json_type(install_config_json, '$.linux_deployment.source.ProxmoxBackup') = 'text'
                  ELSE 0 END
            UNION ALL
            SELECT 1 FROM init_jobs j JOIN settings s ON s.key = 'media_import_request_' || j.id
              WHERE j.job_type = ?1 AND j.status IN ('pending', 'running')
-             AND CASE WHEN json_valid(s.value) THEN json_extract(s.value, '$.kind') = 'proxmox' ELSE 0 END
+             AND CASE WHEN json_valid(s.value) THEN json_extract(s.value, '$.kind') IN ('proxmox', 'proxmox-backup') ELSE 0 END
          )",
         [crate::media::JOB],
         |row| row.get(0),
@@ -593,6 +594,32 @@ mod tests {
 
     fn read(reply: Reply) -> Value {
         serde_json::from_str(&html(reply)).unwrap()
+    }
+
+    #[test]
+    fn proxmox_backup_garde_le_port_pendant_la_preparation_et_l_installation() {
+        let file = DatabaseFile::new("");
+        let db = file.open();
+        assert!(!proxmox_busy(&db).unwrap());
+        db.execute_batch(
+            r#"INSERT INTO machines(id,mac,status,install_config_json)
+               VALUES(7,'02:00:00:00:00:07','configured',
+                 '{"linux_deployment":{"source":{"ProxmoxBackup":"4.2-1"}}}');"#,
+        )
+        .unwrap();
+        assert!(proxmox_busy(&db).unwrap());
+        db.execute("UPDATE machines SET status='failed' WHERE id=7", [])
+            .unwrap();
+        assert!(!proxmox_busy(&db).unwrap());
+        db.execute(
+            "INSERT INTO init_jobs(id,job_type,status) VALUES(5,?1,'pending')",
+            [crate::media::JOB],
+        )
+        .unwrap();
+        db.execute_batch(
+            r#"INSERT INTO settings(key,value) VALUES('media_import_request_5','{"kind":"proxmox-backup"}');"#,
+        ).unwrap();
+        assert!(proxmox_busy(&db).unwrap());
     }
 
     #[tokio::test]

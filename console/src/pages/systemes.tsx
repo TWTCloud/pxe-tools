@@ -1,3 +1,4 @@
+import { estProxmox } from "../systemes.ts";
 /** Les systèmes gardés sur ce serveur : ce qu’on peut en faire, et leur entretien à côté. */
 import { source } from "@donnees";
 import { Banner, Button, DropdownMenu, LayerCard, LayerDialog, LinkButton, Loader, Meter, Select, Switch, cn } from "@cloudflare/kumo";
@@ -299,7 +300,7 @@ export function RetraitMedia({ media, refus, fermer }: { media: MediaImporte; re
 export const retraitConfirme = (saisie: string, nom: string): boolean => saisie.trim() === nom;
 
 export function consequencesRetrait(media: MediaImporte): string {
-  const fichiers = media.family === "proxmox" ? "Ses fichiers et son ISO sont effacés du serveur."
+  const fichiers = estProxmox(media.family) ? "Ses fichiers et son ISO sont effacés du serveur."
     : media.key.startsWith("winpe/") ? "Ses fichiers sont effacés du serveur, sauf l’image Windows qu’elle utilise, qui se retire à part."
       : "Ses fichiers sont effacés du serveur.";
   return `${fichiers} Les appareils déjà installés ne sont pas touchés. Les modèles qui l’utilisent restent, à compléter avec un autre média. Pour le retrouver, il faudra l’importer de nouveau.`;
@@ -315,7 +316,7 @@ function CartePreparation({ preparation: p }: { preparation: PreparationMedia })
   const moi = useMoi();
   return (
     <CarteSysteme
-      logo={<LogoFamille id={p.title === "Média Red Hat" ? "rhel" : "windows"} taille={26} />}
+      logo={<LogoFamille id={p.title === "Média Red Hat" ? "rhel" : p.title === "Média SUSE Linux Enterprise Server" ? "sles" : "windows"} taille={26} />}
       titre={p.title}
       precision={p.source ?? "Fichier à préparer"}
       etat={<Etat {...ETATS_PREPARATION[p.state]} />}

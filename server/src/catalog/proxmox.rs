@@ -19,8 +19,56 @@ const LIMIT: usize = 64 * 1024;
 // The original preparation request encoded the architecture without a version.
 pub(crate) const LEGACY_VERSION: &str = "9.2-1";
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Product {
+    #[default]
+    Ve,
+    Backup,
+}
+
+impl Product {
+    pub(crate) const ALL: [Self; 2] = [Self::Ve, Self::Backup];
+
+    pub(crate) fn from_family(family: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|product| product.family() == family)
+    }
+
+    pub(crate) fn family(self) -> &'static str {
+        match self {
+            Self::Ve => "proxmox",
+            Self::Backup => "proxmox-backup",
+        }
+    }
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::Ve => "Proxmox VE",
+            Self::Backup => "Proxmox Backup Server",
+        }
+    }
+
+    pub(crate) fn supports(self, version: &str, arch: &str) -> bool {
+        match self {
+            Self::Ve => {
+                matches!(arch, "amd64" | "arm64")
+                    && release_parts(version).is_some_and(|parts| parts >= (9, 2, 1))
+            }
+            Self::Backup => {
+                arch == "amd64"
+                    && release_parts(version)
+                        .is_some_and(|(major, minor, _)| major == 4 && minor >= 1)
+            }
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Image {
+    #[serde(default)]
+    pub product: Product,
     pub version: String,
     pub arch: String,
     pub sha256: String,
@@ -49,11 +97,6 @@ pub(crate) fn release_parts(value: &str) -> Option<(u32, u32, u32)> {
     Some((component(major)?, component(minor)?, component(build)?))
 }
 
-pub(crate) fn version(value: &str) -> Option<(u32, u32, u32)> {
-    // Older ISO layouts predate the PXE mode of the Proxmox preparation assistant.
-    release_parts(value).filter(|parts| *parts >= (9, 2, 1))
-}
-
 fn parse(index: &str) -> Option<Vec<Image>> {
     let mut images = Vec::new();
     let mut names = BTreeSet::new();
@@ -64,17 +107,25 @@ fn parse(index: &str) -> Option<Vec<Image>> {
         if !crate::media::digest(digest) || fields.next().is_some() || !names.insert(name) {
             return None;
         }
-        let Some(stem) = name
-            .strip_prefix("proxmox-ve_")
-            .and_then(|name| name.strip_suffix(".iso"))
-        else {
+        let Some(stem) = name.strip_suffix(".iso") else {
+            continue;
+        };
+        let (product, stem) = if let Some(stem) = stem.strip_prefix("proxmox-ve_") {
+            (Product::Ve, stem)
+        } else if let Some(stem) = stem.strip_prefix("proxmox-backup-server_") {
+            (Product::Backup, stem)
+        } else {
             continue;
         };
         let (version_name, arch) = stem
             .strip_suffix("-arm64")
             .map_or((stem, "amd64"), |version| (version, "arm64"));
-        if release_parts(version_name).is_some() {
+        if match product {
+            Product::Ve => release_parts(version_name).is_some(),
+            Product::Backup => product.supports(version_name, arch),
+        } {
             images.push(Image {
+                product,
                 version: version_name.into(),
                 arch: arch.into(),
                 sha256: digest.into(),
@@ -84,7 +135,13 @@ fn parse(index: &str) -> Option<Vec<Image>> {
     if names.is_empty() {
         return None;
     }
-    images.sort_by_key(|image| (Reverse(release_parts(&image.version)), image.arch.clone()));
+    images.sort_by_key(|image| {
+        (
+            image.product,
+            Reverse(release_parts(&image.version)),
+            image.arch.clone(),
+        )
+    });
     Some(images)
 }
 
@@ -163,7 +220,11 @@ mod tests {
             "proxmox-ve_9.3-1-arm64.iso",
             "proxmox-ve_9.10-1.iso",
             "proxmox-ve_9.3-1.iso",
+            "proxmox-backup-server_4.1-1.iso",
             "proxmox-backup-server_4.2-1.iso",
+            "proxmox-backup-server_4.2-1-arm64.iso",
+            "proxmox-backup-server_3.4-1.iso",
+            "proxmox-backup-server_5.1-1.iso",
         ]
         .into_iter()
         .map(|name| format!("{checksum}  {name}\n"))
@@ -171,18 +232,20 @@ mod tests {
         let images = parse(&index).unwrap();
         let releases: Vec<_> = images
             .iter()
-            .map(|image| (image.version.as_str(), image.arch.as_str()))
+            .map(|image| (image.product, image.version.as_str(), image.arch.as_str()))
             .collect();
         assert_eq!(
             releases,
             [
-                ("9.10-1", "amd64"),
-                ("9.3-1", "amd64"),
-                ("9.3-1", "arm64"),
-                ("8.4-1", "amd64"),
+                (Product::Ve, "9.10-1", "amd64"),
+                (Product::Ve, "9.3-1", "amd64"),
+                (Product::Ve, "9.3-1", "arm64"),
+                (Product::Ve, "8.4-1", "amd64"),
+                (Product::Backup, "4.2-1", "amd64"),
+                (Product::Backup, "4.1-1", "amd64"),
             ],
         );
-        assert_eq!(version("8.4-1"), None);
-        assert_eq!(version("9.2-1"), Some((9, 2, 1)));
+        assert!(!Product::Ve.supports("8.4-1", "amd64"));
+        assert!(Product::Ve.supports("9.2-1", "arm64"));
     }
 }

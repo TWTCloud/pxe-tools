@@ -38,7 +38,7 @@ export function NouveauPort() {
       .then(invalider, (e: Error) => {
         const code = e instanceof Refus ? e.code : undefined;
         if (code === "ended") invalider();
-        else if (code === "proxmox") setRefus({ ton: "alert", titre: "Attendez la fin des installations", texte: "Une installation ou une préparation de Proxmox VE se sert encore de l’ancienne adresse. Recommencez dès qu’elle est finie." });
+        else if (code === "proxmox") setRefus({ ton: "alert", titre: "Attendez la fin des installations", texte: "Une installation ou une préparation de média Proxmox se sert encore de l’ancienne adresse. Recommencez dès qu’elle est finie." });
         else if (code === "not_saved") setRefus({ ton: "error", titre: "Le port n’a pas pu être enregistré", texte: "Rien n’a changé. Vous pouvez recommencer tant que l’essai dure." });
         else setRefus({ ton: "error", titre: "La demande n’a pas abouti", texte: e.message });
       })
@@ -66,7 +66,7 @@ export function NouveauPort() {
             <Valeur libelle="Nouvelle adresse"><span className="donnee break-all whitespace-normal!">{adresse(hote, port)}</span></Valeur>
             <Valeur libelle="Ne répondra plus"><span className="donnee break-all whitespace-normal!">{adresse(hote, active)}</span></Valeur>
           </dl>
-          <p className="mt-4 mb-0 text-sm text-pretty text-kumo-subtle">Si vous avez préparé Proxmox VE, il faudra le préparer de nouveau : il contient l’ancienne adresse.</p>
+          <p className="mt-4 mb-0 text-sm text-pretty text-kumo-subtle">Préparez de nouveau vos médias Proxmox après le changement de port. Ils contiennent l’ancienne adresse.</p>
           <Actions><Button variant="primary" loading={envoi} onClick={garder}>Garder le port {port}</Button></Actions>
         </Carte>
       )}

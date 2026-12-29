@@ -3057,12 +3057,14 @@ def verify_catalog_refresh(binary):
                                      WHERE distro='ubuntu' AND version_full='24.04.7' AND arch='arm64'""").fetchone()==(
                     'https://cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.7-live-server-arm64.iso',
                 )
-                assert db.execute("SELECT COUNT(DISTINCT distro) FROM catalog_entries").fetchone()==(6,)
+                assert {distro for distro, in db.execute('SELECT distro FROM catalog_entries')}=={
+                    'debian', 'ubuntu', 'fedora', 'centos', 'almalinux', 'rocky', 'oracle', 'opensuse', 'xcp-ng',
+                }
                 assert db.execute("SELECT status FROM os_images").fetchone()==('pending',)
                 assert db.execute("SELECT progress_percent FROM init_jobs WHERE id=7").fetchone()==(100,)
         assert (image/'linux').read_bytes()==b'published kernel'
         assert (image/'initrd.gz').read_bytes()==b'outdated initramfs'
-    print('Rust refreshed the six catalogs and queued an authenticated replacement while keeping published files', flush=True)
+    print('Rust refreshed the nine catalogs and queued an authenticated replacement while keeping published files', flush=True)
 
 
 def verify_preset_import(binary):

@@ -38,7 +38,7 @@ pub(in crate::web) enum Route {
     Model(i64),
     SaveModel(i64, Option<NewModel>),
     Linux(i64, Option<(Vec<u8>, Vec<Application>)>),
-    Windows(i64, Option<Vec<u8>>),
+    Windows(i64, Option<(Vec<u8>, Vec<Application>)>),
     Unassign(i64, Option<Nothing>),
     Unreserve(i64, Option<Nothing>),
     BulkModels,
@@ -144,7 +144,7 @@ impl Route {
                     "debian" => Self::Debian(id, with_applications(body)),
                     "partition" => Self::Partition(id, with_applications(body)),
                     "linux" => Self::Linux(id, with_applications(body)),
-                    "windows" => Self::Windows(id, form(body)),
+                    "windows" => Self::Windows(id, with_applications(body)),
                     _ => return Err(not_found()),
                 };
                 (Method::POST, route)
@@ -234,19 +234,11 @@ impl Route {
                 if !selections.is_empty() && !account.allows(Permission::ApplicationsWrite) {
                     return Ok(crate::web::access::denied());
                 }
-                let attach = |tx: &rusqlite::Transaction<'_>, action, series: &str| {
-                    if !selections.is_empty() && series != "trixie" {
-                        return Ok(Some(Refusal::invalid(
-                            "applications",
-                            "Choisissez Debian 13 pour installer des applications.",
-                        )));
-                    }
-                    attach(tx, *id, action, selections)
-                };
+                let attach = |tx: &rusqlite::Transaction<'_>, action| attach(tx, *id, action, selections);
                 let outcome = if matches!(self, Self::Debian(..)) {
-                    scheduling::debian(path, *id, form, username, can_ansible, attach)?
+                    scheduling::debian(path, *id, form, username, can_ansible, !selections.is_empty(), attach)?
                 } else {
-                    scheduling::partition(path, *id, form, username, can_ansible, attach)?
+                    scheduling::partition(path, *id, form, username, can_ansible, !selections.is_empty(), attach)?
                 };
                 programmed(db, *id, outcome)
             }
@@ -281,7 +273,13 @@ impl Route {
                 )?;
                 programmed(db, *id, outcome)
             }
-            Self::Windows(id, Some(form)) => {
+            Self::Windows(id, Some((form, selections))) => {
+                if !selections.is_empty() {
+                    return Ok(refused(&Refusal::invalid(
+                        "applications",
+                        "Le module Applications ne prend pas en charge Windows.",
+                    )));
+                }
                 match windows::assign(path, *id, &library.editions, client, can_ansible, form)? {
                     Ok(()) => json_reply(StatusCode::CREATED, json!({})),
                     Err(refusal) => Ok(refused(&refusal)),

@@ -407,7 +407,7 @@ fn detail(db: &Connection, id: i64, root: &Path, ansible: bool) -> Result<Reply,
 fn imported_ready(db: &Connection, root: &Path, family: &str, version: &str) -> Result<bool, ErrorBox> {
     match family {
         "windows" => return Ok(editions(root).contains(version)),
-        "proxmox" | "rhel" => {}
+        "proxmox" | "proxmox-backup" | "rhel" => {}
         _ => return Ok(true),
     }
     let repositories = RhelRepositories::from_environment();

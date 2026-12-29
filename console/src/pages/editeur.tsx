@@ -48,6 +48,9 @@ export function ChoixRedHat({ offres, saisie, changer }: PropsChoix & { offres: 
       <p className="m-0 text-sm text-pretty text-kumo-subtle">
         Le jeton se génère sur la <a className="text-kumo-link" href="https://access.redhat.com/management/api" target="_blank" rel="noreferrer">page des jetons API Red Hat</a>, avec un compte autorisé à télécharger RHEL. Prévoyez de l’espace pour le DVD et les fichiers extraits.
       </p>
+      <p className="m-0 text-sm text-pretty text-kumo-subtle">
+        Pour RHEL 10, importez le DVD amd64 ou arm64 et saisissez son empreinte SHA-256, disponible après connexion au <a className="text-kumo-link" href="https://access.redhat.com/downloads/" target="_blank" rel="noreferrer">portail Red Hat</a>.
+      </p>
     </>
   );
 }

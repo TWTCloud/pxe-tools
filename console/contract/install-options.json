@@ -1,6 +1,6 @@
 {
   "debian": {
-    "images": [{"id": "1", "version": "13.7.0", "series": "trixie"}],
+    "images": [{"id": "1", "version": "13.7.0", "series": "trixie", "applications_unavailable": null}],
     "models": [
       {
         "id": "1",

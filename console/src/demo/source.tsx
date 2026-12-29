@@ -170,7 +170,7 @@ export const source: Source = {
   },
   installer: async (id, { systeme, corps }) => {
     if (systeme !== "windows") {
-      if (systeme === "debian") programmerApplicationsDemo("devices", id, corps.applications ?? []);
+      programmerApplicationsDemo("devices", id, corps.applications ?? []);
       return programmerDemo(id);
     }
     const label = optionsDemo(connu(id)).windows?.models.find((m) => m.id === corps.preset)?.label ?? "Windows";

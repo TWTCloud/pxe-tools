@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readFileSync } from "node:fs";
-import type { ApplicationCatalogue, ApplicationInstallee, FicheAppareil, Moi, OptionsInstallation } from "../src/api/types.ts";
+import type { ApplicationCatalogue, ApplicationInstallee, Famille, FicheAppareil, Moi, OptionsInstallation } from "../src/api/types.ts";
 import { preparer } from "./outils/appareils.ts";
 import { ouvrir, saisirSecret, sansDebordement } from "./outils/controles.ts";
 import { expect, surveiller, test, type Page } from "./outils/essai.ts";
@@ -84,6 +84,48 @@ test("l’assistant propose une étape facultative et transmet les champs de l�
   expect(JSON.parse(demandes[0]!)).toMatchObject({ applications: [
     { application: "nextcloud", settings: { hostname: "fichiers.exemple.test", calendar: true, smtp_password: "valeur-fictive" } },
   ] });
+});
+
+test("l’étape Applications suit la compatibilité serveur pour toutes les familles", async ({ page, serveur }) => {
+  const { id } = await preparer(serveur);
+  const compatibles = new Set(["debian", "ubuntu", "fedora"]);
+  const noms: Record<Exclude<Famille, "debian" | "windows" | "alpine">, string> = {
+    ubuntu: "Ubuntu Server", fedora: "Fedora Server", oracle: "Oracle Linux", rhel: "Red Hat Enterprise Linux",
+    opensuse: "openSUSE Leap", sles: "SUSE Linux Enterprise Server", "xcp-ng": "XCP-ng",
+    proxmox: "Proxmox VE", "proxmox-backup": "Proxmox Backup Server",
+    almalinux: "AlmaLinux", rocky: "Rocky Linux", centos: "CentOS Stream",
+  };
+  const linux = (Object.keys(noms) as (keyof typeof noms)[]).map((id) => ({ id, nom: noms[id] }));
+  await modifierReponse<OptionsInstallation>(page, `/admin/api/devices/${id}/install-options`, (options) => ({
+    ...options,
+    applications: catalogue,
+    debian: { ...options.debian, images: [
+      { id: "debian-13", series: "trixie", version: "13.7", applications_unavailable: null },
+      { id: "debian-13-refuse", series: "trixie", version: "13.8", applications_unavailable: "Cette image est indisponible pour les applications." },
+      { id: "debian-12", series: "bookworm", version: "12", applications_unavailable: "Choisissez Debian 13." },
+    ] },
+    linux: { models: [], images: linux.map(({ id }) => ({
+      id, family: id, version: id === "ubuntu" ? "26.04" : id === "fedora" ? "45" : "10",
+      applications_unavailable: compatibles.has(id) ? null : "Les applications sont indisponibles pour ce système.",
+    })) },
+    windows: { languages: [], replaces: null, models: [
+      { id: "windows", name: "Windows", label: "Windows 11", server: false, evaluation: false, iso: true },
+    ] },
+  }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ouvrir(page, `/appareils/${id}/installer`, "Installer un système");
+  const etapes = page.getByRole("list", { name: "Étapes" });
+  for (const choix of [
+    { nom: "Debian 13.7", compatible: true },
+    { nom: "Debian 13.8", compatible: false },
+    { nom: "Debian 12", compatible: false },
+    { nom: "Windows 11", compatible: false },
+    ...linux.map(({ id, nom }) => ({ nom, compatible: compatibles.has(id) })),
+  ]) {
+    await page.getByRole("button", { name: new RegExp(`^${choix.nom}\\b`) }).click();
+    await expect(etapes.getByText("Applications", { exact: true }), choix.nom).toHaveCount(choix.compatible ? 1 : 0);
+    await etapes.getByRole("button", { name: /^Système/ }).click();
+  }
 });
 
 test("Ubuntu propose le catalogue et Rocky Linux explique son indisponibilité", async ({ page, serveur }) => {

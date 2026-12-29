@@ -33,7 +33,7 @@ export function optionsDemo(a: FicheAppareil): OptionsInstallation {
   const uefi = a.inventory?.firmware.boot_mode === "UEFI";
   return {
     debian: {
-      images: [{ id: "debian-13", version: "13.8", series: "trixie" }],
+      images: [{ id: "debian-13", version: "13.8", series: "trixie", applications_unavailable: null }],
       models: MODELES,
       starting_models: MODELES_DE_DEPART,
       // Un appareil déjà installé se réinstalle comme la dernière fois.
@@ -45,7 +45,7 @@ export function optionsDemo(a: FicheAppareil): OptionsInstallation {
       cards: (a.inventory?.interfaces ?? []).flatMap((n, rang) =>
         n.mac && n.type !== "wifi" ? [{ mac: n.mac, name: n.name ?? n.mac, speed_mbps: n.speed_mbps, boot: rang === 0 }] : []),
     },
-    linux: uefi ? { images: [{ id: "ubuntu-24.04", family: "ubuntu", version: "24.04" }, { id: "proxmox-9", family: "proxmox", version: "9.0" }], models: [] } : null,
+    linux: uefi ? { images: [{ id: "ubuntu-24.04", family: "ubuntu", version: "24.04", applications_unavailable: null }, { id: "proxmox-9", family: "proxmox", version: "9.0" }], models: [] } : null,
     windows: uefi
       ? {
           models: [{ id: "poste", name: "Poste de bureau", label: "Windows 11 Professionnel", server: false, evaluation: false, iso: true }],

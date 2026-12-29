@@ -1,7 +1,18 @@
 import { Table } from "@cloudflare/kumo";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import { CaseEntete, CaseLigne, Copiable } from "./composants.tsx";
+import { familleImage } from "./api/systemes-prets.ts";
+import { CaseEntete, CaseLigne, Copiable, LogoFamille } from "./composants.tsx";
+import { famille } from "./systemes.ts";
+
+test("Oracle Linux a une identité propre et une icône générique", () => {
+  const id = familleImage("oracle");
+  expect(id).toBe("oracle");
+  expect(famille(id)).toMatchObject({ nom: "Oracle Linux", uefi: true });
+  const html = renderToStaticMarkup(<LogoFamille id={id} />);
+  expect(html).toContain("<svg");
+  expect(html).not.toContain("<img");
+});
 
 test("copiable_ne_selectionne_que_la_valeur", () => {
   const html = renderToStaticMarkup(<Copiable valeur="10.0.0.12" />);

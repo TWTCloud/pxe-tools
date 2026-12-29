@@ -1046,7 +1046,7 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
     };
-    match plan_installation(&tx, id, &device, form, username, can_ansible)? {
+    match plan_installation(&tx, id, &device, form, username, can_ansible, false)? {
         Ok(action) => {
             tx.commit()?;
             Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
@@ -1090,6 +1090,7 @@ fn plan_installation(
     form: &[u8],
     username: &str,
     can_ansible: bool,
+    applications: bool,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
     let Some(selection) = selection(form) else {
         return Ok(Err(unreadable(form)));
@@ -1134,6 +1135,11 @@ fn plan_installation(
     let Some((series, version)) = image_version(tx, selection.image, arch)? else {
         return Ok(Err(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image.")));
     };
+    if applications {
+        if let Some(reason) = crate::applications::unavailable("debian", &version) {
+            return Ok(Err(Refusal::invalid("applications", reason)));
+        }
+    }
     let replace = selection.replace_image == "yes";
     let saved = if selection.preset == saved::CHOICE {
         let Some(saved) = Saved::get(tx, id)?.filter(Saved::guided) else {

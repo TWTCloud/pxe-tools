@@ -2,8 +2,9 @@
 
 use super::{bytes, plain, ErrorBox, Reply, Site};
 use crate::{
+    catalog::proxmox::Product,
     configured_database, connect, install,
-    linux_install::{authority, Plan, Source},
+    linux_install::{authority, Plan},
     pxe, setting,
 };
 use http_body_util::{BodyExt, Limited};
@@ -39,12 +40,16 @@ fn media_binding(marker: &Path) -> Option<MediaBinding> {
 
 pub(super) fn media_matches(
     root: &Path,
+    product: Product,
     version: &str,
     arch: &str,
     authority: &str,
     pin: &str,
 ) -> bool {
-    let marker = root.join(format!("netboot/proxmox/{version}/{arch}/.managed-answer"));
+    let marker = root.join(format!(
+        "netboot/{}/{version}/{arch}/.managed-answer",
+        product.family()
+    ));
     media_binding(&marker)
         .is_some_and(|binding| binding.authority == authority && binding.pin == pin)
 }
@@ -53,12 +58,15 @@ pub(super) fn catalog_media_matches(
     marker: &Path,
     configuration: Option<&str>,
     sha256: &str,
+    product: Product,
 ) -> bool {
     media_binding(marker).is_some_and(|binding| {
         binding
             .source_sha256
             .as_ref()
-            .is_none_or(|digest| digest.as_str() == Some(sha256))
+            .map_or(product == Product::Ve, |digest| {
+                digest.as_str() == Some(sha256)
+            })
             && configuration.is_none_or(|configuration| {
                 configuration
                     .rsplit_once(':')
@@ -89,6 +97,9 @@ pub(super) async fn serve(
         return missing();
     }
     let route = path.trim_start_matches(PREFIX);
+    let (product, route) = route
+        .strip_prefix("backup/")
+        .map_or((Product::Ve, route), |route| (Product::Backup, route));
     let Ok(_permit) = site.requests.try_acquire() else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, "Le serveur est occupé. Réessayez dans un instant.\n");
     };
@@ -126,7 +137,7 @@ pub(super) async fn serve(
     };
     // The handlers execute short SQLite operations and read only media metadata.
     tokio::task::block_in_place(|| {
-        handle(site, route, peer, server, payload.as_ref()).unwrap_or_else(|error| {
+        handle(site, product, route, peer, server, payload.as_ref()).unwrap_or_else(|error| {
             eprintln!("Proxmox PXE: {error}");
             plain(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -138,6 +149,7 @@ pub(super) async fn serve(
 
 fn handle(
     site: &Site,
+    product: Product,
     route: &str,
     peer: Ipv4Addr,
     server: Ipv4Addr,
@@ -176,7 +188,10 @@ fn handle(
         let Ok(plan) = serde_json::from_value::<Plan>(snapshot["linux_deployment"].clone()) else {
             return Ok(missing());
         };
-        if !matches!(plan.source, Source::Proxmox(_))
+        if plan
+            .source
+            .proxmox()
+            .is_none_or(|(source, _)| source != product)
             || plan.client != peer
             || snapshot["_pending_action_id"].as_i64() != Some(action)
         {
@@ -225,7 +240,7 @@ fn handle(
     let Ok(plan) = serde_json::from_value::<Plan>(snapshot["linux_deployment"].clone()) else {
         return Ok(missing());
     };
-    let Source::Proxmox(version) = &plan.source else {
+    let Some((source, version)) = plan.source.proxmox() else {
         return Ok(missing());
     };
     let Some(machine) = install::machine(&tx, &mac, false)? else {
@@ -235,7 +250,8 @@ fn handle(
         tx.commit()?;
         return Ok(missing());
     }
-    if !plan.valid()
+    if source != product
+        || !plan.valid()
         || plan.client != peer
         || plan.arch != arch
         || plan.boot_mac != boot_mac
@@ -250,7 +266,14 @@ fn handle(
     }
     let authority = format!("{server}:{}", site.console_port.active());
     let pin = site.tls.pin();
-    if !media_matches(site.assets.http_root(), version, &arch, &authority, &pin) {
+    if !media_matches(
+        site.assets.http_root(),
+        product,
+        version,
+        &arch,
+        &authority,
+        &pin,
+    ) {
         return Ok(missing());
     }
     if route == "answer" {
@@ -272,8 +295,13 @@ fn handle(
         {
             return Ok(missing());
         }
-        let hook = format!("https://{authority}{PREFIX}hook/{boot}/{key}");
-        let complete = format!("https://{authority}{PREFIX}complete/{action}");
+        let prefix = if product == Product::Backup {
+            "backup/"
+        } else {
+            ""
+        };
+        let hook = format!("https://{authority}{PREFIX}{prefix}hook/{boot}/{key}");
+        let complete = format!("https://{authority}{PREFIX}{prefix}complete/{action}");
         let answer = answer(&plan, &hook, &complete, &pin, &token);
         if machine.status == "configured" {
             let id = install::start_row(&tx, &machine, Some(action))?;
@@ -281,7 +309,7 @@ fn handle(
                 &tx,
                 machine.id,
                 "info",
-                "Réponse Proxmox servie à l’installateur",
+                &format!("Réponse {} servie à l’installateur", product.title()),
                 Some("preseed_loaded_install"),
                 Some(action),
             )?;
@@ -296,7 +324,7 @@ fn handle(
     }
     text(
         "text/plain; charset=utf-8",
-        hook(server, site.http_port, &machine.mac, &token),
+        hook(product, server, site.http_port, &machine.mac, &token),
     )
 }
 
@@ -380,14 +408,22 @@ fn disk_filters(plan: &Plan) -> String {
         .join("\n")
 }
 
-fn hook(server: Ipv4Addr, port: u16, mac: &str, token: &str) -> String {
+fn hook(product: Product, server: Ipv4Addr, port: u16, mac: &str, token: &str) -> String {
     let base = format!("http://{}", authority(server, port));
+    let (command, ready) = match product {
+        Product::Ve => ("pveversion", "systemctl is-active --quiet pveproxy.service"),
+        Product::Backup => (
+            "proxmox-backup-manager",
+            "systemctl is-active --quiet proxmox-backup-proxy.service && \
+        curl -kfsS --noproxy '*' --max-time 5 -o /dev/null https://127.0.0.1:8007/",
+        ),
+    };
     format!(
         r#"#!/bin/sh
 set -eu
-command -v pveversion >/dev/null
+command -v {command} >/dev/null
 for attempt in $(seq 1 60); do
-    if systemctl is-active --quiet pveproxy.service; then
+    if {ready}; then
         curl -fsS --connect-timeout 5 --max-time 15 --retry 3 -o /dev/null \
             -H 'Authorization: Bearer {token}' -d 'first_boot=1' \
             '{base}/api/install-end?mac={mac}&status=success'
@@ -411,6 +447,11 @@ exit 1
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        linux_install::Source,
+        web::testing::{send_request, RoutingFixture},
+    };
+    use serde_json::json;
 
     #[test]
     fn every_disk_filter_names_the_disk_by_itself() {
@@ -450,7 +491,114 @@ mod tests {
 
     #[test]
     fn the_first_boot_hook_stops_when_the_tracking_is_closed() {
-        let script = hook(Ipv4Addr::new(192, 0, 2, 1), 80, "02:00:00:00:00:07", "jeton");
+        let script = hook(
+            Product::Ve,
+            Ipv4Addr::new(192, 0, 2, 1),
+            80,
+            "02:00:00:00:00:07",
+            "jeton",
+        );
         assert!(script.contains("case \"$receipt\" in\n            accepted|closed)\n"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn proxmox_backup_repond_et_suit_les_deux_etapes_jusqu_au_premier_demarrage() {
+        let fixture = RoutingFixture::new();
+        let server = Ipv4Addr::new(192, 0, 2, 1);
+        let client = Ipv4Addr::new(192, 0, 2, 50);
+        let site = fixture.site_with(Some(server), super::super::admin::Console::new());
+        let database = RoutingFixture::finish_setup(&site.database);
+        let db = database.open();
+        let mac = "02:00:00:00:00:07";
+        let key = "a".repeat(32);
+        let token = "b".repeat(64);
+        db.execute_batch(&format!(r#"
+            INSERT INTO settings(key,value) VALUES('pxe_enabled','on'),('pxe_subnet','192.0.2.0/24');
+            INSERT INTO machines(id,mac,status,boot_arch,install_config_json)
+            VALUES(7,'{mac}','configured','amd64','{{"distro":"proxmox-backup","_pending_action_id":1,
+              "linux_deployment":{{"source":{{"ProxmoxBackup":"4.2-1"}},"arch":"amd64","boot_mac":"{mac}",
+              "client":"{client}","disk":"/dev/sda","serial":"DEMO-01","hostname":"pbs01.example.test",
+              "login":"root","password_hash":"$6$essai","proxmox_email":"admin@example.test"}}}}');
+            INSERT INTO actions(id,machine_id,type,status,token) VALUES(1,7,'install_only','pending','{token}');
+            INSERT INTO boot_sessions(id,machine_id,action_id,mac,client_ip,token,default_menu,selected_menu)
+            VALUES(1,7,1,'{mac}','{client}','{key}','install','install');
+        "#)).unwrap();
+        let media = fixture.0.join("netboot/proxmox-backup/4.2-1/amd64");
+        fs::create_dir_all(&media).unwrap();
+        for name in ["linux", "initrd.gz", "source.iso"] {
+            fs::write(media.join(name), b"x").unwrap();
+        }
+        fs::write(media.join(".managed-answer"), json!({
+            "authority": format!("{server}:8443"), "pin": site.tls.pin(), "source_sha256": "c".repeat(64),
+        }).to_string()).unwrap();
+
+        let request = async |method: &str, path: &str, body: &str, secure, headers: &str| {
+            let port = if secure { 8443 } else { 8080 };
+            let length = body.len();
+            send_request(&site, secure, (server, client), &format!(
+                "{method} {path} HTTP/1.1\r\nHost: {server}:{port}\r\nConnection: close\r\nContent-Length: {length}\r\n{headers}\r\n{body}"
+            )).await
+        };
+        let grub = format!("/pxe/linux/auto/1/{key}/grub.cfg");
+        let boot = request("GET", &grub, "", false, "").await;
+        assert_eq!(boot.status, 200, "{}", boot.body);
+        assert!(boot
+            .body
+            .contains("/netboot/proxmox-backup/4.2-1/amd64/source.iso"));
+        let payload = json!({"network_interfaces": [{"mac": mac}]}).to_string();
+        let post = async |path: &str, body: &str| {
+            request(
+                "POST",
+                path,
+                body,
+                true,
+                "Content-Type: application/json\r\n",
+            )
+            .await
+        };
+        assert_eq!(post("/pxe/proxmox/answer", &payload).await.status, 404);
+        let answer = post("/pxe/proxmox/backup/answer", &payload).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        assert!(answer.headers.contains("cache-control: no-store"));
+        assert!(answer
+            .body
+            .contains("filter.ID_SERIAL_SHORT = \"[Dd][Ee][Mm][Oo]-01\""));
+        assert!(!answer.body.contains("/dev/sda"));
+        let hook = format!("/pxe/proxmox/backup/hook/1/{key}");
+        assert!(answer.body.contains(&hook));
+        assert!(answer.body.contains("/pxe/proxmox/backup/complete/1"));
+        let script = request("GET", &hook, "", true, "").await;
+        assert_eq!(script.status, 200, "{}", script.body);
+        assert!(script.body.contains("proxmox-backup-proxy.service"));
+        assert!(script.body.contains("https://127.0.0.1:8007/"));
+        assert!(
+            !script.body.contains("pveproxy")
+                && !script.body.contains("pveversion")
+                && !script.body.contains("8006")
+        );
+
+        let completion = json!({"token": token}).to_string();
+        assert_eq!(
+            post("/pxe/proxmox/complete/1", &completion).await.status,
+            404
+        );
+        assert_eq!(
+            post("/pxe/proxmox/backup/complete/1", &completion)
+                .await
+                .status,
+            200
+        );
+        let query = "SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id=1 AND checkpoint=?1)";
+        let seen = |checkpoint| {
+            db.query_row(query, [checkpoint], |row| row.get::<_, bool>(0))
+                .unwrap()
+        };
+        assert!(seen("os_first_boot_expected"));
+        assert!(!seen("os_first_boot"));
+        let headers = format!("Authorization: Bearer {token}\r\n");
+        let signal = format!("/api/internal/checkpoint?mac={mac}&code=os_first_boot&ack=1");
+        let first = request("POST", &signal, "", false, &headers).await;
+        assert_eq!(first.body, "accepted\n");
+        assert!(seen("os_first_boot"));
     }
 }

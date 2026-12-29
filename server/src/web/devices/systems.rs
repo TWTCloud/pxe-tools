@@ -62,6 +62,8 @@ pub(super) fn choose(
         .filter_map(|&(system, label)| {
             let href = match system {
                 "debian" => format!("{base}/install"),
+                // Ce système se sélectionne dans le catalogue de la nouvelle console.
+                "proxmox-backup" | "opensuse" | "sles" => return None,
                 "windows" if uefi && device.arch.as_deref() == Some("amd64") => {
                     format!("{base}/install/windows")
                 }
@@ -185,7 +187,8 @@ mod tests {
         assert!(page.find(">Red Hat Enterprise Linux</a>") < page.find(">Debian</a>"));
         assert!(page.find(">Debian</a>") < page.find(">Ubuntu</a>"));
         assert_eq!(page.matches("Image prête").count(), 1);
-        assert_eq!(page.matches("Aucune image").count(), 8);
+        assert!(row(&page, "Oracle Linux").contains("Aucune image"));
+        assert_eq!(page.matches("Aucune image").count(), 9);
 
         // The same image does not fit another architecture.
         let page = choices(&folder, "arm64", "UEFI");

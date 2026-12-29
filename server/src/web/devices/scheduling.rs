@@ -18,7 +18,8 @@ pub(in crate::web) fn debian(
     form: &[u8],
     username: &str,
     can_ansible: bool,
-    attach: impl FnOnce(&Transaction<'_>, i64, &str) -> Result<Option<Refusal>, ErrorBox>,
+    applications: bool,
+    attach: impl FnOnce(&Transaction<'_>, i64) -> Result<Option<Refusal>, ErrorBox>,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
     let mut db = connect(
         path,
@@ -28,10 +29,9 @@ pub(in crate::web) fn debian(
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(Err(Refusal::missing()));
     };
-    match plan_installation(&tx, id, &device, form, username, can_ansible)? {
+    match plan_installation(&tx, id, &device, form, username, can_ansible, applications)? {
         Ok(action) => {
-            let series: String = tx.query_row("SELECT json_extract(install_config_json,'$.codename') FROM machines WHERE id=?1", [id], |row| row.get(0))?;
-            if let Some(refusal) = attach(&tx, action, &series)? {
+            if let Some(refusal) = attach(&tx, action)? {
                 return Ok(Err(refusal));
             }
             tx.commit()?;
@@ -119,7 +119,8 @@ pub(in crate::web) fn partition(
     form: &[u8],
     username: &str,
     can_ansible: bool,
-    attach: impl FnOnce(&Transaction<'_>, i64, &str) -> Result<Option<Refusal>, ErrorBox>,
+    applications: bool,
+    attach: impl FnOnce(&Transaction<'_>, i64) -> Result<Option<Refusal>, ErrorBox>,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
     let mut db = connect(
         path,
@@ -143,9 +144,14 @@ pub(in crate::web) fn partition(
     if let Some(refusal) = examined.stale() {
         return Ok(Err(refusal));
     }
+    if applications {
+        if let Some(reason) = crate::applications::unavailable("debian", &examined.version) {
+            return Ok(Err(Refusal::invalid("applications", reason)));
+        }
+    }
     let outcome = advanced::record(&tx, id, &device, username, &examined)?;
     if let Ok(action) = outcome {
-        if let Some(refusal) = attach(&tx, action, &examined.series)? {
+        if let Some(refusal) = attach(&tx, action)? {
             return Ok(Err(refusal));
         }
         tx.commit()?;
@@ -271,10 +277,12 @@ pub(in crate::web) fn options(db: &Connection, id: i64, device: &Device) -> Resu
     while let Some(row) = rows.next()? {
         let image: i64 = row.get(0)?;
         if crate::images::downloaded_assets_ready(db, image)? {
+            let version: String = row.get(1)?;
             images.push(json!({
                 "id": image.to_string(),
-                "version": row.get::<_, String>(1)?,
+                "version": version,
                 "series": row.get::<_, String>(2)?,
+                "applications_unavailable": crate::applications::unavailable("debian", &version),
             }));
         }
     }

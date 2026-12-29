@@ -342,14 +342,22 @@ def claim_upload(directory, name, target):
         os.close(parent)
 
 
-def rhel_members(iso):
+def rhel_members(iso, *, extra_files=(), prefixes=RHEL_PREFIXES, boot_only=False):
+    allowed = {".treeinfo", *RHEL_BOOT} if boot_only else RHEL_FILES.union(extra_files)
+    required = [".treeinfo", *RHEL_BOOT]
+    if not boot_only:
+        required += ["BaseOS/repodata/repomd.xml", "AppStream/repodata/repomd.xml"]
+    return iso_members(iso, lambda name: name in allowed or name.startswith(prefixes), required)
+
+
+def iso_members(iso, include, required):
     listing = subprocess.check_output(["7z", "l", "-slt", "-ba", "-sccUTF-8", iso], text=True)
     files = {}
     total = 0
     for block in listing.split("\n\n"):
         fields = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
         name = fields.get("Path", "")
-        if name not in RHEL_FILES and not name.startswith(RHEL_PREFIXES):
+        if not include(name):
             continue
         if (not all(re.fullmatch(r"[A-Za-z0-9_.+~^-]{1,255}", part)
                     and part not in (".", "..") for part in name.split("/"))
@@ -363,10 +371,9 @@ def rhel_members(iso):
         files[name] = int(fields["Size"])
         total += files[name]
         if total > MAX_MEDIA:
-            raise MediaError("L’arbre RHEL extrait dépasse la limite de préparation.")
-    required = [".treeinfo", *RHEL_BOOT, "BaseOS/repodata/repomd.xml", "AppStream/repodata/repomd.xml"]
+            raise MediaError("L’arbre d’installation extrait dépasse la limite de préparation.")
     if any(not files.get(name) for name in required):
-        raise MediaError("Le DVD doit contenir les dépôts BaseOS et AppStream et les images de démarrage.")
+        raise MediaError("Des images de démarrage ou des dépôts de paquets manquent dans l’ISO.")
     return files, total
 
 
@@ -377,8 +384,8 @@ def rhel_info(tree):
     version = info["general"]["version"]
     architecture = {"x86_64": "amd64", "aarch64": "arm64"}.get(info["general"]["arch"])
     if (info["general"]["family"] != "Red Hat Enterprise Linux" or architecture is None
-            or re.fullmatch(r"9(?:\.[0-9]{1,3}){1,2}", version) is None):
-        raise MediaError("L’ISO doit être un DVD officiel RHEL 9 amd64 ou ARM64.")
+            or re.fullmatch(r"(?:9|10)(?:\.[0-9]{1,3}){1,2}", version) is None):
+        raise MediaError("L’ISO doit être un DVD officiel RHEL 9 ou 10 pour amd64 ou arm64.")
     for name in RHEL_BOOT:
         if info["checksums"][name] != "sha256:" + windows.fingerprint(tree / name):
             raise MediaError("Une image de démarrage RHEL diffère de son empreinte.")
@@ -391,16 +398,16 @@ def sign_kernel(kernel):
         raise MediaError("Le noyau n’a pas pu être signé avec la clé Secure Boot de ce serveur.")
 
 
-def prepare_rhel(iso, stage, location):
-    selected, size = rhel_members(iso)
+def extract_rpm_iso(iso, tree, selected, size):
+    stage = tree.parent
     if shutil.disk_usage(stage).free < size:
         raise MediaError("Espace insuffisant pour préparer les dépôts du DVD.")
-    tree = stage / "rhel-tree"
     tree.mkdir()
-    listing = stage / "rhel-files.txt"
+    listing = stage / "iso-files.txt"
     listing.write_text("\n".join(selected) + "\n", encoding="utf-8")
     subprocess.run(["7z", "x", "-bd", "-y", "-spd", "-scsUTF-8", f"-o{tree}", iso, f"@{listing}"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    listing.unlink()
     extracted = set()
     for path in tree.rglob("*"):
         meta = path.lstat()
@@ -414,13 +421,134 @@ def prepare_rhel(iso, stage, location):
             raise MediaError("Les fichiers extraits diffèrent de l’inventaire du DVD.")
     if extracted != selected.keys():
         raise MediaError("Il manque des fichiers dans les dépôts extraits du DVD.")
+    tree.chmod(0o755)
+
+
+def prepare_rhel(iso, stage, location):
+    tree = stage / "rhel-tree"
+    extract_rpm_iso(iso, tree, *rhel_members(iso))
     details = rhel_info(tree)
     sign_kernel(tree / RHEL_KERNEL)
     (tree / ".pxe-media.json").write_text(json.dumps(details), encoding="utf-8")
     (tree / ".pxe-media.json").chmod(0o444)
-    tree.chmod(0o755)
     tree.rename(location)
     return f"RHEL {details['version']} {details['arch']} prêt dans le menu PXE."
+
+
+def prepare_oracle(iso, boot_iso, root, version, arch):
+    folder = directory(root, f"netboot/oracle/{version}/{arch}")
+    destination = folder / "oracle-install"
+    keys = ("RPM-GPG-KEY-oracle", "RPM-GPG-KEY-oracle-ol9", "RPM-GPG-KEY-oracle-ol10")
+    dvd_members = rhel_members(iso, extra_files=keys, prefixes=(*RHEL_PREFIXES, "UEK/", "UEKR7/", "UEKR8/"))
+    boot_members = rhel_members(boot_iso, prefixes=(), boot_only=True)
+    with tempfile.TemporaryDirectory(prefix=".oracle-image-", dir=folder) as scratch:
+        tree = Path(scratch) / "oracle-install"
+        tree.mkdir(mode=0o755)
+        extract_rpm_iso(iso, tree / "repo", *dvd_members)
+        extract_rpm_iso(boot_iso, tree / "boot", *boot_members)
+        (tree / "boot" / RHEL_KERNEL).rename(tree / "linux")
+        (tree / "boot/images/pxeboot/initrd.img").rename(tree / "initrd.gz")
+        sign_kernel(tree / "linux")
+        tree.chmod(0o755)
+        size = sum(path.stat().st_size for path in tree.rglob("*") if path.is_file())
+        replace_iso_tree(tree, destination)
+    return size
+
+
+def replace_iso_tree(tree, destination):
+    previous = tree.with_name("previous")
+    if destination.is_symlink():
+        raise MediaError("Le répertoire du média est invalide.")
+    if destination.exists():
+        if not destination.is_dir():
+            raise MediaError("Le répertoire du média est invalide.")
+        destination.rename(previous)
+    try:
+        tree.rename(destination)
+    except OSError:
+        if previous.exists():
+            previous.rename(destination)
+        raise
+
+
+def prepare_xcp_ng(iso, root, arch, version):
+    if (arch, version) != ("amd64", "8.3"):
+        raise MediaError("XCP-ng est disponible en version 8.3 sur amd64.")
+    folder = directory(root, "netboot/xcp-ng/8.3/amd64")
+    name = "xcp-ng-install"
+    required = {".treeinfo", "boot/xen.gz", "boot/vmlinuz", "install.img", "repodata/repomd.xml"}
+    members, size = iso_members(
+        iso,
+        lambda path: path in required or path.startswith(("repodata/", "RPM-GPG-KEY-")) or path.endswith(".rpm"),
+        required,
+    )
+    if not any(path.endswith(".rpm") for path in members):
+        raise MediaError("Le média XCP-ng doit contenir les paquets du DVD complet.")
+    with tempfile.TemporaryDirectory(prefix=".xcp-ng-image-", dir=folder) as scratch:
+        tree = Path(scratch) / name
+        extract_rpm_iso(iso, tree, members, size)
+        replace_iso_tree(tree, folder / name)
+    return size
+
+
+def prepare_agama(iso, destination, arch=None):
+    iso_type, listing = windows.iso_listing(iso)
+    records = {}
+    for block in listing.split("\n\n"):
+        fields = dict(line.split(" = ", 1) for line in block.splitlines() if " = " in line)
+        name, size = fields.get("Path", ""), fields.get("Size", "")
+        if name and size.isdecimal() and fields.get("Folder") != "+":
+            if name in records or fields.get("Symbolic Link") or fields.get("Hard Link"):
+                raise MediaError("L’ISO Agama contient des fichiers ambigus.")
+            records[name] = int(size)
+    # The full installer carries the live environment and the local package repository.
+    if not records.get("LiveOS/squashfs.img") or not records.get("install/repodata/repomd.xml"):
+        raise MediaError("Fournissez une ISO Agama complète avec ses paquets.")
+    if arch is None:
+        architectures = [
+            name for name, cpu in (("amd64", "x86_64"), ("arm64", "aarch64"))
+            if records.get(f"boot/{cpu}/loader/linux")
+        ]
+        if len(architectures) != 1 or not any(
+            re.fullmatch(r"install/.*/sles-release-16\.0[-.].*\.rpm", member, re.IGNORECASE)
+            for member in records
+        ):
+            raise MediaError("Fournissez l’ISO Full officielle de SUSE Linux Enterprise Server 16.0.")
+        arch = architectures[0]
+    cpu = {"amd64": "x86_64", "arm64": "aarch64"}[arch]
+    if destination.is_symlink():
+        raise MediaError("Le répertoire du média Agama est invalide.")
+    if destination.exists():
+        manifest = destination / ".pxe-media.json"
+        if (not destination.is_symlink() and manifest.is_file()
+                and all((destination / name).is_file() and (destination / name).stat().st_size
+                        for name in ("source.iso", "linux", "initrd.gz"))):
+            return sum(path.stat().st_size for path in destination.iterdir() if path.is_file())
+        raise MediaError("Retirez le média incomplet avant de le préparer de nouveau.")
+    folder = destination.parent
+    size = iso.stat().st_size
+    with tempfile.TemporaryDirectory(prefix=".agama-image-", dir=folder) as scratch:
+        tree = Path(scratch)
+        for member, name in (("linux", "linux"), ("initrd", "initrd.gz")):
+            path = f"boot/{cpu}/loader/{member}"
+            expected = records.get(path, 0)
+            if not 0 < expected <= 1024**3:
+                raise MediaError("Le noyau ou l’initrd Agama est introuvable.")
+            with (tree / name).open("xb") as output:
+                subprocess.run(["7z", "x", "-so", "-spd", iso_type, iso, path], stdout=output,
+                               stderr=subprocess.DEVNULL, check=True)
+            if (tree / name).stat().st_size != expected:
+                raise MediaError("Le fichier d’amorçage extrait diffère de l’inventaire de l’ISO.")
+            size += expected
+        if shutil.disk_usage(tree).free < iso.stat().st_size:
+            raise MediaError("Espace insuffisant pour conserver l’ISO Agama.")
+        shutil.copyfile(iso, tree / "source.iso")
+        (tree / ".pxe-media.json").write_text(json.dumps({"arch": arch}), encoding="ascii")
+        for path in tree.iterdir():
+            path.chmod(0o444)
+        tree.chmod(0o755)
+        tree.rename(destination)
+    return size
 
 
 def prepare_image(source, stage, cache, name, digest):
@@ -506,17 +634,19 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
     computed = (sha == "" and kind == "windows-iso" and request["remote"] is True
                 and windows_netboot.evaluation_center_link(request["source"]))
     published = kind == "rhel9" and sha == "" and request.get("redhat_token") is None
-    if kind == "proxmox":
+    if kind in ("proxmox", "proxmox-backup"):
         media = directory(root, "media")
         with (media / ".import-lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return load("proxmox_media", "proxmox-media.py").prepare(
                 request, root, download, windows.fingerprint, directory, sign_kernel, MediaError, progress, iso_storage,
             )
-    if (kind not in ("rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
+    if (kind not in ("sles", "rhel9", "windows-iso", "windows-wim", "windows-esd", "winpe")
             or not (computed or published or SHA256.fullmatch(sha))
             or (not re.fullmatch(r"[a-z0-9-]{1,40}", profile) if kind == "winpe" else profile != "")):
         raise MediaError("Le type, l’identifiant ou l’empreinte du média est invalide.")
+    if kind == "sles" and (not request.get("confirmed") or request["remote"] or request.get("uploaded")):
+        raise MediaError("Indiquez le fichier ISO Full dans le dossier d’import et confirmez son empreinte officielle.")
     offline_token = request.get("redhat_token")
     if offline_token is not None and (kind != "rhel9" or request["remote"] or request["source"]
                                       or not re.fullmatch(r"[A-Za-z0-9._~-]{1,4096}", offline_token)):
@@ -641,6 +771,10 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
                 progress(95)
             message = prepare_rhel(source, stage, rhel)
             return f"{message} Empreinte publiée par Red Hat." if published else message
+        if kind == "sles":
+            progress(90)
+            prepare_agama(source, directory(root, "media/sles") / sha)
+            return "SUSE Linux Enterprise Server 16.0 prêt dans la console."
         if profile_path is not None:
             progress(90)
             with windows_step("Archive WinPE", "vérifiez les fichiers de l’archive et l’image d’installation associée."):
@@ -679,6 +813,22 @@ if __name__ == "__main__":
     try:
         if os.geteuid() != 0:
             raise MediaError("La préparation doit être exécutée par le worker TWT Deploy.")
+        if len(sys.argv) == 7 and sys.argv[1] == "--oracle":
+            iso, boot_iso, root = map(Path, sys.argv[2:5])
+            print(prepare_oracle(iso, boot_iso, root, *sys.argv[5:]))
+            sys.exit(0)
+        if len(sys.argv) == 6 and sys.argv[1] == "--agama":
+            iso, root = map(Path, sys.argv[2:4])
+            arch, version = sys.argv[4:]
+            if arch not in ("amd64", "arm64") or version != "16.1":
+                raise MediaError("Version ou architecture openSUSE Leap indisponible.")
+            folder = directory(root, f"netboot/opensuse/{version}")
+            print(prepare_agama(iso, folder / arch, arch))
+            sys.exit(0)
+        if len(sys.argv) == 6 and sys.argv[1] == "--xcp-ng":
+            iso, root = map(Path, sys.argv[2:4])
+            print(prepare_xcp_ng(iso, root, *sys.argv[4:]))
+            sys.exit(0)
         iso_storage = os.environ.get("PXE_ISO_STORAGE_PATH")
         uploads = os.environ.get("PXE_MEDIA_UPLOAD_DIR")
         print(prepare(

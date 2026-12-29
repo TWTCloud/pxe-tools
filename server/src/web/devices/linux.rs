@@ -2,7 +2,8 @@
 
 use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RULE};
 use crate::{
-    catalog, connect, deployment_model,
+    catalog::{self, proxmox::Product},
+    connect, deployment_model,
     disk_identity::SOLE_DISK,
     linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Regional, Source, KEYMAPS, LOCALES},
     preseed, pxe, setting,
@@ -35,14 +36,18 @@ pub(super) fn supports(device: &Device) -> bool {
         && device.inventory["inventory"]["boot_mode"] == "UEFI"
 }
 
-// La réponse automatique de Proxmox VE désigne un disque par une propriété udev : elle ne sait ni
+// La réponse automatique de Proxmox désigne un disque par une propriété udev : elle ne sait ni
 // compter les disques ni lire leur taille.
-const PROXMOX_SOLE_DISK: &str = "Proxmox VE demande un disque avec un numéro de série ou un WWID : son installateur ne peut pas vérifier qu’un disque sans identifiant est toujours le seul de la machine.";
+const PROXMOX_SOLE_DISK: &str = "Proxmox demande un disque avec un numéro de série ou un WWID : son installateur ne peut pas vérifier qu’un disque sans identifiant est toujours le seul de la machine.";
 
 fn selector(entry: &Entry) -> String {
     match &entry.source {
         Source::Ubuntu(version) => format!("ubuntu-{version}"),
-        Source::Proxmox(version) => format!("proxmox-{version}"),
+        Source::XcpNg => format!("xcp-ng-{}", entry.version),
+        Source::Agama { distro, image } => format!("{distro}-{image}"),
+        Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
+            format!("{}-{}", identity(entry).0, entry.version)
+        }
         Source::Rpm { distro, version } => format!("{distro}-{version}"),
         Source::Rhel9(url) => match url.trim_end_matches('/').rsplit_once('/') {
             Some((base, digest))
@@ -58,8 +63,10 @@ fn selector(entry: &Entry) -> String {
 pub(in crate::web) fn identity(entry: &Entry) -> (&str, &str) {
     let system = match &entry.source {
         Source::Ubuntu(_) => "ubuntu",
-        Source::Proxmox(_) => "proxmox",
-        Source::Rpm { distro, .. } => distro,
+        Source::XcpNg => "xcp-ng",
+        Source::Proxmox(_) => Product::Ve.family(),
+        Source::ProxmoxBackup(_) => Product::Backup.family(),
+        Source::Rpm { distro, .. } | Source::Agama { distro, .. } => distro,
         Source::Rhel9(_) => "rhel",
     };
     (system, &entry.version)
@@ -75,13 +82,21 @@ fn compatible(entry: &Entry, system: &str, version: &str) -> bool {
 fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
     let hardware = &device.inventory["inventory"];
     if entry.unsigned && hardware["secure_boot"] == true {
+        if entry.source == Source::XcpNg {
+            return Some("Secure Boot est actif. Désactivez-le pour installer XCP-ng, puis refaites l’inventaire.".into());
+        }
+        if matches!(entry.source, Source::Agama { .. }) {
+            return Some("Secure Boot est actif. Le démarrage de cet installateur Agama avec Secure Boot reste à vérifier.".into());
+        }
         let remedy = match &entry.source {
-            Source::Ubuntu(_) | Source::Rpm { .. } => "Relancez son téléchargement.",
+            Source::Ubuntu(_) | Source::Rpm { .. } | Source::Agama { .. } | Source::XcpNg => {
+                "Relancez son téléchargement."
+            }
             Source::Rhel9(url) if url.starts_with("http://") => {
                 "Il vient d’un dépôt externe : préparez plutôt le DVD RHEL depuis le catalogue."
             }
             Source::Rhel9(_) => "Préparez de nouveau ce DVD pour le signer.",
-            Source::Proxmox(_) => {
+            Source::Proxmox(_) | Source::ProxmoxBackup(_) => {
                 "Sélectionnez de nouveau cette image dans le catalogue pour le signer."
             }
         };
@@ -90,9 +105,14 @@ fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
             entry.title
         ));
     }
-    let Source::Rpm { distro, version } = &entry.source else {
-        return None;
+    let (distro, version) = match &entry.source {
+        Source::Rpm { distro, version } => (distro.as_str(), version.as_str()),
+        Source::Rhel9(_) => ("rhel", entry.version.as_str()),
+        _ => return None,
     };
+    if matches!(distro, "oracle" | "rhel") && device.arch.as_deref() != Some("amd64") {
+        return None;
+    }
     let required = catalog::rpm_cpu_level(distro, version);
     hardware["cpu_level"]
         .as_u64()
@@ -160,10 +180,14 @@ fn form(
         device.arch.as_deref().unwrap_or_default(),
         "127.0.0.1",
     )?;
-    entries.retain(|entry| system.is_empty() || compatible(entry, system, ""));
+    entries.retain(|entry| {
+        entry.source != Source::XcpNg && (system.is_empty() || compatible(entry, system, ""))
+    });
+    let proxmox = Product::from_family(system).is_some();
+    let identified_disk = proxmox || matches!(system, "opensuse" | "sles");
     let disks: Vec<_> = device
         .install_disks()
-        .filter(|(_, _, identity)| system != "proxmox" || identity != SOLE_DISK)
+        .filter(|(_, _, identity)| !identified_disk || identity != SOLE_DISK)
         .collect();
     let mut blockers = readiness::device(db, id, device, None)?;
     if disks.is_empty() {
@@ -254,10 +278,18 @@ fn form(
     html.push_str(&options);
     html.push_str("</select></label>");
     draft.problem(&mut html, "disk");
-    if system == "proxmox" && device.install_disks().any(|(_, _, identity)| identity == SOLE_DISK) {
+    if proxmox
+        && device
+            .install_disks()
+            .any(|(_, _, identity)| identity == SOLE_DISK)
+    {
         write!(html, "<p>{PROXMOX_SOLE_DISK}</p>")?;
     }
-    let rule = if system == "proxmox" { "linux-hostname-fqdn" } else { "linux-hostname-help" };
+    let rule = if proxmox {
+        "linux-hostname-fqdn"
+    } else {
+        "linux-hostname-help"
+    };
     write!(
         html,
         r#"<label>Nom d’hôte <input name="hostname" required maxlength="253" autocapitalize="none" spellcheck="false"{} value=""#,
@@ -266,11 +298,11 @@ fn form(
     escape(&mut html, draft.value("hostname", &device.hostname));
     html.push_str(r#""></label>"#);
     draft.problem(&mut html, "hostname");
-    if system != "proxmox" {
+    if !proxmox {
         html.push_str(r#"<small id="linux-hostname-help">Lettres sans accent, chiffres et tirets. Exemple : srv-web-01</small>"#);
     }
     html.push_str(r#"<fieldset data-deploy-manual><legend>Paramètres sans modèle</legend>"#);
-    if system != "proxmox" {
+    if !proxmox {
         write!(
             html,
             r#"<label>Compte administrateur Linux <input name="login" maxlength="32" autocapitalize="none" spellcheck="false"{} value=""#,
@@ -280,11 +312,11 @@ fn form(
         html.push_str(r#""></label>"#);
         draft.problem(&mut html, "login");
     }
-    if matches!(system, "" | "proxmox") {
+    if system.is_empty() || proxmox {
         write!(
             html,
-            r#"<p id="linux-hostname-fqdn">Pour Proxmox VE, indiquez un nom DNS complet. Le compte est root.</p>
-<label>Adresse e-mail Proxmox VE <input name="proxmox_email" type="email" maxlength="254"{} value=""#,
+            r#"<p id="linux-hostname-fqdn">Pour Proxmox, indiquez un nom DNS complet. Le compte est root.</p>
+<label>Adresse e-mail Proxmox <input name="proxmox_email" type="email" maxlength="254"{} value=""#,
             draft.attributes("proxmox_email", "")
         )?;
         escape(&mut html, draft.value("proxmox_email", ""));
@@ -541,17 +573,42 @@ pub(in crate::web) fn schedule_with(
     if !input.system.is_empty() && input.system != distro {
         return Ok(Err(Refusal::invalid("image", "Choisissez une image du système demandé.")));
     }
+    if let Some((_, true)) = provisioning {
+        if let Some(reason) = crate::applications::unavailable(distro, version) {
+            return Ok(Err(Refusal::invalid("applications", reason)));
+        }
+    }
     if let Some(reason) = unbootable(&device, entry) {
         return Ok(Err(Refusal::conflict("image", reason)));
     }
-    if distro == "proxmox" && disk_identity == SOLE_DISK {
+    let proxmox = entry.source.proxmox().is_some();
+    let xcp_ng = entry.source == Source::XcpNg;
+    if proxmox && disk_identity == SOLE_DISK {
         return Ok(Err(Refusal::conflict("disk", PROXMOX_SOLE_DISK)));
     }
-    let hostname = input.hostname.trim().to_ascii_lowercase();
-    if distro == "proxmox" && !valid_fqdn(&hostname) {
-        return Ok(Err(Refusal::invalid("hostname", "Proxmox VE demande un nom DNS complet : lettres sans accent, chiffres et tirets, avec des points entre les parties. Exemple : pve-01.example.test")));
+    if matches!(entry.source, Source::Agama { .. }) && disk_identity == SOLE_DISK {
+        return Ok(Err(Refusal::conflict(
+            "disk",
+            "Pour Agama, choisissez un disque avec un numéro de série ou un WWID.",
+        )));
     }
-    if distro != "proxmox" && !valid_hostname(&hostname) {
+    if xcp_ng && disk_identity == SOLE_DISK {
+        return Ok(Err(Refusal::conflict(
+            "disk",
+            "Pour XCP-ng, choisissez un disque avec un numéro de série ou un WWID.",
+        )));
+    }
+    if distro == "rhel" && version.starts_with("10.") && disk_identity == SOLE_DISK {
+        return Ok(Err(Refusal::conflict(
+            "disk",
+            "Pour RHEL 10, choisissez un disque avec un numéro de série ou un WWID.",
+        )));
+    }
+    let hostname = input.hostname.trim().to_ascii_lowercase();
+    if proxmox && !valid_fqdn(&hostname) {
+        return Ok(Err(Refusal::invalid("hostname", "Indiquez un nom DNS complet, avec des lettres sans accent, des chiffres et des tirets. Exemple : serveur-01.example.test")));
+    }
+    if !proxmox && !valid_hostname(&hostname) {
         return Ok(Err(Refusal::invalid("hostname", HOSTNAME_RULE)));
     }
     if crate::ansible_hosts::names_other_hosts(&tx, &hostname)? {
@@ -591,10 +648,10 @@ pub(in crate::web) fn schedule_with(
         )
     } else {
         let email = input.proxmox_email.trim().to_ascii_lowercase();
-        if distro != "proxmox" && !preseed::technical_account(&input.login) {
+        if !proxmox && !xcp_ng && !preseed::technical_account(&input.login) {
             return Ok(Err(Refusal::invalid("login", "Ce nom de compte ne convient pas. Utilisez des minuscules, des chiffres, des tirets ou des tirets bas, sans nom réservé comme root.")));
         }
-        if distro == "proxmox" && !valid_email(&email) {
+        if proxmox && !valid_email(&email) {
             return Ok(Err(Refusal::invalid("proxmox_email", "Indiquez une adresse e-mail valide, par exemple admin@example.test.")));
         }
         if !(12..=128).contains(&input.password.len()) || input.password.chars().any(char::is_control) {
@@ -611,7 +668,7 @@ pub(in crate::web) fn schedule_with(
         if let Some((field, message)) = regional.refusal() {
             return Ok(Err(Refusal::invalid(field, message)));
         }
-        let login = if distro == "proxmox" {
+        let login = if proxmox || xcp_ng {
             "root".into()
         } else {
             input.login
@@ -623,19 +680,14 @@ pub(in crate::web) fn schedule_with(
                               "network_mode": "dhcp"});
     let mut ansible = None;
     if let Some((can_ansible, applications)) = provisioning {
-        if applications {
-            if let Some(reason) = crate::applications::unavailable(distro, version) {
-                return Ok(Err(Refusal::invalid("applications", reason)));
-            }
-        }
-        if distro == "proxmox" {
+        if !entry.source.supports_ansible() {
             if !input.ansible.ansible_mode.is_empty()
                 || !input.ansible.ansible_role.is_empty()
                 || !input.ansible.ansible_extra_vars.is_empty()
             {
                 return Ok(Err(Refusal::invalid(
                     "ansible_role",
-                    "Le playbook après installation n’est pas disponible pour Proxmox VE.",
+                    "Le playbook après installation n’est pas disponible pour ce système.",
                 )));
             }
         } else {
@@ -698,7 +750,7 @@ pub(in crate::web) fn schedule_with(
         login,
         password_hash: hash,
         proxmox_email: email,
-        // Ubuntu et Proxmox VE ne passent pas par un Kickstart : leur réponse ignore ces choix.
+        // Ubuntu et Proxmox ne passent pas par un Kickstart : leur réponse ignore ces choix.
         regional: if deployment_model::kickstart(distro) { regional } else { Regional::default() },
         ansible,
     };
@@ -1062,6 +1114,193 @@ mod tests {
         }
         // Fedora still runs on every 64-bit processor.
         assert_eq!(scheduled("fedora", "45", CERTIFICATE, r#"{"cpu_level":1}"#).0, StatusCode::SEE_OTHER);
+    }
+
+    #[test]
+    fn oracle_x86_64_v3_is_required_for_version_10_on_amd64() {
+        for (version, arch, level, refused) in [
+            ("10.3", "amd64", 2, true),
+            ("10.3", "amd64", 3, false),
+            ("9.9", "amd64", 2, false),
+            ("10.3", "arm64", 2, false),
+        ] {
+            let media = Media::new();
+            let tree = media
+                .0
+                .join(format!("netboot/oracle/{version}/{arch}/oracle-install"));
+            for name in [
+                "linux",
+                "initrd.gz",
+                "boot/.treeinfo",
+                "boot/images/install.img",
+                "repo/.treeinfo",
+                "repo/BaseOS/repodata/repomd.xml",
+                "repo/AppStream/repodata/repomd.xml",
+            ] {
+                let file = tree.join(name);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, CERTIFICATE).unwrap();
+            }
+            let (status, page) = install_from(
+                media,
+                &RhelRepositories::default(),
+                &format!(
+                    "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+                     VALUES('oracle','{version}','{version}','{arch}','iso_extract',1,'downloaded');
+                     UPDATE machines SET boot_arch='{arch}',
+                       inventory_json=json_patch(inventory_json,'{{\"inventory\":{{\"cpu_level\":{level}}}}}');"
+                ),
+                &[("image", &format!("oracle-{version}"))],
+            );
+            if refused {
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert!(page.contains("demande un processeur x86-64-v3"));
+            } else {
+                assert_eq!(status, StatusCode::SEE_OTHER, "{page}");
+            }
+        }
+    }
+
+    #[test]
+    fn rhel_10_requires_x86_64_v3_and_a_disk_identifier() {
+        for (version, arch, cpu_level, single, refusal) in [
+            (
+                "10.3",
+                "amd64",
+                2,
+                false,
+                Some("demande un processeur x86-64-v3"),
+            ),
+            ("10.3", "amd64", 3, false, None),
+            ("10.3", "amd64", 3, true, Some("numéro de série ou un WWID")),
+            ("10.3", "amd64", 0, false, None),
+            ("10.3", "arm64", 2, false, None),
+            ("9.9", "amd64", 2, true, None),
+        ] {
+            let media = Media::new();
+            let tree = media.0.join("media/rhel9").join("a".repeat(64));
+            std::fs::write(
+                tree.join(".pxe-media.json"),
+                json!({"arch": arch, "version": version}).to_string(),
+            )
+            .unwrap();
+            for name in linux_boot::RHEL_DVD_FILES {
+                let path = tree.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, CERTIFICATE).unwrap();
+            }
+            let hardware = if cpu_level == 0 {
+                json!({})
+            } else {
+                json!({"cpu_level": cpu_level})
+            };
+            let disk = if single {
+                r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',
+                     json('[{"name":"sda","size_bytes":137438953472}]'));"#
+            } else {
+                ""
+            };
+            let (status, page) = install_from(
+                media,
+                &RhelRepositories::default(),
+                &format!(
+                    "UPDATE machines SET boot_arch='{arch}',
+                       inventory_json=json_patch(inventory_json,'{{\"inventory\":{hardware}}}');{disk}"
+                ),
+                &[("disk", if single { "/dev/sda:137438953472" } else { "/dev/sda:DEMO-01" })],
+            );
+            if let Some(message) = refusal {
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert!(page.contains(message), "RHEL {version} {arch}: {message}");
+            } else {
+                assert_eq!(
+                    status,
+                    StatusCode::SEE_OTHER,
+                    "RHEL {version} {arch}: {page}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn xcp_ng_requires_amd64_uefi_and_an_identified_disk() {
+        let install = |extra: &str, disk| {
+            let media = Media::new();
+            let folder = media.0.join("netboot/xcp-ng/8.3/amd64/xcp-ng-install");
+            for name in [
+                "boot/xen.gz",
+                "boot/vmlinuz",
+                "install.img",
+                ".treeinfo",
+                "repodata/repomd.xml",
+            ] {
+                let path = folder.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, b"fixture").unwrap();
+            }
+            install_from(
+                media,
+                &RhelRepositories::default(),
+                &format!(
+                    "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+                     VALUES('xcp-ng','8','8.3','amd64','iso_extract',1,'downloaded');{extra}"
+                ),
+                &[("system", "xcp-ng"), ("image", "xcp-ng-8.3"), ("disk", disk), ("login", "-")],
+            )
+        };
+        let (status, page) = install(
+            r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.inventory.secure_boot',json('true'));"#,
+            "/dev/sda:DEMO-01",
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(page.contains("Secure Boot est actif"), "{page}");
+        let (status, page) = install(
+            r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json('[{"name":"sda","size_bytes":137438953472}]'));"#,
+            "/dev/sda:137438953472",
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(page.contains("numéro de série ou un WWID"), "{page}");
+        for extra in [
+            "UPDATE machines SET boot_arch='arm64';",
+            "UPDATE machines SET inventory_json=json_set(inventory_json,'$.inventory.boot_mode','BIOS');",
+        ] {
+            assert_ne!(install(extra, "/dev/sda:DEMO-01").0, StatusCode::SEE_OTHER);
+        }
+        assert_eq!(install("", "/dev/sda:DEMO-01").0, StatusCode::SEE_OTHER);
+    }
+
+    #[test]
+    fn agama_refuse_secure_boot_actif_et_un_disque_sans_identifiant() {
+        let install = |extra: &str, disk| {
+            let media = Media::new();
+            let folder = media.0.join("netboot/opensuse/16.1/amd64");
+            std::fs::create_dir_all(&folder).unwrap();
+            for name in ["linux", "initrd.gz", "source.iso"] {
+                std::fs::write(folder.join(name), b"fixture").unwrap();
+            }
+            install_from(
+                media,
+                &RhelRepositories::default(),
+                &format!(
+                    "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+                     VALUES('opensuse','16','16.1','amd64','iso_extract',1,'downloaded');{extra}"
+                ),
+                &[("image", "opensuse-16.1"), ("disk", disk)],
+            )
+        };
+        let (status, page) = install(
+            r#"UPDATE machines SET inventory_json=json_patch(inventory_json,'{"inventory":{"secure_boot":true}}');"#,
+            "/dev/sda:DEMO-01",
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(page.contains("Secure Boot est actif"), "{page}");
+        let (status, page) = install(
+            r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json('[{"name":"sda","size_bytes":137438953472}]'));"#,
+            "/dev/sda:137438953472",
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(page.contains("numéro de série ou un WWID"), "{page}");
+        assert_eq!(install("", "/dev/sda:DEMO-01").0, StatusCode::SEE_OTHER);
     }
 
     #[test]

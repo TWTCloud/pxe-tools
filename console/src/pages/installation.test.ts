@@ -71,6 +71,44 @@ test("un_disque_que_l_installateur_ne_reconnaitrait_pas_reste_refuse", () => {
   expect(refusDuDisque("serial", "DEMO 01", DEBIAN)).toBeUndefined();
 });
 
+test("proxmox_backup_demande_un_disque_identifie_et_le_compte_root", () => {
+  const image = { id: "proxmox-backup-4.2-1", family: "proxmox-backup", version: "4.2-1" } as const;
+  const pbs = systemesDe({ ...OPTIONS, linux: { images: [image], models: [] } }).find((s) => s.famille === image.family)!;
+  expect(pbs.nom).toBe("Proxmox Backup Server 4.2-1");
+  expect(refusDuDisque("single", "64000000000", pbs)).toContain("Proxmox Backup Server");
+  expect(refusDuDisque("wwid", "NAA.60022480112233445566778899AABBCC", pbs)).toBeUndefined();
+  const saisie = { ...choix({ nom: "pbs01", motDePasse: "phrase-de-test", motDePasse2: "phrase-de-test" }), systeme: pbs, modele: undefined };
+  expect(erreursDe(saisie)).toMatchObject({ nom: expect.any(String), courriel: expect.any(String) });
+  saisie.reglages.nom = "pbs01.exemple.test";
+  saisie.reglages.courriel = "admin@exemple.test";
+  expect(erreursDe(saisie)).toEqual({});
+  expect(demandeDe(saisie, "/dev/sda:DEMO-01", { enTest: false, redemarrer: false })).toEqual({
+    systeme: "linux", corps: {
+      system: image.family, image: image.id, disk: "/dev/sda:DEMO-01", hostname: "pbs01.exemple.test",
+      confirm: true, proxmox_email: "admin@exemple.test", password: "phrase-de-test", password_confirm: "phrase-de-test",
+    },
+  });
+});
+
+test("XCP-ng demande un disque identifié et un mot de passe root", () => {
+  const image = { id: "xcp-ng-8.3", family: "xcp-ng", version: "8.3" } as const;
+  const xcp = systemesDe({ ...OPTIONS, linux: { images: [image], models: [] } }).find((s) => s.famille === image.family)!;
+  expect(xcp.nom).toBe("XCP-ng 8.3");
+  expect(refusDuDisque("single", "64000000000", xcp)).toContain("XCP-ng");
+  expect(refusDuDisque("serial", "DEMO-01", xcp)).toBeUndefined();
+  const saisie = {
+    ...choix({ compte: "", motDePasse: "phrase-de-test", motDePasse2: "phrase-de-test" }),
+    systeme: xcp, modele: undefined,
+  };
+  expect(erreursDe(saisie)).toEqual({});
+  expect(demandeDe(saisie, "/dev/sda:DEMO-01", { enTest: false, redemarrer: false })).toEqual({
+    systeme: "linux", corps: {
+      system: image.family, image: image.id, disk: "/dev/sda:DEMO-01", hostname: "srv-demo",
+      confirm: true, password: "phrase-de-test", password_confirm: "phrase-de-test",
+    },
+  });
+});
+
 test("un_modele_sans_image_de_sa_version_se_remplace_avec_accord", () => {
   const modeles = { ...OPTIONS.debian.models[0]!, id: "9", series: "bookworm" };
   const remplace = modelesDe(DEBIAN, { ...OPTIONS, debian: { ...OPTIONS.debian, models: [modeles] } });
@@ -115,8 +153,31 @@ test("la_verification_ne_repete_ni_mot_de_passe_ni_mandataire", () => {
   ]);
 });
 
-test("Ubuntu et Kickstart transmettent le choix Ansible", () => {
-  for (const famille of ["ubuntu", "fedora", "rocky", "proxmox"] as const) {
+test("agama_demande_un_disque_identifie", () => {
+  const options = { ...OPTIONS, disks: ["/dev/sda:10737418240", "/dev/sdb:DEMO-01"], tested_disks: null };
+  const disks = [
+    { ...DISQUE, path: "/dev/sda", identity: { ...DISQUE.identity, kind: "single" as const, value: "10737418240" } },
+    { ...DISQUE, path: "/dev/sdb" },
+  ];
+  for (const id of ["opensuse", "sles"] as const) {
+    const systeme: Systeme = { type: "linux", cle: id, famille: id, nom: id, image: { id, family: id, version: "16.0" } };
+    const [seul, serie] = disquesDe(disks, options, systeme);
+    expect(seul?.refus).toContain("numéro de série ou un WWID");
+    expect(serie?.refus).toBeUndefined();
+  }
+});
+
+test("Red Hat 10 demande un disque identifié", () => {
+  for (const version of ["9.9", "10.3"]) {
+    const rhel: Systeme = { type: "linux", cle: version, famille: "rhel", nom: `Red Hat ${version}`, image: { id: version, family: "rhel", version } };
+    const refus = refusDuDisque("single", "64000000000", rhel);
+    if (version === "10.3") expect(refus).toContain("numéro de série ou un WWID");
+    else expect(refus).toBeUndefined();
+  }
+});
+
+test("seuls Ubuntu et les systèmes Kickstart transmettent le choix Ansible dans la demande Linux", () => {
+  for (const famille of ["ubuntu", "fedora", "rocky", "oracle", "rhel", "proxmox", "proxmox-backup", "opensuse", "sles", "xcp-ng"] as const) {
     const systeme = {
       type: "linux", famille, cle: famille, nom: famille,
       image: { id: famille, family: famille, version: "exemple" },
@@ -124,7 +185,10 @@ test("Ubuntu et Kickstart transmettent le choix Ansible", () => {
     const reglages = { ...reglagesInitiaux("srv-exemple", []), ansible: "override", playbook: "site" } as const;
     const demande = demandeDe({ systeme, reglages, modele: undefined }, "/dev/sda:DEMO", { enTest: false, redemarrer: false });
     expect(demande.corps).toMatchObject({ system: famille });
-    if (famille === "proxmox") expect(demande.corps).not.toHaveProperty("ansible_role");
-    else expect(demande.corps).toMatchObject({ ansible_mode: "override", ansible_role: "site" });
+    if (["ubuntu", "fedora", "rocky", "oracle", "rhel"].includes(famille)) {
+      expect(demande.corps).toMatchObject({ ansible_mode: "override", ansible_role: "site" });
+    } else {
+      expect(demande.corps).not.toHaveProperty("ansible_role");
+    }
   }
 });

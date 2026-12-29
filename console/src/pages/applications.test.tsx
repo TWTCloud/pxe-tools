@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
 import type { ApplicationCatalogue, ApplicationInstallee, SaisieApplication } from "../api/types.ts";
+import { source as demo } from "../demo/source.tsx";
 import { ChoixApplications, demandesApplications, ProgressionApplication } from "./applications.tsx";
 
 const CATALOGUE: ApplicationCatalogue[] = [{
@@ -58,4 +59,14 @@ test("seules les opérations en attente, en cours ou interrompues affichent une 
   expect(page({ status: "running", step: "controle", step_status: "ok" })).toContain('aria-valuenow="80"');
   expect(page({ status: "success", step: "controle", step_status: "ok" })).toBe("");
   expect(page({ status: "failed" })).toBe("");
+});
+
+test("la démonstration programme aussi l’application choisie avec Ubuntu", async () => {
+  const id = "atelier-02";
+  await demo.installer(id, { systeme: "linux", corps: {
+    system: "ubuntu", image: "ubuntu-24.04", hostname: id, disk: "/dev/nvme0n1:EX-256-02", confirm: true,
+    applications: [{ application: "nextcloud", settings: {}, facade: { mode: "behind" } }],
+  } });
+  const { items } = await demo.applications("devices", id);
+  expect(items).toMatchObject([{ application: "nextcloud", status: "pending" }]);
 });

@@ -298,6 +298,7 @@ fn changing_a_supplied_adapter_blocks_the_whole_bundle() {
 fn applications_follow_the_supported_system_versions() {
     for (distro, version) in [
         ("debian", "13"),
+        ("debian", "13.7.0"),
         ("ubuntu", "24.04.5"),
         ("ubuntu", "26.04"),
         ("fedora", "43"),
@@ -317,6 +318,7 @@ fn applications_follow_the_supported_system_versions() {
             .contains("Compose n’est pas disponible dans les dépôts officiels"));
     }
     assert!(unavailable("ubuntu", "22.04.5").is_some());
+    assert!(unavailable("debian", "12.9").is_some());
     assert!(unavailable("ubuntu", "24.040").is_some());
     assert!(unavailable("fedora", "42")
         .unwrap()

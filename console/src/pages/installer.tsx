@@ -14,14 +14,14 @@ import { creerGarde, messageDEchec } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { SANS_IDENTIFIANT, contenuDisque, lignesPartitions, santeDisque, taille, typeDisque } from "../releve.ts";
 import { aller, lien } from "../route.ts";
-import { famille } from "../systemes.ts";
+import { estProxmox, famille } from "../systemes.ts";
 import { ChampLibre } from "../modeles/champs.tsx";
 import { CarteChoix, Repli, Resume, Retour } from "./pieces-assistant.tsx";
 import { FenetreAction, disquesVisables, type DemandeAction } from "./actions.tsx";
 import { ChoixApplications, demandesApplications } from "./applications.tsx";
 import { ReseauDeLInstallation } from "./reseau-installation.tsx";
 import {
-  REPRISE, apresRefus, choisitSonDisque, choixDebian, demandeDe, disquesDe, erreursDe, estServeurWindows, modeleRetenu, modelesDe, prepareWindows, reglagesInitiaux, surchargesDites, systemesDe,
+  REPRISE, apresRefus, choisitSonDisque, choixDebian, demandeDe, disquesDe, erreursDe, estServeurWindows, modeleRetenu, modelesDe, prepareWindows, proposeAnsible, reglagesInitiaux, surchargesDites, systemesDe,
   type Choix as Saisie, type DisquePropose, type Etape, type ModeleChoix, type Reglages, type Systeme,
 } from "./installation.ts";
 import { confirmationPartition, demandePartition, partirDe, retourPartition, type Partitionnement } from "./partitionnement.ts";
@@ -247,9 +247,8 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const disques = systeme ? disquesDe(fiche.inventory?.disks ?? [], options, systeme) : [];
   const choisi = disques.find((d) => d.valeur === vise && !d.refus);
   const debian = systeme?.type === "debian" ? systeme : undefined;
-  const indisponibilite = systeme?.type === "linux" ? systeme.image.applications_unavailable : null;
-  const eligible = debian?.image.series === "trixie"
-    || (systeme?.type === "linux" && indisponibilite === null);
+  const indisponibilite = systeme && systeme.type !== "windows" ? systeme.image.applications_unavailable : undefined;
+  const eligible = indisponibilite === null;
   const catalogue = eligible ? options.applications ?? [] : [];
   const erreurApplications = eligible ? options.applications_error : undefined;
   const proposeApplications = catalogue.length > 0 || Boolean(erreurApplications);
@@ -528,7 +527,8 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
   const reprise = debian && modele?.id === REPRISE;
   const suivre = reprise ? "Comme la dernière fois" : manuel && !modele ? "Valeur par défaut" : "Suivre le modèle";
   const windows = systeme.type === "windows";
-  const proxmox = systeme.famille === "proxmox";
+  const proxmox = estProxmox(systeme.famille);
+  const xcpNg = systeme.famille === "xcp-ng";
   const serveur = estServeurWindows(systeme);
   const prepare = prepareWindows(saisie);
   // Hors Debian et Windows, un modèle apporte son compte et son mot de passe.
@@ -611,10 +611,10 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
           <>
             {proxmox ? (
               <Input label="Adresse e-mail" type="email" value={r.courriel} onChange={(e) => changer({ courriel: e.target.value })} placeholder="admin@exemple.test" autoComplete="off" {...montrer(erreurs.courriel)} />
-            ) : (
+            ) : !xcpNg && (
               <Input label="Compte à créer" value={r.compte} onChange={(e) => changer({ compte: e.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} {...montrer(erreurs.compte)} />
             )}
-            {motDePasse(proxmox ? "Mot de passe du compte root" : "Mot de passe", "12 caractères au minimum. TWT Deploy ne vous le remontrera pas.")}
+            {motDePasse(proxmox || xcpNg ? "Mot de passe du compte root" : "Mot de passe", "12 caractères au minimum. TWT Deploy ne vous le remontrera pas.")}
             <SensitiveInput label="Le même mot de passe" value={r.motDePasse2} onValueChange={(v) => changer({ motDePasse2: v })} autoComplete="new-password" {...montrer(erreurs.motDePasse2)} />
           </>
         )}
@@ -677,7 +677,7 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
             </Repli>
           </Repli>
         )}
-        {systeme.famille !== "proxmox" && options.ansible && (
+        {proposeAnsible(systeme) && options.ansible && (
           <Repli ouvert={expert} ouvrir={setExpert} titre="Avancé : configuration Ansible">
             <Radio.Group legend="Après l’installation" value={r.ansible || "modele"} onValueChange={(v) => changer({ ansible: v === "modele" ? "" : (v as Reglages["ansible"]) })}>
               <Radio.Item value="modele" label={suivre} />
@@ -720,7 +720,7 @@ function compte(saisie: Saisie): string {
   const { systeme, modele, reglages: r } = saisie;
   if (systeme.type === "windows") return !prepareWindows(saisie) ? "À créer sur l’appareil" : estServeurWindows(systeme) ? "Administrator" : r.compte;
   if (systeme.type === "debian" && r.identifiant) return r.identifiant;
-  return modele?.compte || (systeme.famille === "proxmox" ? "root" : r.compte);
+  return modele?.compte || (estProxmox(systeme.famille) || systeme.famille === "xcp-ng" ? "root" : r.compte);
 }
 
 function ansible({ reglages: r }: Saisie): string | undefined {

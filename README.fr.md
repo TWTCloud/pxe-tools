@@ -18,24 +18,44 @@ seulement. Aucun essai sur une machine physique n’est encore consigné.
 | --- | --- | --- |
 | Debian | 12, 13 et testing | Debian 13 sur amd64 (BIOS, et UEFI avec Secure Boot) et arm64 (UEFI) |
 | Ubuntu Server | 22.04, 24.04, 26.04 | 24.04 sur amd64, avec une bêta antérieure |
-| Red Hat Enterprise Linux | 9 | 9.9 sur amd64, avec une bêta antérieure |
+| Red Hat Enterprise Linux | 9 et 10, amd64 et arm64 | 9.9 sur amd64, avec une bêta antérieure. 10 non essayé |
 | Windows | 10 et 11, x86-64 | Windows 11 Pro, avec une bêta antérieure |
 | Windows Server | 2022 et 2025, x86-64 | 2025 sur amd64 (édition d’évaluation) |
 | AlmaLinux, Rocky Linux | 8, 9, 10 | AlmaLinux 10 sur amd64 |
 | CentOS Stream | 9, 10 | Non essayé |
+| openSUSE Leap | 16.1, amd64 et arm64 | Non essayé |
+| SUSE Linux Enterprise Server | 16.0, amd64 et arm64 | Non essayé |
+| Oracle Linux | 9.9 et 10.3, amd64 et arm64 | Non essayé |
 | Proxmox VE | 9.2 et suivantes | Non essayé |
+| Proxmox Backup Server | À partir de 4.1 dans la série 4, amd64 | Non essayé |
+| XCP-ng | 8.3, amd64 | Non essayé |
 
 « Non essayé » signifie que la fonction est dans la console, mais qu’aucune
 installation complète n’est consignée.
 
 - Debian s’installe en mode BIOS ou UEFI. Les autres systèmes demandent un
-  client en mode UEFI et un disque qui indique un numéro de série.
-- Pour Secure Boot avec Debian, enrôlez d’abord la clé de votre serveur sur
-  chaque client x86. Désactivez Secure Boot sur les clients arm64, et sur les
-  clients qui installent un autre système Linux.
-- Pour RHEL, fournissez le DVD ou un jeton Red Hat. Pour Windows 10 et 11,
-  fournissez l’ISO ou un lien Microsoft. Pour Windows Server, TWT Deploy peut
-  télécharger l’ISO d’évaluation.
+  client en mode UEFI. Pour Proxmox VE et Proxmox Backup Server, choisissez
+  le disque par son numéro de série ou son WWID.
+- Pour XCP-ng, téléchargez l’ISO complète vérifiée depuis le catalogue.
+  Renseignez le mot de passe de root et choisissez un disque par numéro de série
+  ou WWID. Utilisez un réseau PXE sans VLAN marqué et désactivez Secure Boot.
+  Les démarrages PXE et sur disque avec Secure Boot restent à essayer.
+- Pour Secure Boot avec Debian ou Oracle Linux, enrôlez d’abord la clé de votre
+  serveur sur le client. Le serveur doit fournir une chaîne PXE signée pour
+  l’architecture du client. Consultez le guide des installateurs Linux.
+- Pour RHEL 9, fournissez le DVD ou un jeton Red Hat. Pour RHEL 10, importez le
+  DVD officiel avec son empreinte SHA-256 relevée sur le portail Red Hat.
+  Choisissez le disque cible par numéro de série ou WWID. RHEL 10 demande
+  x86-64-v3 sur amd64. Secure Boot reste à essayer sur les deux architectures.
+- Pour openSUSE Leap, choisissez l’installateur hors ligne officiel dans le
+  catalogue. Pour SUSE Linux Enterprise Server, fournissez l’ISO **Full**
+  officielle et son SHA-256 relevé sur le portail SUSE. L’ISO Full permet
+  l’installation sans enregistrement. L’ISO Online nécessite une clé
+  d’enregistrement et suit un autre parcours. Avec Agama, choisissez le disque
+  par numéro de série ou WWID. Les démarrages PXE et sur disque avec Secure Boot
+  restent à essayer.
+- Pour Windows 10 et 11, fournissez l’ISO ou un lien Microsoft. Pour Windows
+  Server, TWT Deploy peut télécharger l’ISO d’évaluation.
 - Une installation efface le disque choisi. Avec la version v0.1.0-beta71 et les
   précédentes, débranchez les disques à conserver avant une installation
   automatique de Proxmox VE. Son installateur peut prendre le mauvais disque si
@@ -57,7 +77,9 @@ et le [guide Windows Server](docs/windows-server.md).
   est essayé avec Keycloak seulement.
 - Avec le module Ansible, un playbook peut s’exécuter après l’installation de
   Debian, Ubuntu, Windows Server, AlmaLinux, Rocky Linux, CentOS Stream,
-  Fedora ou RHEL.
+  Fedora, RHEL ou Oracle Linux. Après un dépassement de délai, vérifiez que
+  la tâche est terminée sur la machine avant de relancer.
+  [Guide du module Ansible](modules/ansible/NATIVE.md)
 - Le dépôt fournit des installations Ansible de Nextcloud, Dolibarr et
   DocuSeal sur Debian 13, Ubuntu 24.04 et 26.04, et Fedora 43 à 45.
   Les six versions utilisent Docker et Compose des dépôts de leur distribution. [Exécuter le playbook](modules/applications/README.md) ·
