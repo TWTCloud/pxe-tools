@@ -137,7 +137,7 @@ impl Route {
         account: &Account,
     ) -> Result<Reply, ErrorBox> {
         match self {
-            Self::Catalogue => json_reply(StatusCode::OK, catalogue(db)?),
+            Self::Catalogue => json_reply(StatusCode::OK, catalogue(db, CatalogueUse::Host)?),
             Self::Remotes => json_reply(
                 StatusCode::OK,
                 json!({"items":remote_hosts::list(db)?.into_iter().map(|host| {
@@ -164,7 +164,7 @@ impl Route {
                 let names = if items.is_empty() {
                     Value::Null
                 } else {
-                    catalogue(db).unwrap_or_default()
+                    catalogue(db, CatalogueUse::Host).unwrap_or_default()
                 };
                 for item in &mut items {
                     item["name"] = names["items"]
@@ -219,20 +219,34 @@ impl Route {
     }
 }
 
-pub(super) fn catalogue(db: &Connection) -> Result<Value, ErrorBox> {
+pub(super) enum CatalogueUse {
+    Host,
+    Installer,
+}
+
+pub(super) fn catalogue(db: &Connection, usage: CatalogueUse) -> Result<Value, ErrorBox> {
     Ok(catalogue_at(
         Path::new(CATALOGUE),
         setting(db, "ansible_enabled")? == "on",
         crate::apt_updates::module_installed(),
+        usage,
     ))
 }
 
-fn catalogue_at(root: &Path, enabled: bool, module_installed: bool) -> Value {
+fn catalogue_at(root: &Path, enabled: bool, module_installed: bool, usage: CatalogueUse) -> Value {
+    let installer = matches!(usage, CatalogueUse::Installer);
+    if installer && !enabled {
+        return json!({"items":[]});
+    }
     let items = match applications::catalogue(root) {
         Ok(items) if enabled => items,
         Ok(_) => return json!({"items":[]}),
         Err(_) => {
-            let message = if !module_installed && matches!(root.try_exists(), Ok(false)) {
+            let absent = !module_installed && matches!(root.try_exists(), Ok(false));
+            if installer && absent {
+                return json!({"items":[]});
+            }
+            let message = if absent {
                 "Installez le module Ansible depuis les réglages de TWT Deploy."
             } else {
                 "Mettez à jour le module Ansible ou, avec Docker, l’image de TWT Deploy."

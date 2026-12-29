@@ -224,7 +224,8 @@ impl Route {
                     if account.allows(Permission::ApplicationsRead)
                         && account.allows(Permission::ApplicationsWrite)
                     {
-                        let mut catalogue = applications::catalogue(db)?;
+                        let mut catalogue =
+                            applications::catalogue(db, applications::CatalogueUse::Installer)?;
                         if let Some(reason) = catalogue.get_mut("unavailable") {
                             options["applications_error"] = reason.take();
                         } else if catalogue["items"]

@@ -96,8 +96,10 @@ test("les sources à approuver se relisent à 320 px, puis s’approuvent une pa
   expect(demandes.map((d) => JSON.parse(d) as object)).toEqual([{ playbook: "atelier", digest }]);
 });
 
-test("à 320 px, le clavier permet de relire, annuler et approuver les variables à jour", async ({ page, serveur, surveillance }) => {
+test("à 320 px, le clavier permet de relire, annuler et approuver les variables à jour", async ({ browserName, page, serveur, surveillance }) => {
   surveillance.tolerer(/status of 409/);
+  // Kumo ajuste la hauteur de la notification pendant sa mesure. WebKit la termine à l’image suivante et la relecture reste utilisable.
+  if (browserName === "webkit") surveillance.tolerer(/^exception : ResizeObserver loop completed with undelivered notifications\.$/);
   const nom = `Variables ${randomBytes(3).toString("hex")}`;
   const ancien = JSON.stringify({ site: `démo<${"a".repeat(90)}>` });
   const nouveau = JSON.stringify({ site: nom });

@@ -768,7 +768,10 @@ class BuilderHooksTests(unittest.TestCase):
             with self.subTest(builder=name), tempfile.TemporaryDirectory(prefix='pxe-pkg-fixture-') as tmp:
                 builder = self.builder(name)
                 captured = {}
+                run = subprocess.run
                 def fake_dpkg(command, **kwargs):
+                    if command[0] != 'dpkg-deb':
+                        return run(command, **kwargs)
                     staged = Path(command[-2])
                     helper = ('usr/lib/pxe-tools/native/ownership-provenance.py' if name == 'build-local-package.py'
                               else 'usr/lib/pxe-tools-ansible/ownership-provenance.py')
@@ -777,9 +780,7 @@ class BuilderHooksTests(unittest.TestCase):
                         captured['uninstall'] = (staged / 'usr/lib/pxe-tools/native/uninstall-apt.py').read_bytes()
                     captured['postinst'] = (staged / 'DEBIAN/postinst').read_text()
                     Path(command[-1]).write_bytes(b'deb fixture')
-                with patch.object(builder.source_inventory, 'tracked_files', return_value=set()), \
-                     patch.object(builder.source_inventory, 'checked_file', side_effect=lambda root, path, tracked: path), \
-                     patch.object(builder.subprocess, 'run', side_effect=fake_dpkg):
+                with patch.object(builder.subprocess, 'run', side_effect=fake_dpkg):
                     builder.build(Path(tmp) / 'fixture.deb', '0.1.0~fixture')
                 self.assertEqual(captured['helper'], expected_helper)
                 if name == 'build-local-package.py':

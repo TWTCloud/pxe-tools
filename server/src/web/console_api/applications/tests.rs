@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use super::super::tests::{account, assert_error, get, Bench, JSON, ORIGIN, ROOT};
+use super::{catalogue_at, CatalogueUse};
 use crate::{
     instance_secrets,
     web::{
@@ -15,7 +16,7 @@ const REMOTE: &str = "/admin/api/remote-hosts/9/applications";
 #[test]
 fn le_catalogue_indique_s_il_faut_installer_ou_mettre_a_jour_le_module() {
     let root = std::env::temp_dir().join(crate::random_hex::<16>().unwrap());
-    let catalogue = |installed| super::catalogue_at(&root, false, installed);
+    let catalogue = |installed| catalogue_at(&root, false, installed, CatalogueUse::Host);
     assert_eq!(
         catalogue(false),
         json!({"items":[], "unavailable":"Installez le module Ansible depuis les réglages de TWT Deploy."})
@@ -32,8 +33,33 @@ fn le_catalogue_indique_s_il_faut_installer_ou_mettre_a_jour_le_module() {
     }
     assert_eq!(catalogue(true), json!({"items":[]}));
     std::fs::write(root.join("applications.yml"), "# ancienne version").unwrap();
-    assert_eq!(super::catalogue_at(&root, true, true), a_mettre_a_jour);
+    assert_eq!(
+        catalogue_at(&root, true, true, CatalogueUse::Host),
+        a_mettre_a_jour
+    );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn l_assistant_signale_seulement_un_module_active_a_mettre_a_jour() {
+    let root = std::env::temp_dir().join(crate::random_hex::<16>().unwrap());
+    let catalogue =
+        |enabled, installed| catalogue_at(&root, enabled, installed, CatalogueUse::Installer);
+    let vide = json!({"items":[]});
+    let a_mettre_a_jour = json!({"items":[],
+        "unavailable":"Mettez à jour le module Ansible ou, avec Docker, l’image de TWT Deploy."});
+    assert_eq!(catalogue(false, false), vide);
+    assert_eq!(catalogue(true, false), vide);
+    assert_eq!(catalogue(false, true), vide);
+    assert_eq!(catalogue(true, true), a_mettre_a_jour);
+
+    // Docker livre le catalogue sans le fichier systemd du paquet natif.
+    std::fs::create_dir(&root).unwrap();
+    let desactive = catalogue(false, false);
+    let incompatible = catalogue(true, false);
+    std::fs::remove_dir(&root).unwrap();
+    assert_eq!(desactive, vide);
+    assert_eq!(incompatible, a_mettre_a_jour);
 }
 
 fn bench() -> Bench {
