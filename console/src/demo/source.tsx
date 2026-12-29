@@ -29,7 +29,7 @@ import {
 } from "./suivi.ts";
 import { utiliseKickstart } from "../systemes.ts";
 import {
-  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, retirerMediaDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo, usagesMediaDemo,
+  activerDemo, annulerTelechargementDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, retirerMediaDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo, usagesMediaDemo,
 } from "./systemes.ts";
 import { choisirStockageDemo, creationDemo, creerDossierDemo, dossiersDemo, stockageDemo } from "./stockage.ts";
 
@@ -232,6 +232,7 @@ export const source: Source = {
   usagesSysteme: async (id) => usagesDemo(id),
   activerSysteme: async (id, enabled) => activerDemo(id, enabled),
   telechargerSysteme: async (id) => telechargerDemo(id),
+  annulerTelechargement: async (id) => annulerTelechargementDemo(id),
   supprimerSysteme: async (id) => supprimerSystemeDemo(id),
   usagesMedia: async (cle) => usagesMediaDemo(cle),
   retirerMedia: async (cle) => retirerMediaDemo(cle),

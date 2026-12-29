@@ -97,6 +97,7 @@ dernière configuration.
 | `GET systems` | **agrégation à écrire** : images, Windows, RHEL, Proxmox, Alpine ; état, progression, taille connue, actions permises avec motif | images.read | `managed_images`, `winpe::image_library`, `linux_boot::available` | A5 |
 | `GET systems/{id}/usages` | modèles et appareils avec la raison | presets.read ou devices.read | `images::model_references` | A5 |
 | `PUT systems/{id}`, `POST …/download`, `DELETE systems/{id}` | activer, relancer, supprimer (asynchrone, refus motivés) | images.write | `images::change` | A5 |
+| `POST systems/{id}/download/cancel` | annuler avec `{"confirmed":true}` → 202. La préparation finale renvoie 409. | images.write | `systems::cancel_download` | A5 |
 | `GET systems/service` | Alpine : état, progression, raison d’un échec, versions précédentes, place, actions permises avec motif | images.read | `alpine::latest`, `alpine::retained` | A5 |
 | `POST systems/service/prepare` | système de service | images.write | `alpine::queue` | A5 |
 | `DELETE systems/service` | retirer Alpine : `{"confirm":"Alpine"}`, refusé tant que PXE en a besoin (asynchrone) | images.write | `alpine::queue_removal` | A5 |
@@ -242,8 +243,9 @@ Traités par la tâche M1 le 22 décembre 2026. Sauf mention contraire, **le tex
 ### Systèmes et modèles
 
 19. [x] Pas de taille avant téléchargement (sauf Red Hat), pas de total occupé, pas d'octets pour les
-    distributions, pas d'annulation d'un téléchargement.
+    distributions.
     - Fait. Tailles seulement pour Red Hat et les images présentes ; bloc « Place occupée » retiré.
+    - Les téléchargements du catalogue peuvent être annulés avec confirmation avant la préparation finale.
 20. [x] Versions majeures seulement pour Alma, Rocky, Fedora et CentOS ; Windows proposé : Server d'évaluation
     2025 et 2022. arm64 existe.
     - Fait. Versions majeures, Windows Server 2025 et 2022, choix Intel / AMD ou ARM (Proxmox compris, Windows exclu).

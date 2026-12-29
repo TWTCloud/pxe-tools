@@ -334,7 +334,11 @@ def acquire(destination, keyring, *, with_grub=False, architecture='amd64'):
                 modules_deb, signed_deb = (downloaded_package(work, name, architecture) for name in packages[2:])
                 version = run(['dpkg-deb', '-f', str(modules_deb), 'Version'], output=True).decode().strip()
                 if not matching_grub_version(version):
-                    raise ValueError('Les modules GRUB de Debian sont incompatibles avec la version de GRUB installée.')
+                    raise ValueError(
+                        f'Les modules GRUB pour {architecture} exigent la version {version}, '
+                        'qui diffère de la version de GRUB installée. Mettez GRUB à jour, '
+                        'puis relancez la préparation du menu. Sous Debian, utilisez '
+                        f'« sudo apt update && sudo apt install --only-upgrade grub-common grub-efi-{architecture}-bin ».')
                 extract_grub_modules(modules_deb, destination / platform)
                 (destination / 'grub.version').write_text(version + '\n', encoding='ascii')
                 filename = f'grubnet{suffix}.efi.signed'
@@ -381,4 +385,4 @@ if __name__ == '__main__':
     try:
         main()
     except (OSError, ValueError, UnicodeError, tarfile.TarError, subprocess.SubprocessError) as exc:
-        raise SystemExit(f'Debian shim preparation failed: {exc}')
+        raise SystemExit(f'Échec de la préparation du shim Debian. {exc}')

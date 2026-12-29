@@ -2712,7 +2712,7 @@ def verify_worker_download(binary):
         with closing(sqlite3.connect(database)) as db:
             rows = db.execute("SELECT status,size_bytes,error_msg FROM os_images ORDER BY id").fetchall()
             assert rows[0] == ('downloaded',42,None)
-            assert rows[1][0] == 'failed' and rows[1][2] == 'Script exit code 19'
+            assert rows[1][0] == 'failed' and rows[1][2] == 'Le script de téléchargement a échoué (19).'
             assert rows[2][0] == 'failed' and 'publié' in rows[2][2]
             assert rows[3][0] == 'failed' and 'Script introuvable' in rows[3][2]
     print('Rust worker claims a download once and checks that its helper actually published an image', flush=True)

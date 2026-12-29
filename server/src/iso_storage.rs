@@ -57,7 +57,7 @@ fn pending() -> MutexGuard<'static, Vec<(PathBuf, Instant)>> {
 /// Run `access` on a thread of its own. A share that no longer answers keeps a thread inside
 /// the kernel for as long as it likes: that must not be a thread that serves requests, and once
 /// a volume has kept one for too long, no other is given to it until it answers.
-fn on_volume<T: Send + 'static>(
+pub(crate) fn on_volume<T: Send + 'static>(
     volume: &Path,
     access: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
@@ -626,7 +626,7 @@ pub(crate) fn run_creation(
 pub(crate) fn busy(db: &Connection) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM os_images
-           WHERE enabled=1 AND extract_method='iso_extract' AND status IN ('pending','downloading'))
+           WHERE enabled=1 AND extract_method='iso_extract' AND status IN ('pending','downloading','finalizing','cancelling'))
          OR EXISTS(SELECT 1 FROM init_jobs WHERE job_type IN (?1,?2) AND status IN ('pending','running'))",
         [crate::media::JOB, crate::media::REDHAT_JOB],
         |row| row.get(0),

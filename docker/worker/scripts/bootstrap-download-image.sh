@@ -75,7 +75,8 @@ fi
 if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
     python3 "$(dirname "${BASH_SOURCE[0]}")/validate-native-runtime.py" http-tree "$HTTP_ROOT" "netboot/$distro/${version_full:-$version}/$arch"
 fi
-stage_dir=$(mktemp -d /var/tmp/pxe-image.XXXXXXXX)
+start_standalone_download || exit 1
+stage_dir=$(image_stage "${IMAGE_STAGE_ROOT:-/var/tmp}")
 trap 'rm -rf -- "$stage_dir"' EXIT
 trap 'exit 1' HUP INT TERM
 publisher="$(dirname "${BASH_SOURCE[0]}")/publish-verified-image.py"
@@ -93,7 +94,8 @@ publish() {
     local safe
     safe=$(sql_quote "$message")
     sqlite3 "$PXE_DB_PATH" \
-        "UPDATE os_images SET message='$safe', progress_percent=$pct, updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID" \
+        "UPDATE os_images SET message='$safe', progress_percent=$pct, updated_at=strftime('%Y-%m-%d %H:%M:%S','now')
+         WHERE id=$IMAGE_ID AND status IN ('downloading','finalizing')" \
         2>/dev/null || true
 }
 
@@ -102,7 +104,8 @@ publish_error() {
     local safe
     safe=$(sql_quote "$err")
     sqlite3 "$PXE_DB_PATH" \
-        "UPDATE os_images SET status='failed', error_msg='$safe', updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID" \
+        "UPDATE os_images SET status='failed', error_msg='$safe', updated_at=strftime('%Y-%m-%d %H:%M:%S','now')
+         WHERE id=$IMAGE_ID AND status IN ('downloading','finalizing')" \
         2>/dev/null || true
 }
 
@@ -182,7 +185,6 @@ download_with_progress() {
     if [ -z "$url" ]; then
         return 0  # firmware peut être vide pour certaines distros
     fi
-    echo "[download-image]   download : $url"
 
     # BUG historique : cette valeur cherchait TOTALS["linux"|"initrd.gz"|
     # "firmware.cpio.gz"] (basename du fichier) alors que probe_all_sizes()
@@ -195,7 +197,7 @@ download_with_progress() {
     if [ -n "$rpm_repository" ]; then
         ( bounded_download "$max_kib" "$max_seconds" \
             curl -fsSL "${curl_protocols[@]}" --retry 2 --connect-timeout 15 \
-            --speed-limit 1 --speed-time 60 -o "$dest.tmp" "$url" ) &
+            --speed-limit 1 --speed-time 60 -o "$dest.tmp" "$url" 2>/dev/null ) &
     else
         ( bounded_download "$max_kib" "$max_seconds" \
             wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$dest.tmp" "$url" ) &
@@ -260,14 +262,14 @@ total_files=2
 [ -n "$firmware_url" ] && total_files=3
 
 if ! download_with_progress "$kernel_url" "$stage_dir/linux" "kernel" "$prior" 1 "$total_files"; then
-    err="Échec du téléchargement"
+    err="Impossible de télécharger le noyau depuis $(download_host "$kernel_url")."
 else
     prior=$(( prior + TOTALS["kernel"] ))
 fi
 
 if [ -z "$err" ]; then
     if ! download_with_progress "$initrd_url" "$stage_dir/initrd.gz" "initrd" "$prior" 2 "$total_files"; then
-        err="Échec du téléchargement"
+        err="Impossible de télécharger le système minimal depuis $(download_host "$initrd_url")."
     else
         prior=$(( prior + TOTALS["initrd"] ))
     fi
@@ -275,7 +277,7 @@ fi
 
 if [ -z "$err" ] && [ -n "$firmware_url" ]; then
     if ! download_with_progress "$firmware_url" "$stage_dir/firmware.cpio.gz" "firmware" "$prior" 3 "$total_files"; then
-        err="Échec du téléchargement"
+        err="Impossible de télécharger les pilotes réseau depuis $(download_host "$firmware_url")."
     fi
 fi
 
@@ -295,24 +297,24 @@ fi
 # ============================================================================
 if [ "$distro" = "debian" ]; then
     publish "$label · vérification d'intégrité…" 99
-    if ! verify_debian_netboot "$stage_dir" "$kernel_url" "$arch"; then
-        publish_error "Vérification d'intégrité échouée (signature ou somme de contrôle invalide) — artefact rejeté."
+    verify_debian_netboot "$stage_dir" "$kernel_url" "$arch" || {
+        publish_verification_error "$?" "$kernel_url" "La vérification de l’image Debian a échoué."
         echo "[download-image] ✗ id=$IMAGE_ID intégrité netboot Debian INVALIDE" >&2
         exit 1
-    fi
+    }
     if [ -n "$firmware_url" ] && [ -f "$stage_dir/firmware.cpio.gz" ]; then
-        if ! verify_firmware "$stage_dir/firmware.cpio.gz" "$firmware_url"; then
-            publish_error "Vérification d'intégrité du firmware échouée — artefact rejeté."
+        verify_firmware "$stage_dir/firmware.cpio.gz" "$firmware_url" || {
+            publish_verification_error "$?" "$firmware_url" "La vérification des pilotes réseau a échoué."
             echo "[download-image] ✗ id=$IMAGE_ID intégrité firmware INVALIDE" >&2
             exit 1
-        fi
+        }
     fi
 elif [ -n "$rpm_repository" ]; then
     publish "$label · vérification d’intégrité…" 99
-    if ! verify_rpm_netboot "$stage_dir" "$rpm_repository"; then
-        publish_error "Le noyau et l’initrd RPM ne correspondent pas à l’arbre d’installation HTTPS."
+    verify_rpm_netboot "$stage_dir" "$rpm_repository" || {
+        publish_verification_error "$?" "$rpm_repository" "La vérification de l’image Linux a échoué."
         exit 1
-    fi
+    }
     # Empreintes amont, relues par le catalogue pour repérer une nouvelle version mineure.
     printf '%s\n%s  images/pxeboot/vmlinuz\n%s  images/pxeboot/initrd.img\n' "$rpm_repository" \
         "$(_iv_sha256 "$stage_dir/linux")" "$(_iv_sha256 "$stage_dir/initrd.gz")" > "$stage_dir/.rpm-verified"
@@ -324,6 +326,7 @@ elif [ -n "$rpm_repository" ]; then
     fi
 fi
 
+begin_image_finalization || exit 1
 # The publisher copies from root-private staging through no-follow dirfds.
 python3 "$publisher" "$stage_dir/linux" "$dest_dir/linux"
 python3 "$publisher" "$stage_dir/initrd.gz" "$dest_dir/initrd.gz"
@@ -354,7 +357,7 @@ size=$(( $(stat -c%s "$stage_dir/linux" 2>/dev/null || echo 0) \
 # can be reused.
 sqlite3 -cmd ".timeout 5000" "$PXE_DB_PATH" <<SQL
 BEGIN IMMEDIATE;
-UPDATE os_images SET status='downloaded', downloaded_at=CURRENT_TIMESTAMP, size_bytes=$size, error_msg=NULL, progress_percent=100, message=NULL, updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID;
+UPDATE os_images SET status='downloaded', downloaded_at=CURRENT_TIMESTAMP, size_bytes=$size, error_msg=NULL, progress_percent=100, message=NULL, updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID AND status='finalizing';
 INSERT INTO init_jobs(job_type, status, message)
 SELECT 'bootstrap:render_templates', 'pending', 'Mise à jour des menus après téléchargement'
 WHERE changes() = 1 AND NOT EXISTS (

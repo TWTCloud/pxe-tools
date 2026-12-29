@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 
@@ -317,6 +317,31 @@ class WindowsNetbootTest(unittest.TestCase):
 
 
 class EvaluationImportTest(unittest.TestCase):
+    def test_failed_response_names_the_host(self):
+        response = Mock(status=200)
+        response.getheader.return_value = None
+        response.read.side_effect = TimeoutError('https://downloads.example/path/image?token=fixture')
+        connection = Mock()
+        connection.getresponse.return_value = response
+        with patch.object(MEDIA, 'PublicHttpsConnection', return_value=connection):
+            url = 'https://downloads.example/path/image'
+            target = self.root / 'download'
+            with self.assertRaisesRegex(MEDIA.MediaError, r'^Le téléchargement depuis downloads\.example a été interrompu\.$'):
+                MEDIA.download(url, target, {'downloads.example'})
+            response.status = 404
+            with self.assertRaisesRegex(MEDIA.MediaError, r'^Le serveur downloads\.example ne fournit pas le média demandé\.$'):
+                MEDIA.download(url, target, {'downloads.example'})
+
+    def test_unreachable_download_names_only_the_host(self):
+        source = 'https://downloads.example/path/image?token=fixture'
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / 'download'
+            with patch.object(MEDIA.socket, 'getaddrinfo', side_effect=OSError(source)):
+                with self.assertRaises(MEDIA.MediaError) as error:
+                    MEDIA.download(source, target, {'downloads.example'})
+            self.assertEqual(str(error.exception), 'Le serveur de téléchargement downloads.example ne répond pas.')
+            self.assertFalse(target.exists())
+
     ISO = b'Evaluation ISO fixture'
 
     def setUp(self):

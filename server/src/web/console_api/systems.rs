@@ -43,6 +43,12 @@ pub(in crate::web) struct Enabled {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(in crate::web) struct Confirmed {
+    confirmed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(in crate::web) struct Selection {
     images: Vec<String>,
 }
@@ -86,6 +92,7 @@ pub(in crate::web) enum Route {
     Usages(i64),
     Enable(i64, Option<Enabled>),
     Download(i64, Option<Nothing>),
+    CancelDownload(i64, Option<Confirmed>),
     Delete(i64),
     Catalog,
     Select(Option<Selection>),
@@ -113,8 +120,9 @@ impl Route {
         let (expected, route) = match segments[..] {
             ["systems"] => (Method::GET, Self::List),
             ["systems", id, "usages"] => (Method::GET, Self::Usages(image(id)?)),
-            ["systems", id, "download"] => {
-                (Method::POST, Self::Download(image(id)?, read(body)))
+            ["systems", id, "download"] => (Method::POST, Self::Download(image(id)?, read(body))),
+            ["systems", id, "download", "cancel"] => {
+                (Method::POST, Self::CancelDownload(image(id)?, read(body)))
             }
             ["systems", id] if *method == Method::DELETE => {
                 (Method::DELETE, Self::Delete(image(id)?))
@@ -166,6 +174,13 @@ impl Route {
             Self::Catalog => catalog(db, proxmox_profile),
             Self::Enable(id, Some(body)) => change(path, *id, Change::Enable(Some(body.enabled))),
             Self::Download(id, Some(_)) => change(path, *id, Change::Download),
+            Self::CancelDownload(id, Some(body)) if body.confirmed => cancel_download(path, *id),
+            Self::CancelDownload(_, _) => Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "confirmation_required",
+                "Confirmez l’annulation du téléchargement.",
+                Some("confirmed"),
+            )),
             Self::Delete(id) => change(path, *id, Change::Delete),
             Self::Refresh(Some(_)) => write(path, |db| {
                 pages::refresh_catalog(db)?;
@@ -300,6 +315,44 @@ fn change(path: &Path, id: i64, requested: Change) -> Result<Reply, ErrorBox> {
             }
             Changed::Unavailable => not_found(),
             Changed::Blocked(reason) => blocked(&reason),
+        })
+    })
+}
+
+fn cancel_download(path: &Path, id: i64) -> Result<Reply, ErrorBox> {
+    write(path, |db| {
+        let updated = db.execute(
+            "UPDATE os_images SET status=CASE
+                WHEN status='downloading' THEN 'cancelling'
+                WHEN downloaded_at IS NOT NULL THEN 'downloaded' ELSE 'cancelled' END,
+             message=NULL, error_msg=NULL, updated_at=CURRENT_TIMESTAMP,
+             progress_percent=CASE WHEN status='pending' AND downloaded_at IS NOT NULL THEN 100 ELSE 0 END
+             WHERE id=?1 AND enabled=1 AND status IN ('pending','downloading')",
+            [id],
+        )?;
+        if updated == 1 {
+            return Ok(accepted());
+        }
+        let status: Option<String> = db
+            .query_row("SELECT status FROM os_images WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(match status.as_deref() {
+            None => not_found(),
+            Some("cancelling") => accepted(),
+            Some("finalizing") => error(
+                StatusCode::CONFLICT,
+                "download_finalizing",
+                "La préparation finale a commencé. Attendez la fin du téléchargement.",
+                None,
+            ),
+            _ => error(
+                StatusCode::CONFLICT,
+                "no_download_to_cancel",
+                "Aucun téléchargement de cette image n’est en attente ou en cours.",
+                None,
+            ),
         })
     })
 }
@@ -507,7 +560,7 @@ fn list(db: &Connection, account: &Account, root: &Path) -> Result<Reply, ErrorB
     let active = images.iter().any(|image| {
         matches!(
             image["state"].as_str(),
-            Some("pending" | "downloading" | "stalled" | "deleting")
+            Some("pending" | "downloading" | "stalled" | "finalizing" | "cancelling" | "deleting")
         )
     }) || preparations
         .iter()
@@ -585,7 +638,7 @@ fn managed(db: &Connection, can_edit: bool) -> Result<Vec<Value>, ErrorBox> {
                            AND status IN ('pending','running')),
                     extract_method, progress_percent, size_bytes, downloaded_at, updated_at, error_msg
              FROM os_images
-             ORDER BY status IN ('pending','downloading','failed','error') DESC,
+             ORDER BY status IN ('pending','downloading','finalizing','cancelling','failed','error') DESC,
                       distro, major DESC, version_full DESC, arch, id LIMIT 500",
         )?
         .query_map([], |row| {
@@ -620,13 +673,19 @@ fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> 
         _ if stalled => "stalled",
         "pending" if row.enabled => "pending",
         "downloading" => "downloading",
+        "finalizing" => "finalizing",
+        "cancelling" => "cancelling",
+        "cancelled" => "cancelled",
         "downloaded" if missing => "missing",
         "downloaded" if row.enabled => "ready",
         "downloaded" | "pending" => "disabled",
         "failed" | "error" => "failed",
         _ => "unavailable",
     };
-    let busy = matches!(state, "pending" | "downloading" | "deleting");
+    let busy = matches!(
+        state,
+        "pending" | "downloading" | "finalizing" | "cancelling" | "deleting"
+    );
     let actions = if can_edit && !busy {
         let rescue = row.distro == "debian"
             && row.enabled
@@ -663,6 +722,7 @@ fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> 
         "arch": row.arch,
         "state": state,
         "enabled": row.enabled,
+        "can_cancel_download": can_edit && row.enabled && matches!(state, "pending" | "downloading" | "stalled"),
         "progress": matches!(state, "downloading" | "stalled").then(|| row.progress.clamp(0, 100)),
         "error": match state {
             "stalled" => Some(pages::stall_message()),

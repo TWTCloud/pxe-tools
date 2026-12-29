@@ -305,7 +305,16 @@ pub fn serve(
                      \x20       set pxe_boot_selected=0\n\
                      \x20       source \"(http,{host})/api/boot-selected?boot_id={id}&token={token}&menu=install\"\n\
                      \x20       if [ \"$pxe_boot_selected\" = 1 ]; then\n\
-                     \x20           configfile (http,{host}){prefix}{id}/{token}/grub.cfg\n\
+                     \x20           if configfile (http,{host}){prefix}{id}/{token}/grub.cfg; then\n\
+                     \x20               true\n\
+                     \x20           else\n\
+                     \x20               echo 'Impossible de charger le menu d’installation.'\n\
+                     \x20               echo 'Vérifiez que le système est prêt dans TWT Deploy.'\n\
+                     \x20               sleep 10\n\
+                     \x20           fi\n\
+                     \x20       else\n\
+                     \x20           echo 'Cette installation est indisponible. Consultez le suivi dans TWT Deploy.'\n\
+                     \x20           sleep 10\n\
                      \x20       fi\n\
                      \x20   fi\n}}\n"
                 ));
@@ -585,8 +594,10 @@ mod tests {
         assert_selection_guard(
             &body,
             &format!("        set pxe_boot_selected=0\n        source \"(http,192.0.2.1)/api/boot-selected?boot_id={boot}&token={token}&menu=install\"\n"),
-            &format!("        if [ \"$pxe_boot_selected\" = 1 ]; then\n            configfile (http,192.0.2.1)/pxe/linux/auto/{boot}/{token}/grub.cfg\n"),
+            &format!("        if [ \"$pxe_boot_selected\" = 1 ]; then\n            if configfile (http,192.0.2.1)/pxe/linux/auto/{boot}/{token}/grub.cfg; then\n"),
         );
+        assert!(body.contains("Impossible de charger le menu d’installation."));
+        assert!(body.contains("Cette installation est indisponible."));
 
         let select = |db: &mut Connection| {
             let accepted = crate::pxe::record_boot_selection(

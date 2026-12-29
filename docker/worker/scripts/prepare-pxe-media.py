@@ -104,12 +104,20 @@ class PublicHttpsConnection(HTTPSConnection):
             except BaseException:
                 stream.close()
                 raise
-        raise MediaError("Le serveur de téléchargement ne répond pas.")
+        raise OSError("Connexion impossible")
 
 
-def copy_bounded(source, destination, limit, report=None):
+def copy_bounded(source, destination, limit, report=None, *, host=None):
     written = 0
-    while chunk := source.read(CHUNK):
+    while True:
+        try:
+            chunk = source.read(CHUNK)
+        except (OSError, HTTPException):
+            if host is None:
+                raise
+            raise MediaError(f"Le téléchargement depuis {host} a été interrompu.") from None
+        if not chunk:
+            break
         written += len(chunk)
         if written > limit:
             raise MediaError("La taille du média dépasse la limite de préparation.")
@@ -132,8 +140,11 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url
         if parsed.query:
             resource += "?" + parsed.query
         with closing(PublicHttpsConnection(parsed.hostname, timeout=30)) as connection:
-            connection.request("GET", resource)
-            response = connection.getresponse()
+            try:
+                connection.request("GET", resource)
+                response = connection.getresponse()
+            except (OSError, HTTPException):
+                raise MediaError(f"Le serveur de téléchargement {parsed.hostname} ne répond pas.") from None
             if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
                 url = urljoin(url, response.getheader("Location"))
                 continue
@@ -141,7 +152,7 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url
             if final_hosts is not None and parsed.hostname not in final_hosts:
                 raise MediaError("L’hôte HTTPS de la source ou de sa redirection est refusé.")
             if response.status != 200:
-                raise MediaError("La source HTTPS ne fournit pas le média demandé.")
+                raise MediaError(f"Le serveur {parsed.hostname} ne fournit pas le média demandé.")
             length = response.getheader("Content-Length")
             if length is not None and (not length.isdecimal() or int(length) > limit):
                 raise MediaError("La taille annoncée du média dépasse la limite de préparation.")
@@ -174,7 +185,7 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url
                         transfer(written, length)
 
             with target.open("xb") as destination:
-                size = copy_bounded(response, destination, limit, report)
+                size = copy_bounded(response, destination, limit, report, host=parsed.hostname)
             if not size or length is not None and size != length:
                 raise MediaError("Le téléchargement du média est incomplet.")
             if transfer is not None:

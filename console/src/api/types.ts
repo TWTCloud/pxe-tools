@@ -1102,7 +1102,7 @@ export interface Accueil {
 
 
 export type EtatSysteme =
-  "ready" | "pending" | "downloading" | "stalled" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
+  "ready" | "pending" | "downloading" | "stalled" | "finalizing" | "cancelling" | "cancelled" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
 
 export interface ActionSysteme {
   allowed: boolean;
@@ -1118,6 +1118,7 @@ export interface Systeme {
   arch: string;
   state: EtatSysteme;
   enabled: boolean;
+  can_cancel_download: boolean;
   progress: number | null;
   error: string | null;
   size_bytes: number | null;

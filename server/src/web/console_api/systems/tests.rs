@@ -284,6 +284,111 @@ async fn un_transfert_muet_se_signale_et_se_relance() {
 }
 
 #[tokio::test]
+async fn seuls_les_telechargements_avant_la_finalisation_peuvent_etre_annules() {
+    let bench = bench();
+    let db = bench.database.open();
+    let list = get(&bench, ROOT, "/admin/api/systems").await;
+    let can_cancel = |list: &serde_json::Value| {
+        list["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|image| image["id"] == "2")
+            .unwrap()["can_cancel_download"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(can_cancel(&list));
+    assert!(!can_cancel(
+        &get(&bench, ATELIER, "/admin/api/systems").await
+    ));
+    let cancel = "/admin/api/systems/2/download/cancel";
+    let confirmed = r#"{"confirmed":true}"#;
+    assert_error(
+        &send(&bench, ATELIER, "POST", cancel, confirmed).await,
+        403,
+        "forbidden",
+    );
+    assert_error(
+        &send(&bench, ROOT, "POST", cancel, "{}").await,
+        422,
+        "confirmation_required",
+    );
+    assert_error(
+        &send(&bench, ROOT, "POST", cancel, r#"{"confirmed":false}"#).await,
+        422,
+        "confirmation_required",
+    );
+
+    db.execute("UPDATE os_images SET status='finalizing' WHERE id=2", [])
+        .unwrap();
+    assert!(!can_cancel(&get(&bench, ROOT, "/admin/api/systems").await));
+    assert_error(
+        &send(&bench, ROOT, "POST", cancel, confirmed).await,
+        409,
+        "download_finalizing",
+    );
+    assert_error(
+        &send(
+            &bench,
+            ROOT,
+            "POST",
+            "/admin/api/systems/1/download/cancel",
+            confirmed,
+        )
+        .await,
+        409,
+        "no_download_to_cancel",
+    );
+    let status = |id| {
+        db.query_row("SELECT status FROM os_images WHERE id=?1", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(status(1), "downloaded");
+    assert_eq!(status(2), "finalizing");
+
+    db.execute("UPDATE os_images SET status='downloading' WHERE id=2", [])
+        .unwrap();
+    assert_eq!(
+        send(&bench, ROOT, "POST", cancel, confirmed).await.status,
+        202
+    );
+    assert_eq!(status(2), "cancelling");
+    assert_eq!(
+        send(&bench, ROOT, "POST", cancel, confirmed).await.status,
+        202
+    );
+    assert_error(
+        &send(&bench, ROOT, "DELETE", "/admin/api/systems/2", "{}").await,
+        409,
+        "image_transferring",
+    );
+    assert_error(
+        &send(&bench, ROOT, "POST", "/admin/api/systems/2/download", "{}").await,
+        409,
+        "image_transferring",
+    );
+
+    db.execute("UPDATE os_images SET status='pending' WHERE id=3", [])
+        .unwrap();
+    assert_eq!(
+        send(
+            &bench,
+            ROOT,
+            "POST",
+            "/admin/api/systems/3/download/cancel",
+            confirmed
+        )
+        .await
+        .status,
+        202
+    );
+    assert_eq!(status(3), "cancelled");
+}
+
+#[tokio::test]
 async fn oracle_figure_au_catalogue_et_se_telecharge_par_la_selection_commune() {
     let bench = bench();
     let db = bench.database.open();

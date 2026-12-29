@@ -161,7 +161,7 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
                     eprintln!("[worker] Le téléchargement #{image} a échoué : {error}");
                     open(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?.execute(
                         "UPDATE os_images SET status='failed',error_msg='Exécution du worker interrompue.',
-                         updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('pending','downloading')",
+                         updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('pending','downloading','finalizing')",
                         [image],
                     )?;
                 }

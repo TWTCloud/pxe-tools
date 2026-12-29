@@ -98,6 +98,7 @@ export const source: Source = {
   usagesSysteme: (id) => client.lire<UsagesSysteme>(`${adresseSysteme(id)}/usages`),
   activerSysteme: (id, enabled) => client.ecrire<void>("PUT", adresseSysteme(id), { enabled }),
   telechargerSysteme: (id) => client.ecrire<void>("POST", `${adresseSysteme(id)}/download`),
+  annulerTelechargement: (id) => client.ecrire<void>("POST", `${adresseSysteme(id)}/download/cancel`, { confirmed: true }),
   supprimerSysteme: (id) => client.ecrire<void>("DELETE", adresseSysteme(id)),
   usagesMedia: (cle) => client.lire<UsagesSysteme>(`/admin/api/media/${cle}/usages`),
   retirerMedia: (cle) => client.ecrire<void>("DELETE", `/admin/api/media/${cle}`),

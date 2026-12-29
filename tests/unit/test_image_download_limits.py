@@ -37,6 +37,7 @@ class ImageDownloadLimits(unittest.TestCase):
     def bash(self, script, **environment):
         return subprocess.run(['bash', '-c', script], cwd=self.root, capture_output=True, text=True, timeout=60,
                               env=dict(os.environ, PATH=f'{self.root}:{os.environ["PATH"]}', RECORD=str(self.root),
+                                       IMAGE_STAGE_ROOT=str(self.root),
                                        **environment))
 
     def bounded(self, size, delay, command):
@@ -397,6 +398,94 @@ class ImageDownloadLimits(unittest.TestCase):
                 result = self.bash(f'iso_url=https://mirror.example/image.iso\n{block}\necho "$iso_size"',
                                    ANNOUNCED=announced)
                 self.assertEqual(result.stdout.strip(), expected)
+
+    def test_finalization_cannot_start_after_cancellation(self):
+        base = self.root / 'images.sqlite'
+        with sqlite3.connect(base) as db:
+            db.executescript((SCRIPTS.parents[2] / 'app/db/schema.sqlite.sql').read_text())
+            db.execute("INSERT INTO os_images(id,distro,version,status) VALUES(1,'debian','13','downloading')")
+            command = f'source "{SCRIPTS}/lib-image-verify.sh"\nbegin_image_finalization'
+            for before, after, code in (('downloading', 'finalizing', 0), ('cancelling', 'cancelling', 1)):
+                with self.subTest(status=before):
+                    db.execute("UPDATE os_images SET status=? WHERE id=1", (before,))
+                    db.commit()
+                    result = self.bash(command, IMAGE_ID='1', PXE_DB_PATH=str(base))
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual(db.execute("SELECT status FROM os_images WHERE id=1").fetchone()[0], after)
+
+    def test_failed_transfer_names_the_host_without_the_url(self):
+        self.tool('curl', '#!/bin/sh\nexit 28\n')
+        self.tool('wget', '#!/bin/sh\nexit 4\n')
+        self.tool('stat', '#!/bin/sh\necho 1000000000\n')
+        (self.root / 'database_selection.py').write_text('import os\nprint(os.environ["PXE_DB_PATH"])\n')
+        base = self.root / 'images.sqlite'
+        url = 'https://downloads.example:8443/path/image?token=fixture'
+        with sqlite3.connect(base) as db:
+            db.executescript((SCRIPTS.parents[2] / 'app/db/schema.sqlite.sql').read_text())
+            db.execute("INSERT INTO os_images(id,distro,version,version_full,arch,kernel_url,initrd_url,iso_url,status) "
+                       "VALUES(1,'debian','13','13','arm64',?, ?, ?, 'downloading')", (url, url, url))
+            for script in ('bootstrap-download-image.sh', 'bootstrap-download-image-iso.sh'):
+                with self.subTest(script=script):
+                    db.execute("UPDATE os_images SET status='pending',error_msg=NULL WHERE id=1")
+                    db.commit()
+                    result = self.bash(f'exec bash "{SCRIPTS / script}"', IMAGE_ID='1', PXE_APP_DIR=str(self.root),
+                                       PXE_DB_PATH=str(base), PXE_SERVICE_MANAGER='')
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    status, message = db.execute("SELECT status,error_msg FROM os_images WHERE id=1").fetchone()
+                    self.assertEqual(status, 'failed')
+                    self.assertIn('depuis downloads.example.', message)
+                    for fragment in ('https://', '8443', '/path/', 'token='):
+                        self.assertNotIn(fragment, message + result.stdout + result.stderr)
+
+    def test_cancellation_prevents_preparing_the_new_catalogue_isos(self):
+        self.tool('curl', '''#!/bin/bash
+set -eu
+while [ "$#" -gt 0 ] && [ "$1" != -o ]; do shift; done
+if [ "$#" = 0 ]; then
+    printf 'Content-Length: 5\\r\\n'
+    exit 0
+fi
+printf media > "$2"
+if [[ "$3" = "$CANCEL_URL" ]]; then
+    [ "$(sqlite3 "$PXE_DB_PATH" 'SELECT status FROM os_images WHERE id=1')" = downloading ]
+    sqlite3 "$PXE_DB_PATH" "UPDATE os_images SET status='cancelling' WHERE id=1"
+    touch "$RECORD/cancelled"
+fi
+''')
+        self.tool('stat', '#!/bin/sh\necho 524288\n')
+        self.tool('gpgv', '#!/bin/bash\nprintf "%s  dvd.iso\\n%s  boot.iso\\n" "$SHA256" "$SHA256" > "$6"\n')
+        self.tool('python3', '''#!/bin/bash
+if [[ "$1" = */prepare-pxe-media.py ]]; then
+    touch "$RECORD/prepared"
+    exit 1
+fi
+exec "$FIXTURE_PYTHON" "$@"
+''')
+        (self.root / 'database_selection.py').write_text('import os\nprint(os.environ["PXE_DB_PATH"])\n')
+        base = self.root / 'images.sqlite'
+        dvd = 'https://downloads.example/dvd.iso'
+        boot = 'https://downloads.example/boot.iso'
+        with sqlite3.connect(base) as db:
+            db.executescript((SCRIPTS.parents[2] / 'app/db/schema.sqlite.sql').read_text())
+            for distro, version in (('oracle', '10.3'), ('opensuse', '16.0'), ('xcp-ng', '8.3')):
+                with self.subTest(distro=distro):
+                    (self.root / 'cancelled').unlink(missing_ok=True)
+                    db.execute('DELETE FROM os_images')
+                    db.execute("INSERT INTO os_images(id,distro,version,version_full,arch,iso_url,status) "
+                               "VALUES(1,?,?,?,'amd64',?,'downloading')", (distro, version, version, dvd))
+                    db.commit()
+                    result = self.bash(f'exec bash "{SCRIPTS / "bootstrap-download-image-iso.sh"}"',
+                                       IMAGE_ID='1', PXE_APP_DIR=str(self.root), PXE_DB_PATH=str(base),
+                                       PXE_SERVICE_MANAGER='', FIXTURE_PYTHON=sys.executable,
+                                       ORACLE_BOOT_URL=boot, ORACLE_CHECKSUM_URL='https://downloads.example/sums',
+                                       ORACLE_CD_KEYRING=str(base), CANCEL_URL=boot if distro == 'oracle' else dvd,
+                                       SHA256=hashlib.sha256(b'media').hexdigest(),
+                                       OPENSUSE_ISO_SHA512=hashlib.sha512(b'media').hexdigest(),
+                                       XCP_NG_ISO_SHA256=hashlib.sha256(b'media').hexdigest())
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertTrue((self.root / 'cancelled').exists(), result.stderr)
+                    self.assertFalse((self.root / 'prepared').exists())
+                    self.assertEqual(db.execute('SELECT status FROM os_images WHERE id=1').fetchone()[0], 'cancelling')
 
 
 if __name__ == '__main__':

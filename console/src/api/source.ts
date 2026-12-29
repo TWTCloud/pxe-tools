@@ -84,6 +84,7 @@ export interface Source {
   usagesSysteme(id: string): Promise<UsagesSysteme>;
   activerSysteme(id: string, enabled: boolean): Promise<void>;
   telechargerSysteme(id: string): Promise<void>;
+  annulerTelechargement(id: string): Promise<void>;
   supprimerSysteme(id: string): Promise<void>;
   usagesMedia(cle: string): Promise<UsagesSysteme>;
   retirerMedia(cle: string): Promise<void>;

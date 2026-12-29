@@ -25,11 +25,23 @@ test("un téléchargement bloqué le dit, et se relance", async ({ page, serveur
   expect(systeme.lire()).toEqual({ status: "pending", enabled: 1 });
 });
 
-test("un transfert qui avance montre sa progression, sans bouton pour le relancer", async ({ page, serveur }) => {
-  const { version } = ajouterSysteme(serveur, { status: "downloading", progress_percent: 42 });
+test("un transfert montre sa progression et attend la confirmation pour s’annuler", async ({ page, serveur }) => {
+  const systeme = ajouterSysteme(serveur, { status: "downloading", progress_percent: 42 });
+  await page.setViewportSize({ width: 320, height: 720 });
   await ouvrir(page, "/systemes", "Systèmes");
-  await expect(carte(page, new RegExp(version)).getByRole("meter", { name: "Téléchargement" })).toHaveAttribute("aria-valuenow", "42");
-  await expect(carte(page, new RegExp(version)).getByRole("button")).toHaveCount(1);
+  const transfert = carte(page, new RegExp(systeme.version));
+  await expect(transfert.getByRole("meter", { name: "Téléchargement" })).toHaveAttribute("aria-valuenow", "42");
+  await expect(transfert.getByRole("button", { name: "Relancer le téléchargement" })).toHaveCount(0);
+  const annuler = transfert.getByRole("button", { name: "Annuler le téléchargement…" });
+  const confirmation = page.getByRole("alertdialog", { name: /^Annuler le téléchargement de / });
+  await annuler.click();
+  await sansDebordement(page);
+  await confirmation.getByRole("button", { name: "Fermer" }).click();
+  expect(systeme.lire().status).toBe("downloading");
+  await annuler.click();
+  await confirmation.getByRole("button", { name: "Annuler le téléchargement" }).click();
+  await expect(transfert.getByText("Annulation en cours")).toBeVisible();
+  expect(systeme.lire().status).toBe("cancelling");
 });
 
 test("un téléchargement en échec donne sa raison, et se relance", async ({ page, serveur }) => {

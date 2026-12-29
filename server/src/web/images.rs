@@ -1411,7 +1411,7 @@ fn managed_images(
     let mut library = String::new();
     let mut service = String::new();
     let active_transfers: i64 = db.query_row(
-        "SELECT (SELECT COUNT(*) FROM os_images WHERE status='downloading' OR (status='pending' AND enabled=1))
+        "SELECT (SELECT COUNT(*) FROM os_images WHERE status IN ('downloading','finalizing','cancelling') OR (status='pending' AND enabled=1))
               + (SELECT COUNT(*) FROM init_jobs WHERE status IN ('pending','running')
                   AND (job_type IN (?1,?2) OR job_type LIKE 'image:delete:%'))",
         [media::JOB, media::REDHAT_JOB],
@@ -1443,7 +1443,7 @@ fn managed_images(
              SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
                  AND status IN ('pending','running')
          ))=?1
-         ORDER BY status IN ('pending','downloading','failed','error') DESC,
+         ORDER BY status IN ('pending','downloading','finalizing','cancelling','failed','error') DESC,
                   distro,major DESC,version_full DESC,arch,id LIMIT ?2 OFFSET ?3",
     )?;
     let mut rows = query.query(rusqlite::params![!transfers, PAGE_SIZE + 1, u64::from(number - 1) * PAGE_SIZE])?;
@@ -1469,6 +1469,9 @@ fn managed_images(
             ("downloading", _, _) if stalled => ("stalled", "failed", "Transfert sans progression"),
             ("pending", true, _) => ("pending", "pending", "Téléchargement en attente"),
             ("downloading", _, _) => ("downloading", "downloading", "Téléchargement en cours"),
+            ("finalizing", _, _) => ("finalizing", "downloading", "Préparation finale"),
+            ("cancelling", _, _) => ("cancelling", "downloading", "Annulation en cours"),
+            ("cancelled", _, _) => ("cancelled", "neutral", "Téléchargement annulé"),
             ("downloaded", _, _) if assets_missing => ("failed", "failed", "Fichiers manquants"),
             ("downloaded", true, _) => ("downloaded", "downloaded", "Prête"),
             ("downloaded", false, _) => ("disabled", "neutral", "Désactivée"),
@@ -1531,7 +1534,10 @@ fn managed_images(
             }
         }
         html.push_str("</div>");
-        let busy = matches!(state, "pending" | "downloading" | "stalled" | "deleting");
+        let busy = matches!(
+            state,
+            "pending" | "downloading" | "stalled" | "finalizing" | "cancelling" | "deleting"
+        );
         html.push_str(r#"<div data-image-actions>"#);
         if show_usages {
             usage_link(html, id)?;
@@ -1802,9 +1808,9 @@ pub(super) fn queue_image(db: &Connection, id: i64, resume: bool) -> rusqlite::R
                 FROM catalog_entries c WHERE c.id=?1 AND {SELECTABLE_CATALOG_IMAGE}
                 ON CONFLICT(distro,version_full,arch) WHERE version_full IS NOT NULL
                 DO UPDATE SET enabled=1,
-                    status=CASE WHEN os_images.status IN ('downloaded','downloading')
+                    status=CASE WHEN os_images.status IN ('downloaded','downloading','finalizing','cancelling')
                                 THEN os_images.status ELSE 'pending' END,
-                    error_msg=CASE WHEN os_images.status IN ('downloaded','downloading')
+                    error_msg=CASE WHEN os_images.status IN ('downloaded','downloading','finalizing','cancelling')
                                    THEN os_images.error_msg ELSE NULL END
                 WHERE os_images.extract_method=excluded.extract_method AND ?2
                   AND NOT EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
@@ -2161,7 +2167,7 @@ fn distribution_cell(
     let state: Option<String> = row.get(status_column)?;
     let state = match state.as_deref() {
         Some("pending") => CatalogState::Pending,
-        Some("downloading") => CatalogState::Downloading,
+        Some("downloading" | "finalizing" | "cancelling") => CatalogState::Downloading,
         Some("deleting") => CatalogState::Deleting,
         Some("downloaded") => {
             let managed = row.get::<_, i64>(column + 1)?;
@@ -2303,7 +2309,10 @@ mod tests {
             "INSERT INTO users(username,password_hash,is_admin) VALUES('admin','unused',1);
              INSERT INTO os_images(id,distro,version,version_full,arch,status,updated_at) VALUES
                (1,'debian','13.1','13.1','amd64','downloading',datetime('now','-10 minutes')),
-               (2,'debian','12.1','12.1','amd64','downloading',datetime('now'));",
+               (2,'debian','12.1','12.1','amd64','downloading',datetime('now')),
+               (3,'debian','13.2','13.2','amd64','finalizing',datetime('now')),
+               (4,'debian','13.3','13.3','amd64','cancelling',datetime('now')),
+               (5,'debian','13.4','13.4','amd64','cancelled',datetime('now'));",
         )
         .unwrap();
         let account = access::account(&db, "admin", false).unwrap().unwrap();
@@ -2314,7 +2323,13 @@ mod tests {
         assert!(cards.contains("Aucune progression depuis plus de 5 minutes"));
         assert!(cards.contains(r#"action="/settings/images/1/download""#));
         assert!(!cards.contains(r#"action="/settings/images/2/download""#));
-        for (id, relaunched) in [(1, true), (2, false)] {
+        assert!(cards.contains("Préparation finale"));
+        assert!(cards.contains("Annulation en cours"));
+        assert!(cards.contains("Téléchargement annulé"));
+        assert!(!cards.contains(r#"action="/settings/images/3/download""#));
+        assert!(!cards.contains(r#"action="/settings/images/4/download""#));
+        assert!(cards.contains(r#"action="/settings/images/5/download""#));
+        for (id, relaunched) in [(1, true), (2, false), (3, false), (4, false), (5, true)] {
             let changed = crate::images::change(&db, id, crate::images::Change::Download).unwrap();
             assert_eq!(matches!(changed, crate::images::Changed::Updated), relaunched, "{id}");
         }
