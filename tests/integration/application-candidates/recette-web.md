@@ -52,3 +52,7 @@ serveur. Le relevé du banc indique les architectures effectivement essayées.
 WordPress a passé le cycle complet et la restauration sur une seconde VM
 Debian 13, sur Hyper-V AMD64 et Virtualization.framework ARM64. Son manifeste
 est dans le catalogue.
+
+Umami a passé le même cycle sur les deux architectures. Une recette dédiée
+a validé l’installation neuve de 3.5.1, la réinitialisation et l’absence du
+secret dans les sorties `psql` et PostgreSQL en cas de refus pendant `COPY`.
