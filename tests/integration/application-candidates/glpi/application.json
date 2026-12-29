@@ -1,0 +1,109 @@
+{
+  "id": "glpi",
+  "name": "GLPI",
+  "description": {
+    "fr": "Gérer un parc informatique et les demandes d’assistance",
+    "en": "Manage IT assets and helpdesk requests"
+  },
+  "version": "12.0.3",
+  "previous_version": "12.0.2",
+  "images": {
+    "web": {
+      "12.0.3": "ghcr.io/glpi-project/glpi:12.0.3@sha256:888e80a530fb943cf94c096fce5feba2cad1296f4e27afb93698872ddec5785c",
+      "12.0.2": "ghcr.io/glpi-project/glpi:12.0.2@sha256:6bebc8758e2b8dbc1d9d197378ac8b89c2f312ca064f3b28df9d2b3842865900"
+    },
+    "db": "mariadb:11.8.10-noble@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8",
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+  },
+  "recommended": {
+    "memory_mib": 2048,
+    "disk_gib": 20
+  },
+  "field_groups": {
+    "settings": {
+      "fr": "Réglages de GLPI",
+      "en": "GLPI settings"
+    }
+  },
+  "fields": [
+    {
+      "name": "hostname",
+      "group": null,
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse de l’application",
+        "en": "Application address"
+      },
+      "help": {
+        "fr": "Cette adresse doit mener à la machine avant l’installation.",
+        "en": "This address must point to the machine before installation."
+      }
+    },
+    {
+      "name": "admin_login",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Identifiant de connexion",
+        "en": "Login name"
+      },
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$"
+    },
+    {
+      "name": "admin_name",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Nom de la première personne",
+        "en": "First administrator’s name"
+      }
+    },
+    {
+      "name": "admin_email",
+      "group": null,
+      "type": "email",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse e-mail de la première personne",
+        "en": "First administrator’s email"
+      }
+    },
+    {
+      "name": "language",
+      "group": "settings",
+      "type": "select",
+      "required": false,
+      "secret": false,
+      "default": "fr",
+      "label": {
+        "fr": "Langue",
+        "en": "Language"
+      },
+      "choices": [
+        "fr",
+        "en"
+      ],
+      "choice_labels": {
+        "fr": {
+          "fr": "Français",
+          "en": "French"
+        },
+        "en": {
+          "fr": "Anglais",
+          "en": "English"
+        }
+      }
+    }
+  ]
+}

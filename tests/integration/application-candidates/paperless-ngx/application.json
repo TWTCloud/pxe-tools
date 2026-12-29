@@ -1,0 +1,79 @@
+{
+  "id": "paperless-ngx",
+  "name": "Paperless-ngx",
+  "description": {
+    "fr": "Numériser, classer et rechercher des documents",
+    "en": "Scan, organize and search documents"
+  },
+  "version": "3.6.3",
+  "previous_version": "3.6.2",
+  "images": {
+    "web": {
+      "3.6.3": "ghcr.io/paperless-ngx/paperless-ngx:3.6.3@sha256:51992fd0d2b070a52c55b389025ee13d80991f05828f3c07b360e15d6a58b517",
+      "3.6.2": "ghcr.io/paperless-ngx/paperless-ngx:3.6.2@sha256:c73251886e7a45378371a3995a8dd29868e2e0473b02caf8c1da40f24df52628"
+    },
+    "db": "postgres:18.7-trixie@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc",
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7",
+    "cache": "valkey/valkey:9.2.2-trixie@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d"
+  },
+  "recommended": {
+    "memory_mib": 4096,
+    "disk_gib": 20
+  },
+  "field_groups": {},
+  "fields": [
+    {
+      "name": "hostname",
+      "group": null,
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse de l’application",
+        "en": "Application address"
+      },
+      "help": {
+        "fr": "Cette adresse doit mener à la machine avant l’installation.",
+        "en": "This address must point to the machine before installation."
+      }
+    },
+    {
+      "name": "admin_login",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Identifiant de connexion",
+        "en": "Login name"
+      },
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$"
+    },
+    {
+      "name": "admin_name",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Nom de la première personne",
+        "en": "First administrator’s name"
+      }
+    },
+    {
+      "name": "admin_email",
+      "group": null,
+      "type": "email",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse e-mail de la première personne",
+        "en": "First administrator’s email"
+      }
+    }
+  ]
+}
