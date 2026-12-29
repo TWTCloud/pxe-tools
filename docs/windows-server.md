@@ -73,15 +73,20 @@ activez-le :
 4. Placez le disque en premier dans l'ordre de démarrage, puis démarrez Windows
    depuis ce disque.
 
-Toute réinstallation par le réseau demande de désactiver de nouveau Secure Boot.
+Avec iPXE, toute réinstallation par le réseau demande de désactiver de nouveau
+Secure Boot.
 
 ### Démarrer avec le chargeur de Microsoft (à l'essai)
 
 TWT Deploy peut aussi démarrer Windows sans shim, iPXE ni `wimboot`, à la manière
 de WDS : le micrologiciel ne charge que `bootmgfw.efi`, signé par l'autorité de
 Windows. Ce démarrage vise les machines qui n'acceptent que cette autorité, comme
-une VM Hyper-V avec le modèle `MicrosoftWindows`. **Il n'a encore été essayé sur
-aucune machine.**
+une VM Hyper-V avec le modèle `MicrosoftWindows`.
+
+Le parcours a réussi le 27 décembre 2026 avec Windows Server 2025 sur Hyper-V et
+Secure Boot actif, avec le DHCP de TWT Deploy et en proxy DHCP. Le
+[tableau des essais](#ce-qui-est-vérifié) indique pourquoi l'ACK après
+l'installation reste à observer et quel essai reste à faire sur matériel physique.
 
 Le réglage vaut pour toutes les installations de Windows du serveur :
 
