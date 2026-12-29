@@ -1,0 +1,62 @@
+{
+  "id": "gitea",
+  "name": "Gitea",
+  "description": {
+    "fr": "Dépôts Git et revue de code",
+    "en": "Git repositories and code review"
+  },
+  "version": "29.0.0",
+  "previous_version": "28.5.0",
+  "images": {
+    "web": {
+      "29.0.0": "gitea/gitea:29.0.0-rootless@sha256:a9ed3accc5aa651e795321b36a1f615785e32aee89fb33293412b765b14e6e64",
+      "28.5.0": "gitea/gitea:28.5.0-rootless@sha256:90653821ae0010ec43d8cc186521dc4a967f24c48b28cece3200468e5409da06"
+    },
+    "db": "postgres:17-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57",
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+  },
+  "recommended": {
+    "memory_mib": 2048,
+    "disk_gib": 10
+  },
+  "field_groups": {},
+  "fields": [
+    {
+      "name": "hostname",
+      "group": null,
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse de l’application",
+        "en": "Application address"
+      }
+    },
+    {
+      "name": "admin_login",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Identifiant de connexion",
+        "en": "Login name"
+      },
+      "pattern": "^[a-z0-9][a-z0-9_.-]{0,39}$"
+    },
+    {
+      "name": "admin_email",
+      "group": null,
+      "type": "email",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse e-mail d’administration",
+        "en": "Administrator email"
+      }
+    }
+  ]
+}
