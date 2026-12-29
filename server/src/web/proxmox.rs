@@ -7,8 +7,10 @@ use crate::{
     linux_install::{authority, Plan},
     pxe, setting,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use http_body_util::{BodyExt, Limited};
 use hyper::{body::Incoming, header, Method, Response, StatusCode};
+use ring::hmac;
 use rusqlite::{params, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::Value;
@@ -81,6 +83,10 @@ fn missing() -> Reply {
     plain(StatusCode::NOT_FOUND, "Installation Proxmox indisponible\n")
 }
 
+fn backup_completion_message(action: i64) -> String {
+    format!("twt-deploy/proxmox-backup/complete/{action}")
+}
+
 pub(super) async fn serve(
     site: &Site,
     path: &str,
@@ -96,7 +102,9 @@ pub(super) async fn serve(
     if !secure || !site.is_pxe_address(server) {
         return missing();
     }
-    let route = path.trim_start_matches(PREFIX);
+    let Some(route) = path.strip_prefix(PREFIX) else {
+        return missing();
+    };
     let (product, route) = route
         .strip_prefix("backup/")
         .map_or((Product::Ve, route), |route| (Product::Backup, route));
@@ -137,8 +145,9 @@ pub(super) async fn serve(
     };
     // The handlers execute short SQLite operations and read only media metadata.
     tokio::task::block_in_place(|| {
-        handle(site, product, route, peer, server, payload.as_ref()).unwrap_or_else(|error| {
-            eprintln!("Proxmox PXE: {error}");
+        handle(site, product, route, peer, server, payload.as_ref()).unwrap_or_else(|_| {
+            // Le chemin, le JSON et les erreurs sous-jacentes peuvent contenir des jetons.
+            eprintln!("Proxmox PXE : échec du traitement de la requête");
             plain(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Installation Proxmox indisponible\n",
@@ -165,25 +174,59 @@ fn handle(
     if setting(&db, "pxe_enabled")? != "on" || !site.pxe_peer(&db, server, IpAddr::V4(peer))? {
         return Ok(missing());
     }
-    if let (Some(action), Some(payload)) = (route.strip_prefix("complete/"), payload) {
-        let Some(action) = action.parse::<i64>().ok().filter(|id| *id > 0) else {
-            return Ok(missing());
+    if let (Some(completion), Some(payload)) = (route.strip_prefix("complete/"), payload) {
+        let (action_path, ve_token, signature) = match product {
+            Product::Ve => {
+                let Some(token) = payload["token"]
+                    .as_str()
+                    .filter(|token| install::valid_token(token))
+                else {
+                    return Ok(missing());
+                };
+                (completion, Some(token), None)
+            }
+            Product::Backup if payload.is_object() => {
+                let Some((action, tag)) = completion.split_once('/') else {
+                    return Ok(missing());
+                };
+                // Une signature HMAC-SHA256 occupe 43 caractères en base64url sans remplissage.
+                if tag.len() != 43 {
+                    return Ok(missing());
+                }
+                let Ok(signature) = URL_SAFE_NO_PAD.decode(tag) else {
+                    return Ok(missing());
+                };
+                (action, None, Some(signature))
+            }
+            Product::Backup => return Ok(missing()),
         };
-        let Some(token) = payload["token"]
-            .as_str()
-            .filter(|token| install::valid_token(token))
-        else {
+        let Some(action) = action_path.parse::<i64>().ok().filter(|id| *id > 0) else {
             return Ok(missing());
         };
         let target = db.query_row(
-            "SELECT m.mac,m.install_config_json FROM actions a JOIN machines m ON m.id=a.machine_id
-             WHERE a.id=?1 AND a.token=?2 AND a.type='install_only'",
-            params![action, token],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            "SELECT m.mac,m.install_config_json,a.token FROM actions a JOIN machines m ON m.id=a.machine_id
+             WHERE a.id=?1 AND (?2 IS NULL OR a.token=?2) AND a.type='install_only'",
+            params![action, ve_token],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
         ).optional()?;
-        let Some((mac, config)) = target else {
+        let Some((mac, config, token)) = target else {
             return Ok(missing());
         };
+        if let Some(signature) = signature {
+            if action.to_string() != action_path || !install::valid_token(&token) {
+                return Ok(missing());
+            }
+            let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
+            if hmac::verify(&key, backup_completion_message(action).as_bytes(), &signature).is_err() {
+                return Ok(missing());
+            }
+        }
         let snapshot: Value = serde_json::from_str(&config)?;
         let Ok(plan) = serde_json::from_value::<Plan>(snapshot["linux_deployment"].clone()) else {
             return Ok(missing());
@@ -201,7 +244,7 @@ fn handle(
             &mut db,
             true,
             &mac,
-            token,
+            &token,
             install::EndReport {
                 status: "success",
                 source: Some(IpAddr::V4(peer)),
@@ -313,7 +356,17 @@ fn handle(
         };
         let hook = format!("https://{authority}{PREFIX}{prefix}hook/{boot}/{key}");
         let complete = format!("https://{authority}{PREFIX}{prefix}complete/{action}");
-        let answer = answer(&plan, &hook, &complete, &pin, &token);
+        let (complete, auth_token) = match product {
+            Product::Ve => (complete, Some(token.as_str())),
+            Product::Backup => {
+                // Le webhook PBS 4.2 ne reconnaît que l’URL et l’empreinte TLS.
+                let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
+                let signature = hmac::sign(&key, backup_completion_message(action).as_bytes());
+                let tag = URL_SAFE_NO_PAD.encode(signature.as_ref());
+                (format!("{complete}/{tag}"), None)
+            }
+        };
+        let answer = answer(&plan, &hook, &complete, &pin, auth_token);
         if machine.status == "configured" {
             let id = install::start_row(&tx, &machine, Some(action))?;
             pxe::log_event(
@@ -346,7 +399,8 @@ fn text(content_type: &'static str, body: String) -> Result<Reply, ErrorBox> {
         .body(bytes(body))?)
 }
 
-fn answer(plan: &Plan, hook: &str, complete: &str, pin: &str, token: &str) -> String {
+fn answer(plan: &Plan, hook: &str, complete: &str, pin: &str, auth_token: Option<&str>) -> String {
+    let auth = auth_token.map_or_else(String::new, |token| format!("auth-token = {token:?}\n"));
     format!(
         r#"[global]
 keyboard = "fr"
@@ -368,8 +422,7 @@ filter-match = "any"
 [post-installation-webhook]
 url = {complete:?}
 cert-fingerprint = {pin:?}
-auth-token = {token:?}
-
+{auth}
 [first-boot]
 source = "from-url"
 ordering = "network-online"
@@ -498,8 +551,9 @@ mod tests {
                 "filter.ID_SERIAL_SHORT = \"{hex}\"\nfilter.ID_WWN_WITH_EXTENSION = \"0[Xx]{hex}\""
             )
         );
-        let answer = answer(&plan("", "DEMO-01"), "hook", "complete", "pin", "jeton");
+        let answer = answer(&plan("", "DEMO-01"), "hook", "complete", "pin", Some("jeton"));
         assert!(!answer.contains("DEVNAME") && !answer.contains("/dev/sda"), "{answer}");
+        assert!(answer.contains("cert-fingerprint = \"pin\"\nauth-token = \"jeton\"\n\n[first-boot]"));
     }
 
     #[test]
@@ -545,12 +599,15 @@ mod tests {
             "authority": format!("{server}:8443"), "pin": site.tls.pin(), "source_sha256": "c".repeat(64),
         }).to_string()).unwrap();
 
-        let request = async |method: &str, path: &str, body: &str, secure, headers: &str| {
+        let request_from = async |peer, method: &str, path: &str, body: &str, secure, headers: &str| {
             let port = if secure { 8443 } else { 8080 };
             let length = body.len();
-            send_request(&site, secure, (server, client), &format!(
+            send_request(&site, secure, (server, peer), &format!(
                 "{method} {path} HTTP/1.1\r\nHost: {server}:{port}\r\nConnection: close\r\nContent-Length: {length}\r\n{headers}\r\n{body}"
             )).await
+        };
+        let request = async |method: &str, path: &str, body: &str, secure, headers: &str| {
+            request_from(client, method, path, body, secure, headers).await
         };
         let grub = format!("/pxe/linux/auto/1/{key}/grub.cfg");
         let boot = request("GET", &grub, "", false, "").await;
@@ -559,16 +616,19 @@ mod tests {
             .body
             .contains("/netboot/proxmox-backup/4.2-1/amd64/source.iso"));
         let payload = json!({"network_interfaces": [{"mac": mac}]}).to_string();
-        let post = async |path: &str, body: &str| {
-            request(
-                "POST",
-                path,
-                body,
-                true,
-                "Content-Type: application/json\r\n",
-            )
-            .await
-        };
+        let json_headers = "Content-Type: application/json\r\n";
+        let post =
+            async |path: &str, body: &str| request("POST", path, body, true, json_headers).await;
+        let callback = "/pxe/proxmox/backup/complete/1";
+        let webhook = r#"{"product":{"product":"pbs"}}"#;
+        let secret = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
+        let early_tag = URL_SAFE_NO_PAD.encode(
+            hmac::sign(&secret, backup_completion_message(1).as_bytes()).as_ref(),
+        );
+        assert_eq!(
+            post(&format!("{callback}/{early_tag}"), webhook).await.status,
+            409
+        );
         assert_eq!(post("/pxe/proxmox/answer", &payload).await.status, 404);
         let answer = post("/pxe/proxmox/backup/answer", &payload).await;
         assert_eq!(answer.status, 200, "{}", answer.body);
@@ -577,9 +637,17 @@ mod tests {
             .body
             .contains("filter.ID_SERIAL_SHORT = \"[Dd][Ee][Mm][Oo]-01\""));
         assert!(!answer.body.contains("/dev/sda"));
+        assert!(!answer.body.contains("auth-token"));
+        assert!(!answer.body.contains(&token));
         let hook = format!("/pxe/proxmox/backup/hook/1/{key}");
         assert!(answer.body.contains(&hook));
-        assert!(answer.body.contains("/pxe/proxmox/backup/complete/1"));
+        let url_prefix = format!("url = \"https://{server}:8443{callback}/");
+        let tag = answer
+            .body
+            .lines()
+            .find_map(|line| line.strip_prefix(&url_prefix)?.strip_suffix('"'))
+            .unwrap();
+        let completion = format!("{callback}/{tag}");
         let script = request("GET", &hook, "", true, "").await;
         assert_eq!(script.status, 200, "{}", script.body);
         assert!(script.body.contains("proxmox-backup-proxy.service"));
@@ -590,22 +658,37 @@ mod tests {
                 && !script.body.contains("8006")
         );
 
-        let completion = json!({"token": token}).to_string();
-        assert_eq!(
-            post("/pxe/proxmox/complete/1", &completion).await.status,
-            404
-        );
-        assert_eq!(
-            post("/pxe/proxmox/backup/complete/1", &completion)
-                .await
-                .status,
-            200
-        );
         let query = "SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id=1 AND checkpoint=?1)";
         let seen = |checkpoint| {
             db.query_row(query, [checkpoint], |row| row.get::<_, bool>(0))
                 .unwrap()
         };
+        let ve_body = json!({"token": token}).to_string();
+        for (path, body) in [
+            ("/pxe/proxmox/complete/1".to_owned(), ve_body.as_str()),
+            (callback.to_owned(), ve_body.as_str()),
+            (format!("{callback}/{token}"), webhook),
+            (format!("{callback}/{}", "A".repeat(43)), webhook),
+            (format!("/pxe/proxmox/backup/complete/2/{tag}"), webhook),
+            (format!("/pxe/proxmox/backup/complete/01/{tag}"), webhook),
+            (completion.clone(), "[]"),
+        ] {
+            assert_eq!(post(&path, body).await.status, 404);
+        }
+        let foreign_peer = Ipv4Addr::new(192, 0, 2, 51);
+        assert_eq!(
+            request_from(foreign_peer, "POST", &completion, webhook, true, json_headers)
+                .await
+                .status,
+            404
+        );
+        assert_eq!(
+            request("POST", &completion, webhook, false, json_headers).await.status,
+            404
+        );
+        assert!(!seen("os_first_boot_expected"));
+        assert_eq!(post(&completion, webhook).await.status, 200);
+        assert_eq!(post(&completion, webhook).await.status, 200);
         assert!(seen("os_first_boot_expected"));
         assert!(!seen("os_first_boot"));
         let headers = format!("Authorization: Bearer {token}\r\n");
