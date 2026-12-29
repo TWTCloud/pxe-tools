@@ -183,6 +183,23 @@ async fn un_effacement_dit_ou_en_est_chaque_disque() {
     let running = get(&bench, ROOT, "/admin/api/actions/14").await;
     let percents: Vec<_> = shown(&running).iter().map(|disk| disk[2].clone()).collect();
     assert_eq!(percents, [json!(100), json!(85), json!(null)]);
+
+    let log = "[10:00:00] Disque /dev/sda (mode=full) : 0 MB
+[10:00:01] [BLOCKED] /dev/sda : taille illisible
+[10:00:02] [SKIP] /dev/sdb : block device introuvable
+[10:00:03] Disque /dev/sdd (mode=full) : 1000 MB
+[10:00:13]     full (/dev/sdd) : 500 / 1000 MB (50%)
+";
+    bench.database.open().execute("UPDATE wipes SET log=?1 WHERE id=2", [log]).unwrap();
+    let running = get(&bench, ROOT, "/admin/api/actions/14").await;
+    assert_eq!(
+        shown(&running),
+        [
+            json!(["/dev/sda", "Effacement complet", null]),
+            json!(["/dev/sdb", "Effacement rapide", null]),
+            json!(["/dev/sdc", "Effacement complet", 50]),
+        ]
+    );
 }
 
 #[tokio::test]
