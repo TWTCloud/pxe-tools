@@ -37,28 +37,29 @@ if ($request['action'] === 'check') {
     exit(0);
 }
 
-$db = new PDO('mysql:host=db;dbname=app;charset=utf8mb4', 'app', $request['db_password']);
-$db->beginTransaction();
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+$db = new mysqli('db', 'app', $request['db_password'], 'app');
+$db->set_charset('utf8mb4');
+$db->begin_transaction();
 $bootstrap = $request['action'] === 'bootstrap';
 $login = $bootstrap ? 'glpi' : $request['login'];
 // GLPI seeds profile 4 for the local administrator on the root entity.
-$lookup = $db->prepare('SELECT u.id FROM glpi_users u JOIN glpi_profiles_users p ON u.id = p.users_id
+$lookup = $db->execute_query('SELECT u.id FROM glpi_users u JOIN glpi_profiles_users p ON u.id = p.users_id
     WHERE u.name = ? AND u.authtype = 1 AND u.is_active = 1 AND u.is_deleted = 0
-    AND p.profiles_id = 4 AND p.entities_id = 0 FOR UPDATE');
-$lookup->execute([$login]);
-$id = $lookup->fetchColumn();
+    AND p.profiles_id = 4 AND p.entities_id = 0 FOR UPDATE', [$login]);
+$id = $lookup->fetch_column();
 if ($id === false) {
     throw new RuntimeException('Le compte administrateur local de GLPI est introuvable.');
 }
 
 $hash = Auth::getPasswordHash($request['password']);
-$db->prepare('UPDATE glpi_users SET password = ?, password_last_update = CURRENT_TIMESTAMP,
-    password_forget_token = NULL, password_forget_token_date = NULL WHERE id = ?')->execute([$hash, $id]);
+$db->execute_query('UPDATE glpi_users SET password = ?, password_last_update = CURRENT_TIMESTAMP,
+    password_forget_token = NULL, password_forget_token_date = NULL WHERE id = ?', [$hash, $id]);
 if ($bootstrap) {
-    $db->prepare('UPDATE glpi_users SET name = ?, realname = ?, language = ? WHERE id = ?')
-        ->execute([$request['login'], $request['name'], $request['language'], $id]);
-    $db->prepare('INSERT INTO glpi_useremails (users_id, is_default, email) VALUES (?, 1, ?)')
-        ->execute([$id, $request['email']]);
-    $db->exec("UPDATE glpi_users SET is_active = 0, password = '' WHERE name IN ('post-only', 'tech', 'normal')");
+    $db->execute_query('UPDATE glpi_users SET name = ?, realname = ?, language = ? WHERE id = ?',
+        [$request['login'], $request['name'], $request['language'], $id]);
+    $db->execute_query('INSERT INTO glpi_useremails (users_id, is_default, email) VALUES (?, 1, ?)',
+        [$id, $request['email']]);
+    $db->execute_query("UPDATE glpi_users SET is_active = 0, password = '' WHERE name IN ('post-only', 'tech', 'normal')");
 }
 $db->commit();
