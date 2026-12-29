@@ -80,9 +80,9 @@ disable_monitor() {
     if systemctl --root="${DPKG_ROOT:-/}" --quiet disable "$1" 2>/dev/null; then
         return 0
     fi
-    # Ubuntu fails disable for an absent unit, and list-unit-files fails when its
-    # pattern matches nothing: list every unit so that a failure stays a failure.
-    if files=$(systemctl --root="${DPKG_ROOT:-/}" --no-legend --no-pager list-unit-files 2>/dev/null) &&
+    # systemd 255 returns 1 for an empty list, including in an offline root.
+    if { files=$(systemctl --root="${DPKG_ROOT:-/}" --no-legend --no-pager list-unit-files 2>&1) ||
+         { [ "$?" -eq 1 ] && [ -z "$files" ]; }; } &&
        ! printf '%s\\n' "$files" | grep -q "^$1[[:space:]]"; then
         return 0
     fi
