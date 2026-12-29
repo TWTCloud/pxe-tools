@@ -55,6 +55,7 @@ pub(in crate::web) struct Model {
     email: Option<String>,
     ansible_role: Option<String>,
     ansible_extra_vars: Option<String>,
+    admin_user_pubkeys: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -380,27 +381,35 @@ fn detail(db: &Connection, id: i64, root: &Path, ansible: bool) -> Result<Reply,
         }
         media => media,
     };
-    json_reply(
-        StatusCode::OK,
-        json!({
-            "id": id.to_string(),
-            "name": saved.name,
-            "description": saved.description,
-            "method": method_of(&saved.family, &saved.variant, saved.guided),
-            "family": saved.family,
-            "editable": saved.variant != "proxmox-ve",
-            "version": saved.version,
-            "login": saved.login,
-            "has_password": saved.has_password,
-            "email": email,
-            "edition": edition,
-            "playbook": saved.role,
-            "ansible": ansible.then(|| json!({"role": saved.role, "vars": saved.vars})),
-            "git": {"configured": repository, "conflict": conflict.map(|job| job.to_string())},
-            "devices": saved.devices,
-            "media": media,
-        }),
-    )
+    let mut model = json!({
+        "id": id.to_string(),
+        "name": saved.name,
+        "description": saved.description,
+        "method": method_of(&saved.family, &saved.variant, saved.guided),
+        "family": saved.family,
+        "editable": saved.variant != "proxmox-ve",
+        "version": saved.version,
+        "login": saved.login,
+        "has_password": saved.has_password,
+        "email": email,
+        "edition": edition,
+        "playbook": saved.role,
+        "ansible": ansible.then(|| json!({"role": saved.role, "vars": saved.vars})),
+        "git": {"configured": repository, "conflict": conflict.map(|job| job.to_string())},
+        "devices": saved.devices,
+        "media": media,
+    });
+    if saved.variant == deployment_model::VARIANT && deployment_model::kickstart(&saved.family) {
+        let keys: String = db.query_row(
+            "SELECT COALESCE(admin_user_pubkeys,'') FROM presets WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        if pages::valid_model_field("admin_user_pubkeys", &keys) {
+            model["admin_user_pubkeys"] = json!(keys);
+        }
+    }
+    json_reply(StatusCode::OK, model)
 }
 
 /// Faux quand le système du modèle vient d’un média importé et qu’aucun ne convient plus.
@@ -439,6 +448,7 @@ fn native<'a>(family: &'a str, model: &'a Model) -> pages::Native<'a> {
         email: text(&model.email),
         role: model.ansible_role.as_deref(),
         extra: model.ansible_extra_vars.as_deref(),
+        keys: model.admin_user_pubkeys.as_deref(),
         regional: None,
     }
 }
@@ -453,6 +463,7 @@ fn create(path: &Path, root: &Path, model: &Model, ansible: bool) -> Result<Repl
             || model.description.is_some()
             || model.ansible_role.is_some()
             || model.ansible_extra_vars.is_some()
+            || model.admin_user_pubkeys.is_some()
         {
             return Ok(unreadable());
         }
@@ -499,7 +510,7 @@ fn update(
         }
         pages::store_native(path, Some(id), &native(&saved.family, model), root, ansible)?.map(|_| ())
     } else {
-        if model.version.is_some() || model.email.is_some() {
+        if model.version.is_some() || model.email.is_some() || model.admin_user_pubkeys.is_some() {
             return Ok(unreadable());
         }
         let password = text(&model.password);

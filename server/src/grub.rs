@@ -509,8 +509,26 @@ mod tests {
         let seed = String::from_utf8(response.into_reader().into_inner()).unwrap();
         assert!(seed.contains("partman/early_command"));
         assert!(seed.contains(&format!("'/dev/sda:{}'", STANDARD.encode("FIXTURE-A-ONLY"))));
-        assert_eq!(menu(&mut db, a, client_a).2, "discovery", "the disk is not marked bootable while the installer is running");
-        assert_eq!(crate::install::end(&mut db, true, a, &token, "success", false, None).unwrap().0, 200);
+        assert_eq!(
+            menu(&mut db, a, client_a).2,
+            "discovery",
+            "the disk is not marked bootable while the installer is running"
+        );
+        assert_eq!(
+            crate::install::end(
+                &mut db,
+                true,
+                a,
+                &token,
+                crate::install::EndReport {
+                    status: "success",
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .0,
+            200
+        );
         assert_eq!(menu(&mut db, a, client_a).2, "local");
         assert_eq!(menu(&mut db, b, client_b).2, "local");
     }

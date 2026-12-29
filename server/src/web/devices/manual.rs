@@ -13,7 +13,7 @@ use std::{collections::BTreeMap, fmt::Write};
 const RECIPE: &str = "partition_recipe";
 const WIPE_PREFIX: &str = "wipe_disk_";
 // La même limite que la recette d’un modèle.
-const RECIPE_LIMIT: usize = 24 * 1024;
+pub(super) const RECIPE_LIMIT: usize = 24 * 1024;
 
 #[derive(Default)]
 pub(super) struct Layout {

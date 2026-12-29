@@ -246,14 +246,52 @@ pub fn start(db: &mut Connection, local: bool, mac: &str) -> ApiResult {
     Ok((200, json!({"status":"ok","installation_id":id})))
 }
 
-pub fn end(
+#[derive(Default)]
+pub(crate) struct EndReport<'a> {
+    pub status: &'a str,
+    pub expect_first_boot: bool,
+    pub ssh_fingerprint: Option<&'a str>,
+    pub anaconda_log: Option<&'a str>,
+}
+
+fn clean_anaconda_log(log: &str) -> Option<String> {
+    if log.len() > 13 * 1024 {
+        return None;
+    }
+    let text: String = log
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    let safe = text
+        .lines()
+        .filter(|line| {
+            let line = line.to_ascii_lowercase();
+            ![
+                "passw",
+                "pwhash",
+                "rootpw",
+                "iscrypted",
+                "secret",
+                "token",
+                "credential",
+                "authorization",
+                "://",
+                "$",
+            ]
+            .iter()
+            .any(|marker| line.contains(marker))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!safe.trim().is_empty()).then_some(safe)
+}
+
+pub(crate) fn end(
     db: &mut Connection,
     client_allowed: bool,
     raw_mac: &str,
     token: &str,
-    status: &str,
-    expect_first_boot: bool,
-    ssh_fingerprint: Option<&str>,
+    report: EndReport<'_>,
 ) -> ApiResult {
     if normalize_mac(raw_mac).is_none() {
         return failure(400, "mac required");
@@ -277,7 +315,7 @@ pub fn end(
     let Some((id, _, prior_status)) = latest else {
         return failure(409, "no matching installation");
     };
-    let status = match status {
+    let status = match report.status {
         "failed" => "failed",
         "aborted" => "aborted",
         _ => "success",
@@ -304,10 +342,28 @@ pub fn end(
     } else {
         "failed"
     };
+    let diagnostic = report
+        .anaconda_log
+        .filter(|_| status == "failed")
+        .and_then(|log| {
+            let config: Value = serde_json::from_str(machine.config.as_deref()?).ok()?;
+            let source: crate::linux_install::Source =
+                serde_json::from_value(config["linux_deployment"]["source"].clone()).ok()?;
+            source
+                .kickstart()
+                .then(|| clean_anaconda_log(log))
+                .flatten()
+        });
     tx.execute(
         "UPDATE installations SET ended_at = CURRENT_TIMESTAMP, install_status = ?, ansible_status = ? WHERE id = ?",
         params![status, ansible_status, id],
     )?;
+    if let Some(log) = diagnostic {
+        tx.execute(
+            "UPDATE installations SET install_log=COALESCE(install_log,'')||?1 WHERE id=?2",
+            params![log, id],
+        )?;
+    }
     set_machine_status(&tx, machine.id, &machine.status, machine_status)?;
     if status == "success" {
         if tx.execute(
@@ -317,7 +373,7 @@ pub fn end(
             log_event(&tx, machine.id, "action", "Démarrage local : activé après installation PXE réussie", None, None)?;
             enqueue_menus(&tx)?;
         }
-        if expect_first_boot {
+        if report.expect_first_boot {
             log_event(
                 &tx,
                 machine.id,
@@ -327,7 +383,7 @@ pub fn end(
                 Some(action.id),
             )?;
         }
-        if let Some(fingerprint) = ssh_fingerprint.filter(|value| {
+        if let Some(fingerprint) = report.ssh_fingerprint.filter(|value| {
             value.strip_prefix("SHA256:").is_some_and(|digest| {
                 digest.len() == 43
                     && digest

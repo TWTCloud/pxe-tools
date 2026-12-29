@@ -197,7 +197,17 @@ fn handle(
         {
             return Ok(missing());
         }
-        let (status, _) = install::end(&mut db, true, &mac, token, "success", true, None)?;
+        let (status, _) = install::end(
+            &mut db,
+            true,
+            &mac,
+            token,
+            install::EndReport {
+                status: "success",
+                expect_first_boot: true,
+                ..Default::default()
+            },
+        )?;
         return Ok(plain(StatusCode::from_u16(status as u16)?, "Proxmox\n"));
     }
 
@@ -463,11 +473,13 @@ mod tests {
             disk: "/dev/sda".into(),
             serial: serial.into(),
             identity: identity.into(),
+            storage: None,
             hostname: "pve01.example.test".into(),
             login: "root".into(),
             password_hash: "empreinte".into(),
             proxmox_email: "admin@example.test".into(),
             regional: Default::default(),
+            admin_user_pubkeys: String::new(),
             ansible: None,
         };
         let serial = "[Dd][Ee][Mm][Oo]-01";

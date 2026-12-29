@@ -75,6 +75,11 @@ renvoie proprement aux pages du serveur (401, déconnexion).
 - [x] Capacités, espace libre et capacité RAID pendant la composition d’une recette, exemples posés sur les disques
       connus (`ui/debian-configurator.js`)
 - [x] Autres Linux : modèle facultatif, architecture, mot de passe confirmé (`devices/linux.rs`)
+- [x] Kickstart : langue, clavier, fuseau, clés SSH et journal Anaconda. Partitionnement simple,
+      LVM ou RAID 1 avec vérification des disques à effacer. Le serveur indique les images
+      compatibles avec Ansible et le refus d’un disque sans identifiant.
+- [x] Applications selon la compatibilité serveur. Fedora 43 à 45 permet de les choisir avec
+      les réglages Kickstart et le partitionnement manuel.
 - [x] Windows : édition, langue, clé de produit, règles Server, playbook (`devices/windows.rs`)
 - [x] Affectation Windows : suivi, retrait, unicité, expiration (`devices/windows.rs`)
 - [x] Groupée : revue par appareil, pré-effacement, réseau, résultats (`devices/bulk.rs`)
@@ -188,7 +193,8 @@ Rien n'a été essayé sur une vraie machine. ARM64 : Mac mini ; AMD64 : Hyper-V
 
 - Actions d'un appareil : redémarrage, arrêt, inventaire, récupération, réservation DHCP retirée.
 - Disques : test en lecture, test en écriture sur plusieurs disques, réparation d'un disque noté D, effacement.
-- Installations : Debian guidée, partitionnée à la main, carte par carte, groupée ; autre Linux ; Windows.
+- Installations : Debian guidée, partitionnée à la main, carte par carte et groupée.
+  Autres Linux, dont [Kickstart](../../plan-appareils-rpm.md), et Windows.
 - Après un échec : explication, journaux, reprise.
 
 ## Non vérifié

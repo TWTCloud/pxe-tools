@@ -1,11 +1,8 @@
-# AlmaLinux, Rocky Linux et Fedora sur les appareils
+# AlmaLinux, Rocky Linux, Fedora et les autres systèmes Kickstart sur les appareils
 
-Plan du 25 décembre 2026 sur `main` (`a2e45a6`). Il s'agit des systèmes installés
-par TWT Deploy. Le serveur TWT Deploy hébergé sur ces distributions fait l'objet d'un
-plan séparé (PR 439).
-
-Établi par lecture du code, des sources d'Anaconda et des index officiels. Rien n'a
-été installé ni essayé.
+Ce plan couvre les systèmes installés par TWT Deploy. Pour héberger le serveur sur
+ces distributions, consultez le [plan des systèmes serveurs](plan-systemes-serveurs.md).
+Les essais sur machine restent à faire.
 
 ## Point de départ
 
@@ -48,48 +45,74 @@ la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au b
 
 - Kickstart servi une fois l'installation choisie au menu, à l'adresse de l'appareil
   prévu, tant que l'installation n'est pas close.
-- `%pre` contrôle le démarrage UEFI, l'architecture, la carte réseau et le disque
-  (chemin, puis numéro de série ou WWID) avant le partitionnement. Un écart arrête tout, avec sa
-  raison dans les événements.
+- `%pre` contrôle le démarrage UEFI, l’architecture et la carte réseau. Il
+  retrouve chaque cible par son numéro de série ou son WWID, même si son nom a
+  changé. Sans identifiant, le disque doit rester seul, au même chemin et à la
+  même taille. RHEL 10 exige un numéro de série ou un WWID. Un disque amovible,
+  optique ou utilisé par le média est écarté.
+  Après tous les contrôles, `%pre` écrit la recette de stockage lue par
+  `%include`. Si un contrôle échoue, l’installation s’arrête et le suivi donne la raison.
 - `%pre` et `%post` signalent leur début et leur échec. `%onerror` signale les autres
-  erreurs : Anaconda ne l'exécute pas quand `%pre` échoue.
+  erreurs. Chaque signal d’échec peut joindre la fin des journaux Anaconda, stockage
+  et paquets. L’extrait est borné et les lignes susceptibles de contenir des secrets
+  sont écartées avant l’envoi. Sans extrait, le même signal suffit à clôturer l’installation.
 - Paquets : environnement minimal, ou `custom-environment` pour Fedora.
-- Langue, clavier et fuseau : choisis sur la fiche de l'appareil ou dans le modèle, sous les
+- Langue, clavier et fuseau : choisis dans l’assistant ou dans le modèle, sous les
   clés de la recette Debian (`localization.locale`, `localization.keymap`, `timezone.zone`).
-  Un champ vide, ou une recette plus ancienne, garde l'anglais, le clavier US et UTC.
+  Un champ vide garde la valeur du modèle. Par défaut, le système utilise l’anglais,
+  le clavier américain et UTC.
+- Clés SSH publiques : une par ligne pour le compte créé, avec reprise des clés du modèle
+  quand le champ est vide. Le Kickstart contient une directive `sshkey` par clé.
+- Ansible : le Kickstart prépare l’accès SSH du compte technique, sa clé publique,
+  Python et sudo pour un playbook ou une application. Le serveur attend le premier
+  démarrage et vérifie l’identité SSH du système installé avant d’exécuter Ansible.
 - Fixé : DHCP, un compte `wheel`, `root` verrouillé.
 
 ## Partitionnement
 
-| Recette | Ce lot |
+| Recette | Prise en charge |
 | --- | --- |
-| Un disque entier, LVM automatique, sans `/home` séparé | Prise en charge |
-| Disque identifié par son WWID (Hyper-V), ou seul disque sans identifiant | Prise en charge |
-| Identifiant en double, ou plusieurs disques sans identifiant | Refusée : le disque n'est pas proposé |
-| Démarrage BIOS | Refusée : UEFI demandé |
-| LVM ou partitions choisis, RAID, plusieurs disques, chiffrement | Non proposée |
+| Un disque entier, LVM automatique, sans `/home` séparé | Par défaut |
+| Un disque, LVM choisi ou partitions simples | `/boot` et `/boot/efi` sur le disque |
+| Deux disques, RAID 1 sans LVM | Une grappe pour `/` |
+| Deux disques, RAID 1 avec LVM | Une grappe pour `/boot` et une pour le groupe LVM |
+| Chiffrement, autres niveaux de RAID, disque de secours, conservation de partitions, démarrage BIOS | Refus à la programmation |
 
-Les modèles de partitionnement Debian ne sont jamais proposés pour ces systèmes. Leur
-traduction en `part`, `volgroup`, `logvol` et `raid` se fera recette par recette ; une
-recette non traduite sera refusée à la programmation, avant tout effacement.
+L’éditeur reprend les recettes et les contrôles de Debian. Il propose XFS par
+défaut, ainsi qu’ext4, l’espace d’échange et les partitions EFI. Les tailles
+fixes en Mo sont converties en Mio entiers pour Kickstart, avec arrondi
+inférieur. En RAID, la recette demande une partition EFI sur chaque disque
+et Anaconda installe le chargeur sur la première. Le démarrage sur le second
+disque seul reste à qualifier.
 
 ## Console
 
-- Formulaire inchangé. Les refus Secure Boot et processeur sont rendus par le serveur,
+- Le volet « Réglages régionaux », les clés SSH et le choix de playbook concernent
+  AlmaLinux, Rocky Linux, CentOS Stream, Fedora, Oracle Linux et Red Hat Enterprise Linux.
+  Le serveur indique les images compatibles avec Ansible. Le module et les droits
+  déterminent les choix disponibles. L’approbation des variables s’applique si elle
+  est activée. Le suivi propose le journal d’installation au même endroit que pour Debian.
+- Les refus Secure Boot et processeur sont rendus par le serveur,
   sous le champ « Image » : les deux consoles les affichent.
 - L'inventaire relève le niveau x86-64 du processeur. Un inventaire plus ancien ne
   bloque rien : le niveau est alors inconnu.
 - Le suivi nomme le système installé et ses propres étapes.
+- Dans l’assistant, « Partitionner à la main » ouvre les exemples compatibles
+  avec les disques de l’appareil. La vérification affiche les chemins,
+  identifiants et tailles des disques à effacer. Si une identité ou la recette
+  change, revenez vérifier le récapitulatif.
+- Pour Fedora 43 à 45, le serveur propose les [applications](plan-applications.md)
+  dans le même parcours que les réglages régionaux, les clés SSH et le partitionnement.
+  La vérification récapitule la sélection avant la programmation.
 
 ## Lots
 
 - [x] 1. AlmaLinux et Rocky Linux de bout en bout : les six constats ci-dessus. Les
   corrections communes profitent à Fedora, CentOS Stream et au Kickstart RHEL.
-- [ ] 2. Langue, clavier et fuseau : codés, à essayer. Restent les clés SSH, le journal
-  d'installation dans la console et ces trois champs dans la console React.
-- [ ] 3. Partitionnement : LVM choisi, puis RAID et plusieurs disques. Retrouver aussi le
-  disque par son numéro de série quand son nom a changé : aujourd'hui, l'installation s'arrête.
-- [ ] 4. Playbook Ansible après le premier démarrage, codé au lot 5 du [plan Applications](plan-applications.md), à essayer.
+- [x] 2. Langue, clavier, fuseau, clés SSH et journal d’échec dans la nouvelle console.
+- [x] 3. Disques retrouvés à l’installation, recettes Kickstart et vérification
+  dans la console.
+- [x] 4. Choix du playbook Ansible et préparation de son accès après le premier démarrage.
 - [ ] 5. Fedora : essais et particularités (version tous les six mois).
 
 ## À essayer
@@ -101,10 +124,32 @@ Hyper-V. Pas d'émulation.
    démarrage signalé, connexion SSH.
 2. AlmaLinux 9 et Rocky Linux 9, une architecture chacune.
 3. Démarrage réseau après l'installation : le menu lance le système installé.
-4. Numéro de série ou WWID modifié après la programmation : arrêt avant effacement, raison visible.
-5. Miroir coupé pendant l'installation : la console passe en échec.
-6. SELinux sur le système installé : `ausearch -m avc` ne montre aucun refus pour le
+4. Miroir coupé pendant l'installation : la console passe en échec.
+5. SELinux sur le système installé : `ausearch -m avc` ne montre aucun refus pour le
    signal de premier démarrage.
-7. AlmaLinux 8 arm64 : le noyau décompressé puis signé démarre.
-8. Français, clavier `fr(latin9)`, Europe/Paris : `localectl` et `timedatectl` donnent ces
+6. AlmaLinux 8 arm64 : le noyau décompressé puis signé démarre.
+7. Français, clavier `fr(latin9)`, Europe/Paris : `localectl` et `timedatectl` donnent ces
    valeurs sur le système installé, et la console locale écrit bien en AZERTY.
+8. Deux clés publiques : elles permettent chacune d’ouvrir une session SSH sur le compte créé.
+9. Échec de partitionnement, de téléchargement puis de finalisation : le suivi propose
+    un journal d’installation expurgé lorsque l’appareil peut l’envoyer.
+10. Playbook : la connexion du compte technique et la première tâche apparaissent après
+    le premier démarrage. Refaites le parcours avec « Installer sans Ansible ».
+11. Renumérotez ou permutez les disques après programmation, avec un disque témoin.
+    Vérifiez que seules les cibles par série ou WWID ont changé.
+12. Retirez ou dupliquez une identité. Pour un disque sans identifiant, changez
+    sa taille ou ajoutez un disque. Vérifiez le motif d’arrêt et la table de
+    partitions intacte sur chaque disque.
+13. Présentez tour à tour une cible amovible, un lecteur optique et un support
+    d’installation local. Vérifiez qu’aucun n’est effacé.
+14. Installez en automatique, en LVM choisi, puis en partitions simples sur
+    Enterprise Linux et Fedora. Contrôlez les montages, les tailles, les formats,
+    les groupes LVM et le premier démarrage sur disque.
+15. Avec deux cibles et un témoin, installez RAID 1, puis RAID 1 avec LVM.
+    Contrôlez les membres, les deux partitions EFI et le démarrage sur chacun
+    des disques seul. Refaites en retirant un membre avant le démarrage de
+    l’installateur. Les trois disques doivent rester intacts jusqu’à validation
+    des deux identités.
+16. Sur Fedora, programmez en une fois une langue, deux clés SSH, le disque, les
+    partitions et une application. Vérifiez la configuration du système et le
+    démarrage de l’installation de l’application après le premier démarrage.

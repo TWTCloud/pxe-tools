@@ -642,7 +642,8 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
             if offset > 3:
                 repo = RPM_REPOSITORIES[image.rsplit('-', 1)[0]][1]
                 assert f'url --url={repo}'.encode() in config and f'inst.repo={repo}'.encode() in chain
-            assert b'ignoredisk --only-use=vda\nclearpart --all --initlabel --drives=vda' in config
+            assert b'%include /tmp/twt-deploy-storage.ks' in config
+            assert b'ignoredisk --only-use=$disk1\nclearpart --all --initlabel --drives=$disk1' in config
             assert b'%pre --erroronfail' in config and serial.encode() in config
             environment = b'custom' if image.startswith('fedora-') else b'minimal'
             assert b'%packages\n@^' + environment + b'-environment\ncurl\n%end' in config

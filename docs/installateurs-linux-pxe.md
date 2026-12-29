@@ -75,15 +75,9 @@ restent à essayer sur amd64 et arm64.
 
 ## AlmaLinux, Rocky Linux, CentOS Stream et Fedora
 
-L’installation programmée efface un seul disque, en entier, et y crée un LVM
-automatique. Elle installe le système minimal avec une adresse DHCP, un compte
-administrateur du groupe `wheel` et `root` verrouillé. Le partitionnement choisi, le
-RAID et le démarrage BIOS ne sont pas proposés.
-
-La langue, le clavier et le fuseau horaire se choisissent sur la fiche de l’appareil ou
-dans le modèle, comme pour RHEL. Un nouveau formulaire propose le français, le clavier
-`fr(latin9)` et Europe/Paris. Un champ vide, ou un modèle créé avant ces choix, installe
-en anglais, avec le clavier américain et l’heure UTC.
+Par défaut, choisissez un disque entier. L’installation l’efface et crée
+un LVM automatique. Elle installe le système minimal avec une adresse DHCP,
+un compte administrateur du groupe `wheel` et `root` verrouillé.
 
 La programmation est refusée avant tout effacement dans deux cas :
 
@@ -94,6 +88,56 @@ La programmation est refusée avant tout effacement dans deux cas :
 
 Si le contrôle du disque ou l’installateur échoue, l’installation passe en échec
 dans la console et ses événements donnent la raison transmise par l’appareil.
+
+### Partitionnement des installations Kickstart
+
+Sur l’étape **Disque**, ouvrez **Partitionner à la main**. Vous pouvez choisir
+les tailles de vos volumes LVM, créer des partitions simples ou utiliser
+deux disques en RAID 1, avec ou sans LVM. Partez d’un exemple et vérifiez
+les disques et les tailles. XFS est proposé par défaut. Vous pouvez aussi
+choisir ext4 et créer un espace d’échange.
+
+Démarrez en UEFI. Prévoyez une partition EFI par disque. Avec RAID, le
+chargeur est installé sur la première. Le chiffrement, la conservation de
+partitions et les autres niveaux de RAID sont refusés à la programmation.
+
+Vérifiez les identifiants dans le récapitulatif et confirmez la liste des
+disques à effacer. Au démarrage, l’installateur retrouve chaque disque par
+son numéro de série ou son WWID. Si le disque a changé de nom, la recette
+utilise le nouveau nom. Sans identifiant, le disque doit rester seul,
+au même chemin et à la même taille, sauf pour RHEL 10 qui exige un identifiant.
+Si une identité manque ou apparaît plusieurs fois, l’installation s’arrête avant
+l’effacement.
+
+### Réglages des installations Kickstart
+
+Ces réglages s’appliquent à AlmaLinux, Rocky Linux, CentOS Stream, Fedora, Oracle
+Linux et Red Hat Enterprise Linux.
+
+Dans **Nom et réglages**, ouvrez **Réglages régionaux** pour choisir la langue,
+le clavier et le fuseau horaire. Vous pouvez saisir un fuseau comme `Europe/Paris`.
+Un champ vide garde la valeur du modèle. Sans valeur enregistrée, le système utilise
+l’anglais, le clavier américain et UTC.
+
+Dans **Clés SSH publiques**, collez une clé par ligne pour le compte créé. Laissez
+le champ vide pour reprendre celles du modèle. Vous pouvez enregistrer ces clés
+dans la fiche du modèle.
+
+Avec le droit d’exécuter Ansible et le module actif, ouvrez **Avancé : configuration
+Ansible**. Vous pouvez suivre le modèle, choisir un playbook et ses variables, ou
+installer sans Ansible. Renseignez la clé publique du module et assurez-vous que
+l’inventaire Ansible contient le nom de l’appareil. Le Kickstart prépare l’accès
+du compte technique. Le serveur attend le signal du premier démarrage du système
+installé avant de lancer sa configuration. Si l’approbation des variables
+est requise, relisez-les dans les réglages Ansible.
+
+Sur Fedora 43 à 45, l’étape **Applications** permet de choisir une application
+avec les mêmes réglages et le partitionnement choisi.
+
+En cas d’échec, ouvrez **Comprendre** sur la fiche, puis **Journal d’installation**
+dans le suivi. L’appareil peut y joindre un extrait des journaux d’Anaconda.
+L’extrait est limité aux dernières lignes utiles et filtré avant son envoi.
+L’installation passe en échec même si l’extrait est indisponible.
 
 ## Oracle Linux 9 et 10
 

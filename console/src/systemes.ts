@@ -42,3 +42,5 @@ export const famille = (id: Famille): FamilleSysteme =>
   FAMILLES.find((f) => f.id === id) ?? { id: "alpine", nom: "Alpine Linux", logo: alpine, usage: "", editeur: "Alpine", uefi: false };
 
 export const estProxmox = (id: string): boolean => id === "proxmox" || id === "proxmox-backup";
+
+export const utiliseKickstart = (id: string): boolean => ["almalinux", "rocky", "centos", "fedora", "oracle", "rhel"].includes(id);

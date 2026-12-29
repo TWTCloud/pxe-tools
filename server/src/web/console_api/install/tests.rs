@@ -386,6 +386,32 @@ async fn la_programmation_filtre_les_applications_pour_toutes_les_familles() {
                 "password": "un-mot-de-passe-de-test", "password_confirm": "un-mot-de-passe-de-test",
             }),
         };
+        if body.get("system").is_some() {
+            assert_eq!(
+                image["supports_ansible"],
+                family == "ubuntu" || crate::deployment_model::kickstart(family),
+                "{family}"
+            );
+            if let Some(message) = image["single_disk_unavailable"].as_str() {
+                let inventory: String = db
+                    .query_row("SELECT inventory_json FROM machines WHERE id=7", [], |row| row.get(0))
+                    .unwrap();
+                db.execute(
+                    "UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json(?1)) WHERE id=7",
+                    [r#"[{"name":"sda","size_bytes":64000000000,"identity":{"kind":"single","value":"64000000000","status":"valid"}}]"#],
+                )
+                .unwrap();
+                let request = with(body.clone(), "disk", json!("/dev/sda:64000000000"));
+                let reply = call(&bench, ROOT, "POST", "/devices/7/install/linux", &request).await;
+                assert_error(&reply, 409, "refused");
+                let error: Value = serde_json::from_str(&reply.body).unwrap();
+                assert_eq!(error["field"], "disk", "{family}: {error}");
+                assert_eq!(error["message"], message, "{family}");
+                db.execute("UPDATE machines SET inventory_json=?1 WHERE id=7", [inventory]).unwrap();
+            } else {
+                assert!(!matches!(family, "rhel" | "opensuse" | "sles" | "xcp-ng" | "proxmox" | "proxmox-backup"), "{family}");
+            }
+        }
         body["applications"] = json!([{
             "application": "docuseal", "facade": {"mode": "behind"},
             "settings": {"hostname": "signature.exemple.test", "admin_name": "Compte exemple",
@@ -799,5 +825,216 @@ async fn l_adresse_fixe_du_modele_est_ecrite_sur_le_systeme_installe() {
         );
         assert!(written.contains("printf 'nameserver %s\\n' 192.0.2.53 > /etc/resolv.conf"), "{written}");
         assert!(!written.contains("02:00:00:00:00:08"), "{written}");
+    }
+}
+
+#[tokio::test]
+async fn kickstart_review_lists_both_erased_disks_and_binds_their_identities() {
+    let bench = manual_bench();
+    let media = bench.fixture.0.join("media/rhel9").join("a".repeat(64));
+    std::fs::create_dir_all(&media).unwrap();
+    std::fs::write(
+        media.join(".pxe-media.json"),
+        r#"{"arch":"amd64","version":"9.6"}"#,
+    )
+    .unwrap();
+    let db = bench.database.open();
+    db.execute_batch(r#"UPDATE machines SET inventory_json=json_patch(inventory_json,
+        '{"inventory":{"boot_mode":"UEFI"},"boot_mac":"02:00:00:00:00:07","discovery_ip":"192.0.2.50"}')
+        WHERE id=7;"#).unwrap();
+    let disks = ["/dev/sda", "/dev/sdb"]
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            json!({
+                "path":path,"partitions":[
+                    {"id":format!("esp{i}"),"fs":"efi","mount":"/boot/efi","size_mb":650},
+                    {"id":format!("data{i}"),"fs":"raid-member","fill":true}
+                ]
+            })
+        })
+        .collect::<Vec<_>>();
+    let recipe = json!({
+        "target_disks":["/dev/sda","/dev/sdb"],
+        "disks": disks,
+        "raid_arrays":[{"name":"md0","level":1,"members":["data0","data1"]}]
+    });
+    let body = json!({
+        "system":"rhel", "image":format!("rhel9-{}", "a".repeat(64)), "hostname":"srv-demo",
+        "login":"exploitant", "preset":"", "partition_recipe":recipe.to_string()
+    });
+    let review_path = "/devices/7/partition-review";
+    let schedule_path = "/devices/7/install/partition";
+    let mut unsupported = recipe.clone();
+    unsupported["disks"][0]["partitions"][1]["encrypted"] = json!(true);
+    let refused = call(
+        &bench,
+        ROOT,
+        "POST",
+        review_path,
+        &with(
+            body.clone(),
+            "partition_recipe",
+            json!(unsupported.to_string()),
+        ),
+    )
+    .await;
+    assert_error(&refused, 422, "invalid_request");
+    assert_eq!(
+        serde_json::from_str::<Value>(&refused.body).unwrap()["field"],
+        "partition_recipe"
+    );
+    let review = accepted(&bench, "POST", review_path, body.clone(), 200).await;
+    assert_eq!(review["targets"][0]["path"], "/dev/sda");
+    assert_eq!(review["targets"][1]["path"], "/dev/sdb");
+    assert_eq!(review["bootloader"], "/dev/sda");
+    assert_eq!(review["password_required"], true);
+    assert_eq!(scheduled(&bench).0, "discovered");
+
+    let mut confirmation = body;
+    confirmation["review"] = review["fingerprint"].clone();
+    confirmation["confirm"] = json!(true);
+    confirmation["password"] = json!("phrase-de-demo");
+    confirmation["password_confirm"] = json!("phrase-de-demo");
+
+    db.execute_batch("UPDATE machines SET inventory_json=replace(inventory_json,'DEMO-02','DEMO-03') WHERE id=7;").unwrap();
+    let refused = call(&bench, ROOT, "POST", schedule_path, &confirmation).await;
+    assert_error(&refused, 409, "refused");
+    assert_eq!(
+        serde_json::from_str::<Value>(&refused.body).unwrap()["field"],
+        "partition_recipe"
+    );
+    assert_eq!(scheduled(&bench).0, "discovered");
+    db.execute_batch("UPDATE machines SET inventory_json=replace(inventory_json,'DEMO-03','DEMO-02') WHERE id=7;").unwrap();
+
+    accepted(&bench, "POST", schedule_path, confirmation, 201).await;
+    assert_eq!(scheduled(&bench), ("configured".to_owned(), None, 0));
+    let stored = plan(&bench);
+    assert_eq!(stored["linux_deployment"]["disk"], "/dev/sda");
+    assert_eq!(
+        stored["linux_deployment"]["storage"]["second"]["value"],
+        "DEMO-02"
+    );
+    assert_eq!(stored["linux_deployment"]["storage"]["recipe"], recipe);
+}
+
+#[tokio::test]
+async fn kickstart_fedora_combine_langue_cles_disque_partitions_et_application() {
+    let bench = manual_bench();
+    let db = bench.database.open();
+    db.execute_batch(
+        r#"UPDATE machines SET inventory_json=json_patch(inventory_json,
+           '{"inventory":{"boot_mode":"UEFI"},"boot_mac":"02:00:00:00:00:07","discovery_ip":"192.0.2.50"}')
+           WHERE id=7;
+           INSERT INTO settings(key,value) VALUES ('ansible_enabled','on'),
+             ('ansible_ssh_pubkey','ssh-ed25519 CCCC');"#,
+    )
+    .unwrap();
+    let recipe = json!({
+        "target_disks": ["/dev/sdb"],
+        "disks": [{"path": "/dev/sdb", "partitions": [
+            {"id":"efi", "fs":"efi", "mount":"/boot/efi", "size_mb":650},
+            {"id":"boot", "fs":"xfs", "mount":"/boot", "size_mb":1000},
+            {"id":"root", "fs":"xfs", "mount":"/", "fill":true}
+        ]}]
+    });
+    let keys = "ssh-ed25519 AAAA\nssh-rsa BBBB";
+    for version in ["43", "44", "45"] {
+        db.execute(
+            "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+             VALUES('fedora',?1,?1,'amd64','direct',1,'downloaded')",
+            [version],
+        )
+        .unwrap();
+        let media = bench
+            .http_root()
+            .join(format!("netboot/fedora/{version}/amd64"));
+        std::fs::create_dir_all(&media).unwrap();
+        for file in ["linux", "initrd.gz"] {
+            std::fs::write(media.join(file), b"x").unwrap();
+        }
+        let repo = crate::catalog::rpm_repository("fedora", version, "amd64").unwrap();
+        let digest = "a".repeat(64);
+        std::fs::write(
+            media.join(".rpm-verified"),
+            format!(
+                "{repo}\n{digest}  images/pxeboot/vmlinuz\n{digest}  images/pxeboot/initrd.img\n"
+            ),
+        )
+        .unwrap();
+
+        let options = get(&bench, ROOT, "/admin/api/devices/7/install-options").await;
+        let image_id = format!("fedora-{version}");
+        let image = options["linux"]["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|image| image["id"] == image_id)
+            .unwrap();
+        assert_eq!(image.get("applications_unavailable"), Some(&Value::Null));
+        assert_eq!(image["supports_ansible"], true);
+
+        let mut body = json!({
+            "system": "fedora", "image": image_id, "hostname": "srv-demo",
+            "login": "exploitant", "locale": "fr_FR.UTF-8", "admin_user_pubkeys": keys,
+            "partition_recipe": recipe.to_string(),
+            "applications": [{
+                "application": "docuseal", "facade": {"mode": "behind"},
+                "settings": {"hostname": "signature.exemple.test", "admin_name": "Compte exemple",
+                             "admin_email": "exemple@exemple.test", "company": "Société exemple"}
+            }]
+        });
+        let review = accepted(
+            &bench,
+            "POST",
+            "/devices/7/partition-review",
+            body.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(review["targets"].as_array().unwrap().len(), 1);
+        assert_eq!(review["targets"][0]["path"], "/dev/sdb");
+        assert_eq!(review["targets"][0]["serial"], "DEMO-02");
+        body["review"] = review["fingerprint"].clone();
+        body["confirm"] = json!(true);
+        body["password"] = json!("phrase-de-demo");
+        body["password_confirm"] = json!("phrase-de-demo");
+
+        let operation = accepted(&bench, "POST", "/devices/7/install/partition", body, 201).await;
+        let stored = plan(&bench);
+        let linux = &stored["linux_deployment"];
+        assert_eq!(linux["disk"], "/dev/sdb");
+        assert_eq!(linux["storage"]["recipe"], recipe);
+        assert_eq!(linux["admin_user_pubkeys"], keys);
+        assert_eq!(linux["ansible"]["user"], "ansible");
+        let answer = serde_json::from_value::<crate::linux_install::Plan>(linux.clone())
+            .unwrap()
+            .configuration(
+                "02:00:00:00:00:07",
+                &digest,
+                "192.0.2.1".parse().unwrap(),
+                80,
+                version,
+            )
+            .unwrap();
+        assert!(answer.contains("lang fr_FR.UTF-8\n"));
+        assert!(answer.contains("sshkey --username=exploitant \"ssh-ed25519 AAAA\"\n"));
+        assert!(answer.contains("sshkey --username=exploitant \"ssh-rsa BBBB\"\n"));
+        assert!(answer.contains("%include /tmp/twt-deploy-storage.ks"));
+
+        let (action, application, status): (i64, String, String) = db
+            .query_row(
+                "SELECT machine_action_id, application, status FROM application_installs
+             WHERE machine_id=7 ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(operation["action_id"], action.to_string());
+        assert_eq!(application, "docuseal");
+        assert_eq!(status, "pending");
+        installed(&bench);
+        db.execute("DELETE FROM application_installs WHERE machine_id=7", [])
+            .unwrap();
     }
 }

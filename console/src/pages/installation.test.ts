@@ -48,7 +48,7 @@ test("un_disque_que_le_moteur_ne_vise_pas_est_refuse", () => {
   expect(disquesDe([{ ...DISQUE, path: "/dev/sda" }], { ...OPTIONS, tested_disks: [] }, DEBIAN)[0]!.refus).toContain("test");
 });
 
-const systeme = (type: "linux" | "windows", famille: string) => ({ ...DEBIAN, type, famille }) as unknown as Systeme;
+const systeme = (type: "linux" | "windows", famille: string) => ({ ...DEBIAN, type, famille, image: { ...options.debian.images[0]!, single_disk_unavailable: famille === "proxmox" ? "Proxmox VE demande un disque avec un numéro de série ou un WWID." : null } }) as unknown as Systeme;
 const refusDuDisque = (kind: "serial" | "wwid" | "single", value: string, pour: Systeme) => {
   const disque = { ...DISQUE, path: "/dev/sda", serial: kind === "serial" ? value : null, identity: { kind, value, status: "valid" as const } };
   return disquesDe([disque], { ...OPTIONS, disks: [`/dev/sda:${value}`] }, pour)[0]!.refus;
@@ -72,8 +72,8 @@ test("un_disque_que_l_installateur_ne_reconnaitrait_pas_reste_refuse", () => {
 });
 
 test("proxmox_backup_demande_un_disque_identifie_et_le_compte_root", () => {
-  const image = { id: "proxmox-backup-4.2-1", family: "proxmox-backup", version: "4.2-1" } as const;
-  const pbs = systemesDe({ ...OPTIONS, linux: { images: [image], models: [] } }).find((s) => s.famille === image.family)!;
+  const image = { id: "proxmox-backup-4.2-1", family: "proxmox-backup", version: "4.2-1", single_disk_unavailable: "Proxmox Backup Server demande un disque avec un numéro de série ou un WWID." } as const;
+  const pbs = systemesDe({ ...OPTIONS, linux: { ...OPTIONS.linux!, images: [image], models: [] } }).find((s) => s.famille === image.family)!;
   expect(pbs.nom).toBe("Proxmox Backup Server 4.2-1");
   expect(refusDuDisque("single", "64000000000", pbs)).toContain("Proxmox Backup Server");
   expect(refusDuDisque("wwid", "NAA.60022480112233445566778899AABBCC", pbs)).toBeUndefined();
@@ -91,8 +91,8 @@ test("proxmox_backup_demande_un_disque_identifie_et_le_compte_root", () => {
 });
 
 test("XCP-ng demande un disque identifié et un mot de passe root", () => {
-  const image = { id: "xcp-ng-8.3", family: "xcp-ng", version: "8.3" } as const;
-  const xcp = systemesDe({ ...OPTIONS, linux: { images: [image], models: [] } }).find((s) => s.famille === image.family)!;
+  const image = { id: "xcp-ng-8.3", family: "xcp-ng", version: "8.3", single_disk_unavailable: "XCP-ng demande un disque avec un numéro de série ou un WWID." } as const;
+  const xcp = systemesDe({ ...OPTIONS, linux: { ...OPTIONS.linux!, images: [image], models: [] } }).find((s) => s.famille === image.family)!;
   expect(xcp.nom).toBe("XCP-ng 8.3");
   expect(refusDuDisque("single", "64000000000", xcp)).toContain("XCP-ng");
   expect(refusDuDisque("serial", "DEMO-01", xcp)).toBeUndefined();
@@ -107,6 +107,36 @@ test("XCP-ng demande un disque identifié et un mot de passe root", () => {
       confirm: true, password: "phrase-de-test", password_confirm: "phrase-de-test",
     },
   });
+});
+
+test("les choix manuels de Kickstart remplacent le modèle champ par champ", () => {
+  for (const famille of ["almalinux", "rocky", "fedora", "centos", "oracle", "rhel"]) {
+    const systemeLinux = systeme("linux", famille);
+    if (systemeLinux.type !== "linux") throw new Error(famille);
+    systemeLinux.image = { id: famille, family: systemeLinux.famille, version: "9", supports_ansible: true };
+    const saisie = { ...choix(), systeme: systemeLinux };
+    const demande = () => demandeDe(saisie, "d", { enTest: false, redemarrer: false }).corps;
+    expect(demande()).toEqual({ system: famille, image: famille, disk: "d", hostname: "srv-demo", preset: "1", confirm: true });
+    Object.assign(saisie.reglages, { langue: "fr_FR.UTF-8", clavier: "fr(latin9)", fuseau: " Europe/Paris ", cles: "ssh-ed25519 AAAA\nssh-rsa BBBB", ansible: "override", playbook: "serveur" });
+    expect(erreursDe(saisie)).toEqual({});
+    expect(demande()).toMatchObject({
+      locale: "fr_FR.UTF-8", keymap: "fr(latin9)", zone: "Europe/Paris",
+      admin_user_pubkeys: "ssh-ed25519 AAAA\nssh-rsa BBBB", ansible_mode: "override", ansible_role: "serveur",
+    });
+    saisie.reglages.cles = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----";
+    expect(erreursDe(saisie).cles).toBe("Indiquez une clé SSH publique par ligne.");
+  }
+});
+
+test("les champs Kickstart ne sont pas envoyés aux autres installateurs Linux", () => {
+  for (const famille of ["opensuse", "sles", "ubuntu", "proxmox", "proxmox-backup", "xcp-ng"]) {
+    const systemeLinux = systeme("linux", famille);
+    if (systemeLinux.type !== "linux") throw new Error(famille);
+    systemeLinux.image = { id: famille, family: systemeLinux.famille, version: "9", supports_ansible: famille === "ubuntu" };
+    const saisie = { ...choix({ langue: "fr_FR.UTF-8", clavier: "fr(latin9)", fuseau: "UTC", cles: "ssh-ed25519 AAAA", ansible: "off" }), systeme: systemeLinux };
+    expect(demandeDe(saisie, "d", { enTest: false, redemarrer: false }).corps)
+      .toEqual({ system: famille, image: famille, disk: "d", hostname: "srv-demo", preset: "1", confirm: true, ...(famille === "ubuntu" ? { ansible_mode: "off" } : {}) });
+  }
 });
 
 test("un_modele_sans_image_de_sa_version_se_remplace_avec_accord", () => {
@@ -160,7 +190,7 @@ test("agama_demande_un_disque_identifie", () => {
     { ...DISQUE, path: "/dev/sdb" },
   ];
   for (const id of ["opensuse", "sles"] as const) {
-    const systeme: Systeme = { type: "linux", cle: id, famille: id, nom: id, image: { id, family: id, version: "16.0" } };
+    const systeme: Systeme = { type: "linux", cle: id, famille: id, nom: id, image: { id, family: id, version: "16.0", single_disk_unavailable: "Choisissez un disque avec un numéro de série ou un WWID." } };
     const [seul, serie] = disquesDe(disks, options, systeme);
     expect(seul?.refus).toContain("numéro de série ou un WWID");
     expect(serie?.refus).toBeUndefined();
@@ -169,23 +199,24 @@ test("agama_demande_un_disque_identifie", () => {
 
 test("Red Hat 10 demande un disque identifié", () => {
   for (const version of ["9.9", "10.3"]) {
-    const rhel: Systeme = { type: "linux", cle: version, famille: "rhel", nom: `Red Hat ${version}`, image: { id: version, family: "rhel", version } };
+    const message = version === "10.3" ? "Red Hat Enterprise Linux 10 demande un disque avec un numéro de série ou un WWID." : null;
+    const rhel: Systeme = { type: "linux", cle: version, famille: "rhel", nom: `Red Hat ${version}`, image: { id: version, family: "rhel", version, single_disk_unavailable: message } };
     const refus = refusDuDisque("single", "64000000000", rhel);
-    if (version === "10.3") expect(refus).toContain("numéro de série ou un WWID");
-    else expect(refus).toBeUndefined();
+    expect(refus).toBe(message ?? undefined);
   }
 });
 
-test("seuls Ubuntu et les systèmes Kickstart transmettent le choix Ansible dans la demande Linux", () => {
+test("la demande Linux transmet le choix Ansible selon la capacité de l’image", () => {
   for (const famille of ["ubuntu", "fedora", "rocky", "oracle", "rhel", "proxmox", "proxmox-backup", "opensuse", "sles", "xcp-ng"] as const) {
+    const supports_ansible = ["ubuntu", "fedora", "rocky", "oracle", "rhel"].includes(famille);
     const systeme = {
       type: "linux", famille, cle: famille, nom: famille,
-      image: { id: famille, family: famille, version: "exemple" },
+      image: { id: famille, family: famille, version: "exemple", supports_ansible },
     } as const;
     const reglages = { ...reglagesInitiaux("srv-exemple", []), ansible: "override", playbook: "site" } as const;
     const demande = demandeDe({ systeme, reglages, modele: undefined }, "/dev/sda:DEMO", { enTest: false, redemarrer: false });
     expect(demande.corps).toMatchObject({ system: famille });
-    if (["ubuntu", "fedora", "rocky", "oracle", "rhel"].includes(famille)) {
+    if (supports_ansible) {
       expect(demande.corps).toMatchObject({ ansible_mode: "override", ansible_role: "site" });
     } else {
       expect(demande.corps).not.toHaveProperty("ansible_role");

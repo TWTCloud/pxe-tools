@@ -40,9 +40,9 @@ Aucun essai sur une machine physique n'est encore consigné.
 | Fonction | Debian | Autres Linux |
 | --- | --- | --- |
 | Démarrage BIOS | Oui | Non, UEFI demandé |
-| Choix des partitions, RAID | Oui | Non, un disque entier |
+| Choix des partitions, RAID | Oui | Kickstart en UEFI, avec RAID 1 sur deux disques |
 | Plusieurs machines à la fois | Oui | Non |
-| Playbook Ansible après l'installation | Oui, comme Windows Server | Non |
+| Playbook Ansible après l'installation | Oui, comme Windows Server | Oui pour Kickstart |
 
 Pour AlmaLinux, Rocky Linux, CentOS Stream et Fedora, cet écart se réduit avec les lots 2 à 4 de
 [leur plan](plan-appareils-rpm.md). Ubuntu et Proxmox VE n'ont pas encore de lot pour cela.

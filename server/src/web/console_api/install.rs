@@ -33,7 +33,7 @@ pub(in crate::web) enum Route {
     Assignment(i64),
     Debian(i64, Option<(Vec<u8>, Vec<Application>)>),
     /// La vérification puis la confirmation d’un partitionnement manuel.
-    Review(i64, Option<Vec<u8>>),
+    Review(i64, Option<(Vec<u8>, Vec<Application>)>),
     Partition(i64, Option<(Vec<u8>, Vec<Application>)>),
     Model(i64),
     SaveModel(i64, Option<NewModel>),
@@ -125,6 +125,11 @@ fn with_applications(body: &Value) -> Option<(Vec<u8>, Vec<Application>)> {
     Some((form(&fields)?, applications))
 }
 
+fn kickstart(form: &[u8]) -> bool {
+    form_urlencoded::parse(form)
+        .any(|(key, value)| key == "system" && crate::deployment_model::kickstart(&value))
+}
+
 impl Route {
     /// `None` : l’adresse n’est pas une adresse d’installation.
     pub(super) fn find(
@@ -150,7 +155,10 @@ impl Route {
                 (Method::POST, route)
             }
             ["devices", id, "partition-review"] => {
-                (Method::POST, Self::Review(device(id)?, form(body)))
+                let request = form(body)
+                    .map(|form| (form, Vec::new()))
+                    .or_else(|| with_applications(body).filter(|(form, _)| kickstart(form)));
+                (Method::POST, Self::Review(device(id)?, request))
             }
             ["devices", id, "model"] if readable => (Method::GET, Self::Model(device(id)?)),
             ["devices", id, "model"] => (Method::POST, Self::SaveModel(device(id)?, read(body))),
@@ -237,13 +245,38 @@ impl Route {
                 let attach = |tx: &rusqlite::Transaction<'_>, action| attach(tx, *id, action, selections);
                 let outcome = if matches!(self, Self::Debian(..)) {
                     scheduling::debian(path, *id, form, username, can_ansible, !selections.is_empty(), attach)?
+                } else if kickstart(form) {
+                    linux::schedule_with(
+                        path,
+                        *id,
+                        (&library.root, &library.repositories),
+                        form,
+                        username,
+                        Some((can_ansible, !selections.is_empty())),
+                        attach,
+                    )?
                 } else {
                     scheduling::partition(path, *id, form, username, can_ansible, !selections.is_empty(), attach)?
                 };
                 programmed(db, *id, outcome)
             }
-            Self::Review(id, Some(form)) => {
-                match scheduling::partition_review(path, *id, form, can_ansible)? {
+            Self::Review(id, Some((form, selections))) => {
+                if !selections.is_empty() && !account.allows(Permission::ApplicationsWrite) {
+                    return Ok(crate::web::access::denied());
+                }
+                let review = if kickstart(form) {
+                    linux::partition_review(
+                        path,
+                        *id,
+                        (&library.root, &library.repositories),
+                        form,
+                        can_ansible,
+                        !selections.is_empty(),
+                    )?
+                } else {
+                    scheduling::partition_review(path, *id, form, can_ansible)?
+                };
+                match review {
                     Ok(review) => json_reply(StatusCode::OK, review),
                     Err(refusal) => Ok(refused(&scheduling::explain(db, *id, refusal)?)),
                 }

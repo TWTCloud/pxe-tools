@@ -1,7 +1,7 @@
 /** Ce que chaque famille de modèle demande, et ce qui part au serveur. */
 import { familleImage } from "../api/systemes-prets.ts";
 import type { FicheModele, SaisieModele } from "../api/types.ts";
-import { estProxmox, famille } from "../systemes.ts";
+import { estProxmox, famille, utiliseKickstart } from "../systemes.ts";
 import type { Famille } from "../api/types.ts";
 
 export const familleModele = (id: string): Famille => (id === "windows" ? "windows" : familleImage(id));
@@ -22,9 +22,10 @@ export interface Saisie {
   mdp2: string;
   playbook: string;
   variables: string;
+  cles: string;
 }
 
-export const SAISIE_VIDE: Saisie = { nom: "", description: "", famille: "debian", version: "", compte: "", courriel: "", mdp: "", mdp2: "", playbook: "", variables: "" };
+export const SAISIE_VIDE: Saisie = { nom: "", description: "", famille: "debian", version: "", compte: "", courriel: "", mdp: "", mdp2: "", playbook: "", variables: "", cles: "" };
 
 export const saisieDe = (f: FicheModele): Saisie => ({
   ...SAISIE_VIDE,
@@ -36,6 +37,7 @@ export const saisieDe = (f: FicheModele): Saisie => ({
   courriel: f.email,
   playbook: f.ansible?.role ?? "",
   variables: f.ansible?.vars ?? "",
+  cles: f.admin_user_pubkeys ?? "",
 });
 
 export const debian = (f: Pick<FicheModele, "method">): boolean => f.method !== "winpe" && f.method !== "automatic";
@@ -59,7 +61,8 @@ export function modification(s: Saisie, f: FicheModele, editionServeur: boolean)
     return { name, version: s.version, ...(playbook ? (editionServeur ? ansible : { ansible_role: "", ansible_extra_vars: "" }) : {}) };
   }
   if (estProxmox(f.family)) return { name, version: s.version.trim(), email: s.courriel.trim(), ...motDePasse };
-  return { name, version: s.version.trim(), login: s.compte.trim(), ...motDePasse };
+  return { name, version: s.version.trim(), login: s.compte.trim(), ...motDePasse,
+    ...(utiliseKickstart(f.family) ? { admin_user_pubkeys: s.cles, ...ansible } : {}) };
 }
 
 /** Ce que l’écran refuse avant l’envoi ; le reste vient du serveur, avec son champ. */

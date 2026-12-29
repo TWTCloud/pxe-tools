@@ -1324,8 +1324,9 @@ mod tests {
                 )
                 .unwrap();
             assert!(kickstart.contains(&format!("url --url={url}/repo/")));
-            assert!(kickstart.contains("ignoredisk --only-use=sda"));
-            assert!(kickstart.contains("clearpart --all --initlabel --drives=sda"));
+            assert!(kickstart.contains("%include /tmp/twt-deploy-storage.ks"));
+            assert!(kickstart.contains("ignoredisk --only-use=$disk1"));
+            assert!(kickstart.contains("clearpart --all --initlabel --drives=$disk1"));
             assert!(kickstart.contains("DEMO-01"));
             assert!(kickstart.contains("first_boot"));
             fs::remove_file(tree.join("boot/images/install.img")).unwrap();

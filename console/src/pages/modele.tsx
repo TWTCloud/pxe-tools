@@ -20,6 +20,7 @@ import { ecrireRecette, ecrireReseau, lirePlan, lireRecette, lireReseau, type Pl
 import { EditeurReseau } from "../modeles/reseau.tsx";
 import { confirmation, debian, familleModele, modification, nomFamille, saisieDe, type Saisie } from "../modeles/saisie.ts";
 import { lien } from "../route.ts";
+import { utiliseKickstart } from "../systemes.ts";
 
 const PLANS: Record<Plan, string> = {
   partition_recipe: "Disques, partitions, LVM et RAID",
@@ -175,7 +176,8 @@ function Contenu({ fiche, choix, reglages, section }: { fiche: FicheModele; choi
 }
 
 function General({ fiche, choix, v, changer, refus, editionServeur }: { fiche: FicheModele; choix: ChoixModeles; v: Saisie; changer: (c: Partial<Saisie>) => void; refus: Refus; editionServeur: boolean }) {
-  const playbook = choix.ansible && fiche.ansible && (debian(fiche) || (fiche.family === "windows" && editionServeur));
+  const kickstart = utiliseKickstart(fiche.family);
+  const playbook = choix.ansible && fiche.ansible && (debian(fiche) || kickstart || (fiche.family === "windows" && editionServeur));
   return (
     <LayerCard>
       <LayerCard.Primary className="p-4">
@@ -184,6 +186,8 @@ function General({ fiche, choix, v, changer, refus, editionServeur }: { fiche: F
           {debian(fiche) && <Input label="Description (facultatif)" maxLength={5000} value={v.description} onChange={(e) => changer({ description: e.target.value })} {...(refus.description ? enErreur(refus.description) : { description: "Pour vous y retrouver. Elle ne change rien à l’installation." })} />}
           {!debian(fiche) && <ChampVersion v={v} changer={changer} refus={refus} choix={choix} creation={false} edition={fiche.edition} />}
           <ChampsAcces v={v} changer={changer} refus={refus} garde={fiche.has_password} />
+          {kickstart && <InputArea label="Clés SSH publiques" className="font-mono" rows={3} maxLength={8192} value={v.cles}
+            onChange={(e) => changer({ cles: e.target.value })} spellCheck={false} description="Une clé par ligne." {...enErreur(refus.admin_user_pubkeys)} />}
           {playbook && choix.ansible && <ChampsPlaybook v={v} changer={changer} refus={refus} ansible={choix.ansible} />}
         </div>
       </LayerCard.Primary>

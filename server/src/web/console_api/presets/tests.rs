@@ -78,6 +78,44 @@ async fn aucun_secret_dans_un_modele() {
 }
 
 #[tokio::test]
+async fn un_modele_rpm_garde_ses_cles_et_son_playbook() {
+    let bench = bench();
+    let reply = send(
+        &bench,
+        ROOT,
+        "POST",
+        "/admin/api/presets",
+        r#"{
+        "family":"rocky","name":"Serveur Rocky","version":"9","login":"admin",
+        "password":"phrase-de-demo","admin_user_pubkeys":"ssh-ed25519 AAAA","ansible_role":"serveur"
+    }"#,
+    )
+    .await;
+    let model = answered(&reply, 201);
+    let path = format!("/admin/api/presets/{}", model["id"].as_str().unwrap());
+    let model = get(&bench, ROOT, &path).await;
+    assert_eq!(model["admin_user_pubkeys"], "ssh-ed25519 AAAA");
+    assert_eq!(model["ansible"]["role"], "serveur");
+    let reply = send(&bench, ROOT, "PUT", &path, r#"{
+        "name":"Serveur Rocky","version":"9","login":"admin","admin_user_pubkeys":"-----BEGIN OPENSSH PRIVATE KEY-----"
+    }"#).await;
+    assert_field(&reply, "admin_user_pubkeys");
+    let reply = send(
+        &bench,
+        ROOT,
+        "PUT",
+        &path,
+        r#"{"name":"Rocky","version":"9","login":"admin"}"#,
+    )
+    .await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        get(&bench, ROOT, &path).await["admin_user_pubkeys"],
+        "ssh-ed25519 AAAA"
+    );
+}
+
+#[tokio::test]
 async fn un_modele_utilise_ne_se_supprime_pas() {
     let bench = bench();
     let used = send(&bench, ROOT, "DELETE", "/admin/api/presets/1", "{}").await;

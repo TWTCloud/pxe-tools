@@ -36,6 +36,10 @@ installation complète n’est consignée.
 - Debian s’installe en mode BIOS ou UEFI. Les autres systèmes demandent un
   client en mode UEFI. Pour Proxmox VE et Proxmox Backup Server, choisissez
   le disque par son numéro de série ou son WWID.
+- Avec Kickstart, choisissez la langue, le clavier, le fuseau horaire et les
+  clés SSH. Le disque est retrouvé par son numéro de série ou son WWID. Vous
+  pouvez choisir des partitions simples, le LVM ou le RAID 1. Le suivi propose
+  le journal d’installation si Anaconda a pu l’envoyer.
 - Pour XCP-ng, téléchargez l’ISO complète vérifiée depuis le catalogue.
   Renseignez le mot de passe de root et choisissez un disque par numéro de série
   ou WWID. Utilisez un réseau PXE sans VLAN marqué et désactivez Secure Boot.
@@ -81,7 +85,9 @@ et le [guide Windows Server](docs/windows-server.md).
   la tâche est terminée sur la machine avant de relancer.
   [Guide du module Ansible](modules/ansible/NATIVE.md)
 - Le dépôt fournit des installations Ansible de Nextcloud, Dolibarr et
-  DocuSeal sur Debian 13, Ubuntu 24.04 et 26.04, et Fedora 43 à 45.
+  DocuSeal sur Debian 13, Ubuntu 24.04 et 26.04, et Fedora 43 à 45. Sur Fedora,
+  choisissez les applications dans le même assistant que les réglages Kickstart
+  et le partitionnement.
   Les six versions utilisent Docker et Compose des dépôts de leur distribution. [Exécuter le playbook](modules/applications/README.md) ·
   [Installer les applications par l’API](docs/access-api.md#installer-une-application-par-lapi)
 

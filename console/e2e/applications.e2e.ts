@@ -104,7 +104,7 @@ test("l’étape Applications suit la compatibilité serveur pour toutes les fam
       { id: "debian-13-refuse", series: "trixie", version: "13.8", applications_unavailable: "Cette image est indisponible pour les applications." },
       { id: "debian-12", series: "bookworm", version: "12", applications_unavailable: "Choisissez Debian 13." },
     ] },
-    linux: { models: [], images: linux.map(({ id }) => ({
+    linux: { ...options.linux!, models: [], images: linux.map(({ id }) => ({
       id, family: id, version: id === "ubuntu" ? "26.04" : id === "fedora" ? "45" : "10",
       applications_unavailable: compatibles.has(id) ? null : "Les applications sont indisponibles pour ce système.",
     })) },
@@ -137,9 +137,11 @@ test("Ubuntu propose le catalogue et Rocky Linux explique son indisponibilité",
     applications: catalogue,
     ansible: { mode: "local", playbooks: [] },
     linux: {
+      ...options.linux!,
+      ansible_ready: true,
       images: [
-        { id: "ubuntu-26.04", family: "ubuntu", version: "26.04", applications_unavailable: null },
-        { id: "rocky-10", family: "rocky", version: "10", applications_unavailable: raison },
+        { id: "ubuntu-26.04", family: "ubuntu", version: "26.04", applications_unavailable: null, supports_ansible: true },
+        { id: "rocky-10", family: "rocky", version: "10", applications_unavailable: raison, supports_ansible: true },
       ],
       models: [],
     },
@@ -150,6 +152,7 @@ test("Ubuntu propose le catalogue et Rocky Linux explique son indisponibilité",
   await expect(page.getByText(raison)).toBeVisible();
   await expect(page.getByRole("button", { name: "Vérifier avant d’installer" })).toBeVisible();
   await page.getByText("Avancé : configuration Ansible").click();
+  await page.getByRole("button", { name: "Avancé : configuration Ansible" }).click();
   await expect(page.getByRole("radio", { name: "Choisir le playbook et les variables" })).toBeVisible();
 
   // La même adresse ne recharge pas la page dans Chromium et Firefox.
@@ -295,3 +298,79 @@ test("l’adresse, l’identifiant et le mot de passe se copient au clavier en H
     relais.fermer();
   }
 });
+
+for (const version of ["43", "44", "45"]) {
+  test(`Fedora ${version} réunit langue, clés SSH, disque, partitions et application`, async ({ page, serveur }) => {
+    const { id } = await preparer(serveur);
+    const api = `/admin/api/devices/${id}`;
+    const image = `fedora-${version}`;
+    const disque = "/dev/sda";
+    const cles = "ssh-ed25519 AAAA\nssh-rsa BBBB";
+    await modifierReponse<OptionsInstallation>(page, `${api}/install-options`, (options) => ({
+      ...options,
+      applications: catalogue,
+      linux: {
+        images: [{ id: image, family: "fedora", version, applications_unavailable: null, supports_ansible: true }],
+        models: [],
+        regional: { locales: [{ value: "fr_FR.UTF-8", label: "Français (France)" }], keymaps: [] },
+        ansible_ready: true,
+      },
+    }));
+    const verifications = await jouer(page, "POST", `${api}/partition-review`, {
+      fingerprint: "verification-fedora", version, series: "fedora", architecture: "amd64",
+      hostname: "srv-demo", account: "admin", partitions: ["/boot/efi · EFI", "/ · XFS"],
+      targets: [{ path: disque, serial: "DEMO-02", size_mb: 256000 }],
+      preserved: ["/dev/nvme0n1"], bootloader: disque, erase: [], network: ["Automatique (DHCP)"],
+      network_notes: [], password_required: true, root_password_required: false, playbook: null, ansible_source: null,
+    });
+    const demandes = await jouer(page, "POST", `${api}/install/partition`, { action_id: "99" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await ouvrir(page, `/appareils/${id}/installer`, "Installer un système");
+    await page.getByRole("button", { name: new RegExp(`^Fedora Server ${version}`) }).click();
+    await page.getByRole("button", { name: "Partitionner à la main" }).click();
+    await page.getByRole("button", { name: "Repartir d’un exemple" }).click();
+    await page.getByRole("menuitem", { name: "Un disque, partitions simples" }).click();
+    await page.getByRole("button", { name: /^Régler le disque/ }).click();
+    await page.getByRole("dialog").getByRole("combobox", { name: "Disque", exact: true }).click();
+    await page.getByRole("option", { name: /\/dev\/sda/ }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Appliquer" }).click();
+    await page.getByRole("button", { name: "Continuer" }).click();
+
+    await page.getByLabel("Nom de l’appareil").fill("srv-demo");
+    for (const libelle of ["Mot de passe", "Le même mot de passe"]) await saisirSecret(page, libelle, "phrase-de-demo");
+    await page.getByRole("button", { name: "Réglages régionaux" }).click();
+    await page.getByRole("combobox", { name: "Langue", exact: true }).click();
+    await page.getByRole("option", { name: "Français (France)", exact: true }).click();
+    await page.getByLabel("Clés SSH publiques").fill(cles);
+    await page.getByRole("button", { name: "Continuer" }).click();
+
+    await expect(page.getByRole("heading", { name: "Applications", exact: true })).toBeFocused();
+    await page.getByRole("checkbox", { name: "Nextcloud" }).check();
+    await page.getByLabel("Adresse de l’application", { exact: true }).fill("fichiers.exemple.test");
+    await page.getByLabel("Identifiant de connexion").fill("exemple");
+    await page.getByLabel("Nom de la première personne").fill("Compte exemple");
+    await page.getByLabel("Adresse e-mail de la première personne").fill("exemple@exemple.test");
+    await page.getByRole("button", { name: "Vérifier avant d’installer" }).click();
+    await expect(page.getByRole("heading", { name: `Installer Fedora Server ${version} ?` })).toBeVisible();
+    await expect(page.getByRole("definition").filter({ hasText: /^Nextcloud$/ })).toBeVisible();
+    await expect(page.getByRole("definition").filter({ hasText: /^Français \(France\)$/ })).toBeVisible();
+    const lancer = page.getByRole("button", { name: "Effacer et installer" });
+    await expect(lancer).toBeDisabled();
+    await page.getByRole("checkbox", { name: /contenu de \/dev\/sda sera perdu/ }).check();
+    await lancer.click();
+    await expect(page).toHaveURL(new RegExp(`#/appareils/${id}$`));
+
+    const revue = JSON.parse(verifications[0]!);
+    const confirmation = JSON.parse(demandes[0]!);
+    expect(revue).toMatchObject({
+      system: "fedora", image, locale: "fr_FR.UTF-8", admin_user_pubkeys: cles,
+      applications: [{ application: "nextcloud", settings: { hostname: "fichiers.exemple.test" } }],
+    });
+    expect(revue).not.toHaveProperty("password");
+    expect(JSON.parse(revue.partition_recipe)).toMatchObject({
+      target_disks: [disque],
+      disks: [{ path: disque, partitions: expect.arrayContaining([expect.objectContaining({ fs: "xfs", mount: "/" })]) }],
+    });
+    expect(confirmation).toMatchObject({ ...revue, review: "verification-fedora", confirm: true, password: "phrase-de-demo" });
+  });
+}

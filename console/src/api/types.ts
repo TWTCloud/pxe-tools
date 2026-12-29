@@ -610,6 +610,8 @@ export interface ModeleDepart extends ModeleDebian {
 }
 
 export interface ImageLinux {
+  supports_ansible?: boolean;
+  single_disk_unavailable?: string | null;
   applications_unavailable?: string | null;
   id: string;
   family: Famille;
@@ -623,6 +625,14 @@ export interface ModeleLinux {
   /** Vide : toutes les versions. */
   version: string;
   account: string;
+  regional?: ReglagesRegionaux;
+  admin_user_pubkeys?: string;
+}
+
+export interface ReglagesRegionaux {
+  locale?: string;
+  keymap?: string;
+  zone?: string;
 }
 
 export interface ModeleWindows {
@@ -682,7 +692,12 @@ export interface OptionsInstallation {
     cards: CarteInstallation[];
   };
   /** Nul sans démarrage UEFI. */
-  linux: { images: ImageLinux[]; models: ModeleLinux[] } | null;
+  linux: {
+    images: ImageLinux[];
+    models: ModeleLinux[];
+    regional: { locales: Choix[]; keymaps: Choix[] };
+    ansible_ready: boolean;
+  } | null;
   /** Nul hors UEFI amd64 vu sur le réseau PXE. */
   windows: ChoixWindows | null;
   disks: string[];
@@ -734,6 +749,13 @@ export interface InstallationDebian {
  * Les mêmes champs, confirmés, partent à `POST /admin/api/devices/{id}/install/partition`.
  */
 export interface DemandePartition {
+  applications?: SaisieApplication[];
+  /** Famille Kickstart. Debian laisse ce champ vide. */
+  system?: Famille;
+  login?: string;
+  locale?: string;
+  keymap?: string;
+  zone?: string;
   hostname: string;
   image: string;
   /** Vide : parti de zéro, sans modèle. */
@@ -759,7 +781,8 @@ export interface DemandePartition {
 }
 
 export interface ConfirmationPartition extends DemandePartition {
-  applications?: SaisieApplication[];
+  password?: string;
+  password_confirm?: string;
   /** L’empreinte de la vérification confirmée. */
   review: string;
   confirm: boolean;
@@ -817,11 +840,8 @@ export interface NouveauModele {
   admin_user_pubkeys: string;
 }
 
-export interface InstallationLinux {
+export interface InstallationLinux extends ReglagesRegionaux {
   applications?: SaisieApplication[];
-  ansible_mode?: ModeAnsible;
-  ansible_role?: string;
-  ansible_extra_vars?: string;
   system?: string;
   preset?: string;
   image: string;
@@ -833,6 +853,10 @@ export interface InstallationLinux {
   password_confirm?: string;
   confirm: boolean;
   replace_image?: boolean;
+  admin_user_pubkeys?: string;
+  ansible_mode?: ModeAnsible;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
 }
 
 export interface InstallationWindows {
@@ -1274,6 +1298,7 @@ export interface FicheModele {
   version: string;
   login: string;
   has_password: boolean;
+  admin_user_pubkeys?: string;
   email: string;
   /** Modèles Windows seulement. */
   edition: { label: string; server: boolean; available: boolean } | null;
@@ -1348,6 +1373,7 @@ export interface SaisieModele {
   email?: string;
   ansible_role?: string;
   ansible_extra_vars?: string;
+  admin_user_pubkeys?: string;
 }
 
 /**

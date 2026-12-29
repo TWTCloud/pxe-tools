@@ -56,7 +56,9 @@
   },
   "linux": {
     "images": [],
-    "models": [{"id": "2", "name": "Ubuntu", "family": "ubuntu", "version": "24.04", "account": "admin"}]
+    "models": [{"id": "2", "name": "Ubuntu", "family": "ubuntu", "version": "24.04", "account": "admin"}],
+    "regional": {"locales": [{"value": "fr_FR.UTF-8", "label": "Français (France)"}], "keymaps": [{"value": "fr(latin9)", "label": "Français (latin9)"}]},
+    "ansible_ready": false
   },
   "windows": {
     "models": [],

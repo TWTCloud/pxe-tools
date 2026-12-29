@@ -937,6 +937,7 @@ pub(crate) fn public_key(key: &str) -> bool {
     };
     let payload = bytes.trim_end_matches('=');
     !key.contains(['\r', '\n'])
+        && !key.contains("PRIVATE KEY-----")
         && !payload.is_empty()
         && bytes.len() - payload.len() <= 2
         && payload
@@ -949,6 +950,10 @@ pub(crate) fn public_key(key: &str) -> bool {
                         .bytes()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             }))
+}
+
+pub(crate) fn public_keys(value: &str) -> impl Iterator<Item = &str> {
+    value.lines().map(str::trim).filter(|line| !line.is_empty())
 }
 
 // Debian n’entretient que la partition EFI montée : ce script tient celles de tous les disques de

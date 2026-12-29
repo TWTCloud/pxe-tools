@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use super::{readiness, record_plan, Device, Draft, Refusal, CONSENT, HOSTNAME_RULE};
+use super::{
+    approved_sources, manual, readiness, record_plan, review_fingerprint, Device, Draft, Refusal,
+    CONSENT, HOSTNAME_RULE,
+};
 use crate::{
     catalog::{self, proxmox::Product},
     connect, deployment_model,
     disk_identity::SOLE_DISK,
-    linux_install::{valid_email, valid_fqdn, valid_hostname, Plan, Regional, Source, KEYMAPS, LOCALES},
+    linux_install::{
+        storage, valid_email, valid_fqdn, valid_hostname, Plan, Regional, Source,
+        KEYMAPS, LOCALES,
+    },
     preseed, pxe, setting,
     web::{
         admin::escape,
         linux_boot::{self, Entry, RhelRepositories},
         plain,
         preset_ansible::Override,
+        presets::valid_model_field,
         setup::redirect,
         ui::{page, ConsoleSection},
         ErrorBox, Reply,
@@ -36,9 +43,7 @@ pub(super) fn supports(device: &Device) -> bool {
         && device.inventory["inventory"]["boot_mode"] == "UEFI"
 }
 
-// La réponse automatique de Proxmox désigne un disque par une propriété udev : elle ne sait ni
-// compter les disques ni lire leur taille.
-const PROXMOX_SOLE_DISK: &str = "Proxmox demande un disque avec un numéro de série ou un WWID : son installateur ne peut pas vérifier qu’un disque sans identifiant est toujours le seul de la machine.";
+pub(in crate::web) const SSH_KEYS_HINT: &str = "Indiquez une clé SSH publique par ligne.";
 
 fn selector(entry: &Entry) -> String {
     match &entry.source {
@@ -70,6 +75,17 @@ pub(in crate::web) fn identity(entry: &Entry) -> (&str, &str) {
         Source::Rhel9(_) => "rhel",
     };
     (system, &entry.version)
+}
+
+fn single_disk_unavailable(system: &str, version: &str) -> Option<String> {
+    let name = match system {
+        "rhel" if version.starts_with("10.") => "Red Hat Enterprise Linux 10",
+        "proxmox" | "proxmox-backup" | "opensuse" | "sles" | "xcp-ng" => deployment_model::label(system),
+        _ => return None,
+    };
+    Some(format!(
+        "{name} demande un disque avec un numéro de série ou un WWID."
+    ))
 }
 
 fn compatible(entry: &Entry, system: &str, version: &str) -> bool {
@@ -184,10 +200,10 @@ fn form(
         entry.source != Source::XcpNg && (system.is_empty() || compatible(entry, system, ""))
     });
     let proxmox = Product::from_family(system).is_some();
-    let identified_disk = proxmox || matches!(system, "opensuse" | "sles");
+    let single_disk_refusal = single_disk_unavailable(system, "");
     let disks: Vec<_> = device
         .install_disks()
-        .filter(|(_, _, identity)| !identified_disk || identity != SOLE_DISK)
+        .filter(|(_, _, identity)| single_disk_refusal.is_none() || identity != SOLE_DISK)
         .collect();
     let mut blockers = readiness::device(db, id, device, None)?;
     if disks.is_empty() {
@@ -278,12 +294,10 @@ fn form(
     html.push_str(&options);
     html.push_str("</select></label>");
     draft.problem(&mut html, "disk");
-    if proxmox
-        && device
-            .install_disks()
-            .any(|(_, _, identity)| identity == SOLE_DISK)
-    {
-        write!(html, "<p>{PROXMOX_SOLE_DISK}</p>")?;
+    if let Some(message) = single_disk_refusal.filter(|_| {
+        device.install_disks().any(|(_, _, identity)| identity == SOLE_DISK)
+    }) {
+        write!(html, "<p>{message}</p>")?;
     }
     let rule = if proxmox {
         "linux-hostname-fqdn"
@@ -369,25 +383,56 @@ pub(in crate::web) fn options(
         .map(|entry| {
             let (family, version) = identity(entry);
             json!({"id": selector(entry), "family": family, "version": version,
+                   "supports_ansible": entry.source.supports_ansible(),
+                   "single_disk_unavailable": single_disk_unavailable(family, version),
                    "applications_unavailable": crate::applications::unavailable(family, version)})
         })
         .collect();
     let models = db
         .prepare(
-            "SELECT id,name,distro,COALESCE(version_full,''),COALESCE(admin_user_login,'')
+            "SELECT id,name,distro,COALESCE(version_full,''),COALESCE(admin_user_login,''),
+                    advanced_config_json,COALESCE(admin_user_pubkeys,'')
              FROM presets WHERE variant=?1 AND distro<>'windows' ORDER BY name,id",
         )?
         .query_map([deployment_model::VARIANT], |row| {
-            Ok(json!({
+            let family: String = row.get(2)?;
+            let mut model = json!({
                 "id": row.get::<_, i64>(0)?.to_string(),
                 "name": row.get::<_, String>(1)?,
-                "family": row.get::<_, String>(2)?,
+                "family": family,
                 "version": row.get::<_, String>(3)?,
                 "account": row.get::<_, String>(4)?,
-            }))
+            });
+            if deployment_model::kickstart(&family) {
+                let advanced = row
+                    .get::<_, Option<String>>(5)?
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    .unwrap_or_default();
+                model["regional"] = json!(Regional::saved(&advanced));
+                let keys: String = row.get(6)?;
+                if valid_model_field("admin_user_pubkeys", &keys) {
+                    model["admin_user_pubkeys"] = json!(keys);
+                }
+            }
+            Ok(model)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Some(json!({"images": images, "models": models})))
+    let choices = |entries: &[(&str, &str)]| {
+        entries
+            .iter()
+            .map(|(value, label)| json!({"value": value, "label": label}))
+            .collect::<Vec<_>>()
+    };
+    let ansible_ready = match preseed::AnsibleAccess::read(db) {
+        Ok(access) => access.is_some(),
+        Err(preseed::ProfileError::Invalid(_)) => false,
+        Err(preseed::ProfileError::Db(error)) => return Err(error.into()),
+    };
+    Ok(Some(json!({
+        "images": images, "models": models,
+        "regional": {"locales": choices(LOCALES), "keymaps": choices(KEYMAPS)},
+        "ansible_ready": ansible_ready,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -398,7 +443,9 @@ struct Selection {
     #[serde(default)]
     preset: String,
     image: String,
+    #[serde(default)]
     disk: String,
+    partition_recipe: Option<String>,
     hostname: String,
     #[serde(default)]
     login: String,
@@ -414,7 +461,12 @@ struct Selection {
     keymap: String,
     #[serde(default)]
     zone: String,
+    #[serde(default)]
+    admin_user_pubkeys: String,
+    #[serde(default)]
     confirm: String,
+    #[serde(default)]
+    review: String,
     #[serde(default)]
     replace_image: String,
     #[serde(flatten)]
@@ -477,6 +529,12 @@ pub(in crate::web) fn serve(
 
 fn unreadable(form: &[u8]) -> Refusal {
     let values: std::collections::HashMap<_, _> = form_urlencoded::parse(form).collect();
+    if values.contains_key("partition_recipe") {
+        return Refusal::invalid(
+            "partition_recipe",
+            "Cette recette contient un réglage de stockage que l’installateur ne reprend pas.",
+        );
+    }
     for (field, message) in [
         ("image", "Choisissez une image."),
         ("disk", "Choisissez le disque cible."),
@@ -519,11 +577,60 @@ pub(in crate::web) fn schedule_with(
     provisioning: Option<(bool, bool)>,
     attach: impl FnOnce(&rusqlite::Transaction<'_>, i64) -> Result<Option<Refusal>, ErrorBox>,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
+    Ok(process(
+        path,
+        id,
+        (root, repositories),
+        form,
+        Some(username),
+        provisioning,
+        attach,
+    )?
+    .map(|result| result.as_i64().expect("scheduled action")))
+}
+
+pub(in crate::web) fn partition_review(
+    path: &Path,
+    id: i64,
+    library: (&Path, &RhelRepositories),
+    form: &[u8],
+    can_ansible: bool,
+    applications: bool,
+) -> Result<Result<Value, Refusal>, ErrorBox> {
+    process(
+        path,
+        id,
+        library,
+        form,
+        None,
+        Some((can_ansible, applications)),
+        |_, _| Ok(None),
+    )
+}
+
+fn process(
+    path: &Path,
+    id: i64,
+    (root, repositories): (&Path, &RhelRepositories),
+    form: &[u8],
+    username: Option<&str>,
+    provisioning: Option<(bool, bool)>,
+    attach: impl FnOnce(&rusqlite::Transaction<'_>, i64) -> Result<Option<Refusal>, ErrorBox>,
+) -> Result<Result<Value, Refusal>, ErrorBox> {
     let Some(input) = selection(form) else {
         return Ok(Err(unreadable(form)));
     };
-    if input.confirm != "yes" {
+    if username.is_some() && input.confirm != "yes" {
         return Ok(Err(Refusal::invalid("confirm", CONSENT)));
+    }
+    if username.is_none() && input.partition_recipe.is_none() {
+        return Ok(Err(Refusal::invalid(
+            "partition_recipe",
+            "Ajoutez les disques et leurs partitions.",
+        )));
+    }
+    if input.disk.is_empty() && input.partition_recipe.is_none() {
+        return Ok(Err(Refusal::invalid("disk", "Choisissez le disque cible.")));
     }
     let preset = if input.preset.is_empty() {
         None
@@ -534,9 +641,18 @@ pub(in crate::web) fn schedule_with(
     };
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(device) = Device::get(&tx, id)?.filter(supports) else {
-        return Ok(Err(Refusal::conflict("", "Cet appareil ne peut plus recevoir d’installation Linux. Revenez à sa fiche.")));
+    let Some(device) = Device::get(&tx, id)? else {
+        return Ok(Err(Refusal::conflict(
+            "",
+            "Cet appareil ne peut plus recevoir d’installation Linux. Revenez à sa fiche.",
+        )));
     };
+    if !supports(&device) {
+        return Ok(Err(Refusal::conflict(
+            "image",
+            "Inventoriez cet appareil en mode UEFI pour installer ce système.",
+        )));
+    }
     if !readiness::device(&tx, id, &device, None)?.is_empty() {
         return Ok(Err(Refusal::conflict("", "")));
     }
@@ -559,12 +675,6 @@ pub(in crate::web) fn schedule_with(
     else {
         return Ok(Err(Refusal::conflict("", "Relancez l’inventaire sur le sous-réseau PXE avant de programmer l’installation.")));
     };
-    let Some((disk, serial, disk_identity)) = device
-        .install_disks()
-        .find(|(path, serial, _)| input.disk == format!("{path}:{serial}"))
-    else {
-        return Ok(Err(Refusal::conflict("disk", "Ce disque ne correspond plus à l’inventaire. Choisissez à nouveau le disque cible.")));
-    };
     let available = linux_boot::available(&tx, root, repositories, arch, "127.0.0.1")?;
     let Some(entry) = available.iter().find(|entry| selector(entry) == input.image) else {
         return Ok(Err(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image.")));
@@ -583,26 +693,56 @@ pub(in crate::web) fn schedule_with(
     }
     let proxmox = entry.source.proxmox().is_some();
     let xcp_ng = entry.source == Source::XcpNg;
-    if proxmox && disk_identity == SOLE_DISK {
-        return Ok(Err(Refusal::conflict("disk", PROXMOX_SOLE_DISK)));
-    }
-    if matches!(entry.source, Source::Agama { .. }) && disk_identity == SOLE_DISK {
+    let kickstart = entry.source.kickstart();
+    let mut recipe_targets = Vec::new();
+    let storage = if let Some(raw) = &input.partition_recipe {
+        if !kickstart || !input.disk.is_empty() {
+            return Ok(Err(Refusal::invalid(
+                "partition_recipe",
+                "Choisissez un seul mode de partitionnement compatible avec l’image.",
+            )));
+        }
+        let Some(recipe) = (raw.len() <= manual::RECIPE_LIMIT)
+            .then(|| serde_json::from_str::<Value>(raw).ok())
+            .flatten()
+        else {
+            return Ok(Err(Refusal::invalid(
+                "partition_recipe",
+                "La recette est illisible ou dépasse 24 Kio.",
+            )));
+        };
+        if let Err(message) = storage::translate(&recipe, &device.inventory) {
+            return Ok(Err(Refusal::invalid("partition_recipe", message)));
+        }
+        for path in pxe::array_values(&recipe["target_disks"]).filter_map(Value::as_str) {
+            let Some((path, value, kind)) =
+                device.install_disks().find(|(found, _, _)| found == path)
+            else {
+                return Ok(Err(Refusal::conflict("partition_recipe", "Un disque de la recette n’a plus d’identité vérifiable. Choisissez à nouveau les disques.")));
+            };
+            recipe_targets.push(storage::Disk { path, value, kind });
+        }
+        let second = (recipe_targets.len() == 2).then(|| recipe_targets.pop().unwrap());
+        Some(storage::Layout { recipe, second })
+    } else {
+        None
+    };
+    let Some((disk, serial, disk_identity)) = (if let Some(first) = recipe_targets.pop() {
+        Some((first.path, first.value, first.kind))
+    } else {
+        device
+            .install_disks()
+            .find(|(path, serial, _)| input.disk == format!("{path}:{serial}"))
+    }) else {
         return Ok(Err(Refusal::conflict(
             "disk",
-            "Pour Agama, choisissez un disque avec un numéro de série ou un WWID.",
+            "Ce disque ne correspond plus à l’inventaire. Choisissez à nouveau le disque cible.",
         )));
-    }
-    if xcp_ng && disk_identity == SOLE_DISK {
-        return Ok(Err(Refusal::conflict(
-            "disk",
-            "Pour XCP-ng, choisissez un disque avec un numéro de série ou un WWID.",
-        )));
-    }
-    if distro == "rhel" && version.starts_with("10.") && disk_identity == SOLE_DISK {
-        return Ok(Err(Refusal::conflict(
-            "disk",
-            "Pour RHEL 10, choisissez un disque avec un numéro de série ou un WWID.",
-        )));
+    };
+    if disk_identity == SOLE_DISK {
+        if let Some(message) = single_disk_unavailable(distro, version) {
+            return Ok(Err(Refusal::conflict("disk", message)));
+        }
     }
     let hostname = input.hostname.trim().to_ascii_lowercase();
     if proxmox && !valid_fqdn(&hostname) {
@@ -614,15 +754,21 @@ pub(in crate::web) fn schedule_with(
     if crate::ansible_hosts::names_other_hosts(&tx, &hostname)? {
         return Ok(Err(Refusal::invalid("hostname", crate::ansible_hosts::RULE)));
     }
-    let (login, hash, email, regional) = if let Some(preset) = preset {
+    let mut regional = Regional::default();
+    let mut keys = String::new();
+    let mut snapshot = json!({"distro": distro, "version_full": version, "hostname": hostname, "network_mode": "dhcp"});
+    let mut preset_ansible = None;
+    let (login, hash, email) = if let Some(preset) = preset {
         let record = tx.query_row(
-            "SELECT distro,COALESCE(version_full,''),admin_user_login,COALESCE(admin_user_pwhash,''),advanced_config_json
+            "SELECT distro,COALESCE(version_full,''),admin_user_login,COALESCE(admin_user_pwhash,''),
+                    advanced_config_json,COALESCE(admin_user_pubkeys,''),ansible_role,ansible_extra_vars
              FROM presets WHERE id=?1 AND variant=?2",
             params![preset, deployment_model::VARIANT],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?)),
+                row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?, row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?, row.get::<_, Option<String>>(7)?)),
         ).optional()?;
-        let Some((system, version, login, hash, config)) = record else {
+        let Some((system, version, login, hash, config, saved_keys, role, vars)) = record else {
             return Ok(Err(Refusal::conflict("preset", "Ce modèle n’est plus disponible. Choisissez un autre modèle.")));
         };
         let advanced = config
@@ -637,6 +783,11 @@ pub(in crate::web) fn schedule_with(
         if !deployment_model::valid(&system, &login, &hash, &version, &advanced) {
             return Ok(Err(Refusal::invalid("preset", "Les paramètres de ce modèle sont incomplets. Corrigez le modèle ou choisissez-en un autre.")));
         }
+        if kickstart {
+            regional = Regional::saved(&advanced);
+            keys = saved_keys;
+        }
+        preset_ansible = Some((role, vars));
         (
             login,
             hash,
@@ -644,7 +795,6 @@ pub(in crate::web) fn schedule_with(
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
-            Regional::saved(&advanced),
         )
     } else {
         let email = input.proxmox_email.trim().to_ascii_lowercase();
@@ -654,32 +804,56 @@ pub(in crate::web) fn schedule_with(
         if proxmox && !valid_email(&email) {
             return Ok(Err(Refusal::invalid("proxmox_email", "Indiquez une adresse e-mail valide, par exemple admin@example.test.")));
         }
-        if !(12..=128).contains(&input.password.len()) || input.password.chars().any(char::is_control) {
-            return Ok(Err(Refusal::invalid("password", "Le mot de passe doit compter entre 12 et 128 caractères.")));
+        if username.is_some()
+            && (!(12..=128).contains(&input.password.len())
+                || input.password.chars().any(char::is_control))
+        {
+            return Ok(Err(Refusal::invalid(
+                "password",
+                "Le mot de passe doit compter entre 12 et 128 caractères.",
+            )));
         }
         if input.password != input.password_confirm {
             return Ok(Err(Refusal::invalid("password_confirm", "Les deux mots de passe sont différents.")));
-        }
-        let regional = Regional {
-            locale: input.locale,
-            keymap: input.keymap,
-            zone: input.zone.trim().into(),
-        };
-        if let Some((field, message)) = regional.refusal() {
-            return Ok(Err(Refusal::invalid(field, message)));
         }
         let login = if proxmox || xcp_ng {
             "root".into()
         } else {
             input.login
         };
-        let hash = preseed::hash_installation_password(&input.password)?;
-        (login, hash, email, regional)
+        let hash = if username.is_some() {
+            preseed::hash_installation_password(&input.password)?
+        } else {
+            String::new()
+        };
+        (login, hash, email)
     };
-    let mut snapshot = json!({"distro": distro, "version_full": version, "hostname": hostname,
-                              "network_mode": "dhcp"});
+    for (saved, value) in [
+        (&mut regional.locale, input.locale.trim()),
+        (&mut regional.keymap, input.keymap.trim()),
+        (&mut regional.zone, input.zone.trim()),
+    ] {
+        if !value.is_empty() {
+            *saved = value.into();
+        }
+    }
+    if let Some((field, message)) = regional.refusal() {
+        return Ok(Err(Refusal::invalid(field, message)));
+    }
+    if !input.admin_user_pubkeys.trim().is_empty() {
+        if !kickstart {
+            return Ok(Err(Refusal::invalid(
+                "admin_user_pubkeys",
+                "Cet installateur ne reçoit pas de clés SSH.",
+            )));
+        }
+        keys = input.admin_user_pubkeys;
+    }
+    if !valid_model_field("admin_user_pubkeys", &keys) {
+        return Ok(Err(Refusal::invalid("admin_user_pubkeys", SSH_KEYS_HINT)));
+    }
     let mut ansible = None;
-    if let Some((can_ansible, applications)) = provisioning {
+    if let Some((can_ansible, applications)) = provisioning.or(kickstart.then_some((false, false))) {
         if !entry.source.supports_ansible() {
             if !input.ansible.ansible_mode.is_empty()
                 || !input.ansible.ansible_role.is_empty()
@@ -692,12 +866,7 @@ pub(in crate::web) fn schedule_with(
             }
         } else {
             let enabled = setting(&tx, "ansible_enabled")? == "on";
-            if let Some(preset) = preset.filter(|_| enabled) {
-                let (role, vars): (Option<String>, Option<String>) = tx.query_row(
-                    "SELECT ansible_role,ansible_extra_vars FROM presets WHERE id=?1",
-                    [preset],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
+            if let Some((role, vars)) = preset_ansible.filter(|_| enabled) {
                 snapshot["ansible_role"] = json!(role);
                 snapshot["ansible_extra_vars"] = json!(vars);
             }
@@ -708,13 +877,13 @@ pub(in crate::web) fn schedule_with(
                 .as_str()
                 .is_some_and(|role| !role.trim().is_empty());
             if role {
-                if !super::approved_sources::variables_approved(&tx, &snapshot)? {
+                if !approved_sources::variables_approved(&tx, &snapshot)? {
                     return Ok(Err(Refusal::conflict(
                         "ansible_role",
-                        super::approved_sources::VARIABLES_REFUSED,
+                        approved_sources::VARIABLES_REFUSED,
                     )));
                 }
-                if let Err(error) = super::approved_sources::selected(&tx, &snapshot) {
+                if let Err(error) = approved_sources::selected(&tx, &snapshot) {
                     return Ok(Err(Refusal::conflict("ansible_role", error.to_string())));
                 }
             }
@@ -746,24 +915,73 @@ pub(in crate::web) fn schedule_with(
         disk,
         serial,
         identity: disk_identity,
+        storage,
         hostname,
         login,
         password_hash: hash,
         proxmox_email: email,
-        // Ubuntu et Proxmox ne passent pas par un Kickstart : leur réponse ignore ces choix.
-        regional: if deployment_model::kickstart(distro) { regional } else { Regional::default() },
+        regional: if kickstart {
+            regional
+        } else {
+            Regional::default()
+        },
+        admin_user_pubkeys: preseed::public_keys(&keys).collect::<Vec<_>>().join("\n"),
         ansible,
     };
+    if let Some(layout) = &plan.storage {
+        let targets = std::iter::once((plan.disk.as_str(), plan.serial.as_str(), plan.identity.as_str()))
+            .chain(layout.second.iter().map(|d| (d.path.as_str(), d.value.as_str(), d.kind.as_str())))
+            .map(|(path, serial, kind)| {
+                let report = pxe::array_values(&device.inventory["disks"])
+                    .find(|d| d["name"].as_str().is_some_and(|name| path == name || path.strip_prefix("/dev/") == Some(name)));
+                let bytes = report.and_then(|d| d["size_bytes"].as_u64()).unwrap_or_default();
+                json!({"path": path, "serial": serial, "size_mb": bytes / 1_000_000, "kind": kind, "size_bytes": bytes})
+            }).collect::<Vec<_>>();
+        let source = approved_sources::selected(&tx, &snapshot)?
+            .as_deref()
+            .map(approved_sources::fingerprint);
+        let fingerprint = review_fingerprint(json!({
+            "id": id, "preset": preset, "image": input.image, "snapshot": snapshot,
+            "targets": targets, "recipe": layout.recipe, "boot_mac": plan.boot_mac, "client": plan.client,
+            "arch": arch, "regional": plan.regional, "login": plan.login, "keys": plan.admin_user_pubkeys,
+            "ansible": plan.ansible, "ansible_source": source,
+        }))?;
+        if username.is_none() {
+            let summary = manual::summary(
+                &device,
+                &json!({"partition_custom_json": layout.recipe.to_string()}),
+                &[],
+            );
+            return Ok(Ok(json!({
+                "fingerprint": fingerprint, "version": version, "series": distro, "architecture": arch,
+                "hostname": plan.hostname, "account": plan.login, "partitions": summary.partitions,
+                "targets": targets, "preserved": summary.preserved, "bootloader": plan.disk, "erase": [],
+                "network": ["Automatique (DHCP)"], "network_notes": [], "password_required": preset.is_none(),
+                "root_password_required": false, "playbook": snapshot["ansible_role"], "ansible_source": source,
+            })));
+        }
+        if input.review != fingerprint {
+            return Ok(Err(Refusal::conflict("partition_recipe", "L’inventaire ou les réglages ont changé. Vérifiez à nouveau les disques à effacer.")));
+        }
+    }
     if !plan.valid() {
         return Ok(Err(Refusal::invalid("", "Ces paramètres d’installation ne conviennent pas. Vérifiez l’image, le disque et le modèle.")));
     }
     snapshot["linux_deployment"] = json!(plan);
-    let action = record_plan(&tx, id, username, preset, snapshot, None, false)?;
+    let action = record_plan(
+        &tx,
+        id,
+        username.expect("confirmation"),
+        preset,
+        snapshot,
+        None,
+        false,
+    )?;
     if let Some(refusal) = attach(&tx, action)? {
         return Ok(Err(refusal));
     }
     tx.commit()?;
-    Ok(Ok(action))
+    Ok(Ok(json!(action)))
 }
 
 #[cfg(test)]
@@ -884,7 +1102,14 @@ mod tests {
                     ("confirm", "yes"),
                 ])
                 .finish();
-            let scheduled = schedule(&file.0, 7, &media.0, &RhelRepositories::default(), body.as_bytes(), "operator");
+            let scheduled = schedule(
+                &file.0,
+                7,
+                &media.0,
+                &RhelRepositories::default(),
+                body.as_bytes(),
+                "operator",
+            );
             assert!(scheduled.unwrap().is_ok(), "{identity}");
             let stored: String = file
                 .open()
@@ -926,7 +1151,23 @@ mod tests {
             ("form", String::new(), [manual, choices].concat(), &french),
             ("older form", String::new(), manual.to_vec(), &Value::Null),
             ("model", model(saved), vec![("preset", "5")], &french),
-            ("older model", model("NULL"), vec![("preset", "5")], &Value::Null),
+            (
+                "model override",
+                model(saved),
+                vec![
+                    ("preset", "5"),
+                    ("locale", "de_DE.UTF-8"),
+                    ("keymap", ""),
+                    ("zone", "  "),
+                ],
+                &json!({"locale": "de_DE.UTF-8", "keymap": "fr(latin9)", "zone": "Europe/Paris"}),
+            ),
+            (
+                "older model",
+                model("NULL"),
+                vec![("preset", "5")],
+                &Value::Null,
+            ),
         ] {
             let file = DatabaseFile::new(&format!("{SEED}{seed}"));
             let media = Media::new();
@@ -940,7 +1181,14 @@ mod tests {
                 ])
                 .extend_pairs(fields)
                 .finish();
-            let scheduled = schedule(&file.0, 7, &media.0, &RhelRepositories::default(), body.as_bytes(), "operator");
+            let scheduled = schedule(
+                &file.0,
+                7,
+                &media.0,
+                &RhelRepositories::default(),
+                body.as_bytes(),
+                "operator",
+            );
             assert!(scheduled.unwrap().is_ok(), "{case}");
             let stored: String = file
                 .open()
@@ -1018,6 +1266,130 @@ mod tests {
                 let config: Value = serde_json::from_str(&config).unwrap();
                 assert_eq!(config["ansible_role"], if with_app { Value::Null } else { json!("site") });
                 assert_eq!(config["linux_deployment"]["ansible"]["user"], "ansible");
+            }
+        }
+    }
+
+    #[test]
+    fn kickstart_schedules_keys_and_ansible_from_the_model_or_the_form() {
+        let hash = preseed::hash_installation_password("phrase-de-demo").unwrap();
+        let seed = format!(
+            r#"
+            INSERT INTO settings(key,value) VALUES ('ansible_enabled','on'),('ansible_ssh_pubkey','ssh-ed25519 CCCC');
+            INSERT INTO presets(id,name,distro,variant,admin_user_login,admin_user_pwhash,admin_user_pubkeys,ansible_role)
+              VALUES(5,'Serveur','rhel','netboot','exploitant','{hash}','ssh-ed25519 AAAA','serveur');"#
+        );
+        for (fields, allowed, expected_keys, expected_role) in [
+            (
+                vec![("admin_user_pubkeys", "")],
+                false,
+                "ssh-ed25519 AAAA",
+                Some("serveur"),
+            ),
+            (
+                vec![
+                    ("admin_user_pubkeys", "ssh-rsa BBBB\r\nssh-ed25519 DDDD"),
+                    ("ansible_mode", "off"),
+                ],
+                true,
+                "ssh-rsa BBBB\nssh-ed25519 DDDD",
+                None,
+            ),
+            (
+                vec![
+                    ("ansible_mode", "override"),
+                    ("ansible_role", "autre"),
+                    ("ansible_extra_vars", r#"{"role":"test"}"#),
+                ],
+                true,
+                "ssh-ed25519 AAAA",
+                Some("autre"),
+            ),
+            (vec![("ansible_mode", "off")], false, "", None),
+            (
+                vec![(
+                    "admin_user_pubkeys",
+                    "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA",
+                )],
+                true,
+                "",
+                None,
+            ),
+        ] {
+            let file = DatabaseFile::new(&format!("{SEED}{seed}"));
+            let db = file.open();
+            let media = Media::new();
+            let repositories = RhelRepositories::default();
+            let device = Device::get(&db, 7).unwrap().unwrap();
+            let options = options(&db, &media.0, &repositories, &device)
+                .unwrap()
+                .unwrap();
+            assert_eq!(options["ansible_ready"], true);
+            assert_eq!(
+                options["models"][0]["admin_user_pubkeys"],
+                "ssh-ed25519 AAAA"
+            );
+            assert_eq!(
+                options["regional"]["locales"].as_array().unwrap().len(),
+                LOCALES.len()
+            );
+            assert_eq!(
+                options["regional"]["keymaps"].as_array().unwrap().len(),
+                KEYMAPS.len()
+            );
+            let image = format!("rhel9-{}", "a".repeat(64));
+            let body = form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("preset", "5"),
+                    ("image", &image),
+                    ("disk", "/dev/sda:DEMO-01"),
+                    ("hostname", "srv-demo"),
+                    ("confirm", "yes"),
+                ])
+                .extend_pairs(fields.clone())
+                .finish();
+            let outcome = schedule_with(
+                &file.0,
+                7,
+                (&media.0, &repositories),
+                body.as_bytes(),
+                "operator",
+                Some((allowed, false)),
+                |_, _| Ok(None),
+            )
+            .unwrap();
+            if expected_keys.is_empty() {
+                let refusal = outcome.err().unwrap();
+                assert_eq!(
+                    refusal.field,
+                    if allowed {
+                        "admin_user_pubkeys"
+                    } else {
+                        "ansible_role"
+                    }
+                );
+                continue;
+            }
+            assert!(outcome.is_ok(), "{fields:?}");
+            let stored: String = db
+                .query_row(
+                    "SELECT install_config_json FROM machines WHERE id=7",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let plan: Value = serde_json::from_str(&stored).unwrap();
+            assert_eq!(
+                plan["linux_deployment"]["admin_user_pubkeys"],
+                expected_keys
+            );
+            assert_eq!(plan["ansible_role"], json!(expected_role));
+            assert_eq!(
+                plan["linux_deployment"]["ansible"]["key"],
+                json!(expected_role.map(|_| "ssh-ed25519 CCCC"))
+            );
+            if expected_role == Some("autre") {
+                assert_eq!(plan["ansible_extra_vars"], r#"{"role":"test"}"#);
             }
         }
     }

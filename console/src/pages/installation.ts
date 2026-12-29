@@ -3,8 +3,8 @@
  * seulement d’envoyer une demande qu’il refuserait à coup sûr.
  */
 import { ErreurApi } from "../api/client.ts";
-import type { DemandeInstallation, DisqueAppareil, Famille, GroupeReglages, ImageDebian, ImageLinux, InstallationDebian, ModeAnsible, ModeleDebian, ModeleWindows, OptionsInstallation } from "../api/types.ts";
-import { estProxmox, famille } from "../systemes.ts";
+import type { DemandeInstallation, DisqueAppareil, Famille, GroupeReglages, ImageDebian, ImageLinux, InstallationDebian, ModeAnsible, ModeleDebian, ModeleLinux, ModeleWindows, OptionsInstallation } from "../api/types.ts";
+import { estProxmox, famille, utiliseKickstart } from "../systemes.ts";
 
 export type Etape = "systeme" | "disque" | "reglages" | "applications" | "verification";
 
@@ -15,7 +15,7 @@ export type Systeme =
 
 export function proposeAnsible(systeme: Systeme): boolean {
   return systeme.type !== "linux"
-    || ["ubuntu", "fedora", "almalinux", "rocky", "centos", "rhel", "oracle"].includes(systeme.famille);
+    || systeme.image.supports_ansible === true;
 }
 
 export function systemesDe({ debian, linux, windows }: OptionsInstallation): Systeme[] {
@@ -40,6 +40,7 @@ export interface ModeleChoix {
   root: boolean;
   /** Faux : ni mot de passe ni clé SSH, le mot de passe du compte se saisit ici. */
   acces: boolean;
+  linux?: ModeleLinux;
 }
 
 /** Les modèles Debian utilisables avec cette image : ceux qui la visent, et ceux dont aucune image n’est prête. */
@@ -65,7 +66,7 @@ export function modelesDe(systeme: Systeme, options: OptionsInstallation): Model
   const images = options.linux?.images ?? [];
   return (options.linux?.models ?? [])
     .filter((m) => m.family === image.family && (!m.version || m.version === image.version || !images.some((i) => i.family === m.family && i.version === m.version)))
-    .map((m) => ({ id: m.id, nom: m.name, compte: m.account, remplace: m.version && m.version !== image.version ? m.version : null, root: false, acces: true }));
+    .map((m) => ({ id: m.id, nom: m.name, compte: m.account, remplace: m.version && m.version !== image.version ? m.version : null, root: false, acces: true, linux: m }));
 }
 
 export interface DisquePropose {
@@ -80,8 +81,7 @@ function refusDuSysteme(systeme: Systeme, { identity: { kind, value } }: DisqueA
   const { type, famille: id } = systeme;
   if (type === "debian") return undefined;
   if (!/^[A-Za-z0-9._-]+$/.test(value ?? "")) return "Son numéro de série contient un caractère que ce système ne sait pas relire.";
-  const rhel10 = type === "linux" && id === "rhel" && systeme.image.version.startsWith("10.");
-  if (kind === "single" && (estProxmox(id) || id === "opensuse" || id === "sles" || id === "xcp-ng" || rhel10)) return `${famille(id).nom} demande un disque avec un numéro de série ou un WWID.`;
+  if (type === "linux" && kind === "single") return systeme.image.single_disk_unavailable ?? undefined;
   if (type === "windows" && kind === "wwid" && !value!.startsWith("NAA.6")) return "Windows ne reconnaît pas l’identifiant de ce disque.";
   return undefined;
 }
@@ -113,6 +113,8 @@ export interface Reglages {
   root2: string;
   windows: "unattended" | "interactive";
   langue: string;
+  clavier: string;
+  fuseau: string;
   cle: string;
   reseau: NonNullable<InstallationDebian["network_mode"]>;
   ip: string;
@@ -143,7 +145,7 @@ export interface Reglages {
 export type ChampsCartes = { network_primary?: string; [champ: `net_${string}`]: string };
 
 export const reglagesInitiaux = (nom: string, dns: string[], domaine = ""): Reglages => ({
-  nom, modeleId: "", compte: "admin", courriel: "", motDePasse: "", motDePasse2: "", root: "", root2: "", windows: "unattended", langue: "", cle: "",
+  nom, modeleId: "", compte: "admin", courriel: "", motDePasse: "", motDePasse2: "", root: "", root2: "", windows: "unattended", langue: "", clavier: "", fuseau: "", cle: "",
   reseau: "", ip: "", prefixe: "24", passerelle: "", dns: dns.join(" "), autreImage: false, ansible: "", playbook: "", variables: "",
   domaine, identifiant: "", nomComplet: "", groupes: "", secret: "", secret2: "", cles: "", racine: "", fins: {},
   parCarte: false, cartes: {},
@@ -195,6 +197,7 @@ export function erreursDe(choix: Choix): Erreurs {
   const { systeme, modele, reglages: r } = choix;
   const debian = systeme.type === "debian";
   const linux = systeme.type === "linux";
+  const kickstart = linux && utiliseKickstart(systeme.famille);
   const proxmox = estProxmox(systeme.famille);
   const prepare = prepareWindows(choix);
   const serveur = estServeurWindows(systeme);
@@ -250,7 +253,13 @@ export function erreursDe(choix: Choix): Erreurs {
       refuser("dns", !r.dns.split(" ").filter(Boolean).every((d) => IPV4.test(d)) && "Des adresses séparées par des espaces.");
     }
   }
-  if (r.ansible === "override") {
+  if (debian || kickstart) {
+    const lignes = r.cles.split(/\r?\n/).map((ligne) => ligne.trim()).filter(Boolean);
+    refuser("cles", (new TextEncoder().encode(r.cles).length > 8192
+      || lignes.some((ligne) => /[\r]|PRIVATE KEY-----/.test(ligne) || !/^(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-[a-z0-9-]+)[\t\f ]+[A-Za-z0-9+/]+={0,2}(?:[\t\f ]|$)/.test(ligne)))
+      && "Indiquez une clé SSH publique par ligne.");
+  }
+  if (proposeAnsible(systeme) && r.ansible === "override") {
     refuser("playbook", !r.playbook && "Choisissez le playbook.");
     refuser("variables", r.variables !== "" && !objetJson(r.variables) && "Un objet JSON, par exemple : {\"role\": \"web\"}");
   }
@@ -260,6 +269,13 @@ export function erreursDe(choix: Choix): Erreurs {
 export const demandeAnsible = ({ ansible: mode, playbook, variables }: Reglages) => ({
   ...(mode ? { ansible_mode: mode } : {}),
   ...(mode === "override" ? { ansible_role: playbook, ...(variables ? { ansible_extra_vars: variables } : {}) } : {}),
+});
+
+export const reglagesKickstart = (r: Reglages) => ({
+  ...(r.langue ? { locale: r.langue } : {}),
+  ...(r.clavier ? { keymap: r.clavier } : {}),
+  ...(r.fuseau.trim() ? { zone: r.fuseau.trim() } : {}),
+  ...(r.cles.trim() ? { admin_user_pubkeys: r.cles } : {}),
 });
 
 function reseau({ reseau: mode, ip, prefixe, passerelle, dns }: Reglages) {
@@ -327,6 +343,7 @@ export function demandeDe(choix: Choix, disque: string, { enTest, redemarrer }: 
       systeme: "linux",
       corps: {
         system: systeme.image.family, image: systeme.image.id, disk: disque, hostname: r.nom, confirm: true,
+        ...(utiliseKickstart(systeme.famille) ? reglagesKickstart(r) : {}),
         ...(proposeAnsible(systeme) ? demandeAnsible(r) : {}),
         ...(modele
           ? { preset: modele.id, ...(modele.remplace ? { replace_image: true } : {}) }

@@ -261,7 +261,7 @@ function parc(): FicheAppareil[] {
       n: 5, nom: "atelier-05", etat: "echec", ip: true, vu: aujourdhui("09:36"), ajoute: le("2026-12-20"),
       operation: ["install", "failed", aujourdhui("09:36")],
       releve: { marque: "HP", modele: "ProDesk 600 G5", serie: "EXEMPLE05", processeur: "Intel Core i5-9500", coeurs: 6, barrettes: [8], memoire: DDR4(2666), carte: "8594", graphique: ["Intel", "UHD 630"], ports: [port(5)], secureBoot: false, disques: [disque("/dev/sda", go(240), "Crucial BX500", "EX-240-05", [[mo(538), "vfat"], [go(231), "ext4"]])] },
-      plus: { planned_system: debian(null), preset: MODELES.standard },
+      plus: { planned_system: systeme("almalinux", "10", null) },
     }),
     fiche({
       n: 6, nom: "atelier-06", etat: "programmee", ip: true, vu: aujourdhui("09:49"), ajoute: le("2026-12-21"),

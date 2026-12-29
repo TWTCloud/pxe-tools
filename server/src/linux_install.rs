@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 
+pub(crate) mod storage;
+
 pub const PREFIX: &str = "/pxe/linux/auto/";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -26,7 +28,11 @@ pub enum Source {
 
 impl Source {
     pub(crate) fn supports_ansible(&self) -> bool {
-        matches!(self, Self::Ubuntu(_) | Self::Rhel9(_) | Self::Rpm { .. })
+        matches!(self, Self::Ubuntu(_)) || self.kickstart()
+    }
+
+    pub(crate) fn kickstart(&self) -> bool {
+        matches!(self, Self::Rhel9(_) | Self::Rpm { .. })
     }
 
     pub(crate) fn proxmox(&self) -> Option<(Product, &str)> {
@@ -50,6 +56,8 @@ pub struct Plan {
     /// octets du seul disque de la machine.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) storage: Option<storage::Layout>,
     pub hostname: String,
     pub login: String,
     pub password_hash: String,
@@ -57,6 +65,8 @@ pub struct Plan {
     pub proxmox_email: String,
     #[serde(default, skip_serializing_if = "Regional::is_default")]
     pub regional: Regional,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub admin_user_pubkeys: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ansible: Option<preseed::AnsibleAccess>,
 }
@@ -113,9 +123,17 @@ impl Plan {
             } else {
                 valid_hostname(&self.hostname) && preseed::technical_account(&self.login)
             }
+            && self
+                .storage
+                .as_ref()
+                .is_none_or(|layout| self.source.kickstart() && layout.valid(&self.disk))
             && self.password_hash.starts_with("$6$")
             && preseed::sanitized_hash(&self.password_hash).is_some()
             && self.regional.refusal().is_none()
+            && (self.admin_user_pubkeys.is_empty()
+                || self.source.kickstart()
+                    && self.admin_user_pubkeys.len() <= 8192
+                    && preseed::public_keys(&self.admin_user_pubkeys).all(preseed::public_key))
             && self.ansible.as_ref().is_none_or(|access| {
                 self.source.supports_ansible()
                     && access.valid()
@@ -146,7 +164,7 @@ impl Plan {
             launcher = launcher.replace("ssh.service", "sshd.service");
         }
         let target = "/etc/systemd/system-generators/pxe-first-boot";
-        let rpm = matches!(self.source, Source::Rhel9(_) | Source::Rpm { .. });
+        let rpm = self.source.kickstart();
         let mut save = format!(
             "umask 077\nmkdir -p /etc/systemd/system-generators\nprintf '%s' '{}' | base64 -d > {target}\nchmod 0700 {target}",
             STANDARD.encode(launcher)
@@ -164,7 +182,7 @@ impl Plan {
             if rpm {
                 write!(save, "\nsystemctl enable sshd.service\nrestorecon -RF /home/{user}/.ssh /etc/sudoers.d/{user} /etc/ssh").ok()?;
             }
-            let chroot = if rpm { "" } else { "chroot /target " };
+            let chroot = if rpm { r#"chroot "$root" "# } else { "chroot /target " };
             fingerprint = format!(
                 "ssh_key=$({chroot}/usr/bin/ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub)\nssh_fingerprint=$(printf '%s\\n' \"$ssh_key\" | awk '{{print $2}}')\n"
             );
@@ -257,7 +275,6 @@ impl Plan {
                 Some(format!("#cloud-config\n{content}\n"))
             }
             Source::Rhel9(_) | Source::Rpm { .. } => {
-                let disk = self.disk.strip_prefix("/dev/")?;
                 let header = match &self.source {
                     Source::Rhel9(_) if version.starts_with("10.") => {
                         if self.identity == SOLE_DISK {
@@ -294,8 +311,17 @@ impl Plan {
                         unreachable!("Not a Kickstart installation")
                     }
                 };
+                let failure_report = format!(
+                    "report_failure() {{\n    printf '%b\\n' \"$reason\" >&2\n    anaconda_log /tmp | curl -fsS --connect-timeout 5 --max-time 15 -o /dev/null \\\n        -H 'Authorization: Bearer {token}' --data-urlencode 'anaconda_log@-' \\\n        'http://{authority}/api/install-end?mac={machine_mac}&status=failed' 2>/dev/null\n}}\n{ANACONDA_LOG}"
+                );
+                let signals = format!("{failure_report}\n{signals}");
+                let mut accounts = String::new();
+                for key in preseed::public_keys(&self.admin_user_pubkeys) {
+                    accounts.push_str(&sshkey(&self.login, key));
+                }
                 let (packages, appstream) = match (&self.ansible, &self.source) {
-                    (None, _) => ("", String::new()),
+                    (None, _) if accounts.is_empty() => ("", String::new()),
+                    (None, _) => ("\nopenssh-server", String::new()),
                     // Le Python d’origine d’Enterprise Linux 8 est trop ancien pour Ansible Core.
                     (Some(_), Source::Rpm { version, .. }) if version == "8" => (
                         "\nopenssh-server\nsudo\npython3.11\niproute",
@@ -303,21 +329,27 @@ impl Plan {
                     ),
                     (Some(_), _) => ("\nopenssh-server\nsudo\npython3\niproute", String::new()),
                 };
+                if !accounts.is_empty() {
+                    accounts.push_str("services --enabled=sshd\n");
+                }
+                let guards = self.hardware_guard(boot_mac);
+                let storage = storage::script(self)?;
                 Some(format!(
                     "{header}{}\n\
                      network --bootproto=dhcp --device={boot_mac} --activate --hostname={}\n\
                      url --url={}\n{appstream}firstboot --disable\nrootpw --lock\n\
                      user --name={} --groups=wheel --iscrypted --password={}\n\
-                     cmdline\nreboot\nignoredisk --only-use={disk}\n\
-                     clearpart --all --initlabel --drives={disk}\nautopart --type=lvm --nohome\n\
+                     {accounts}cmdline\nreboot\n%include /tmp/twt-deploy-storage.ks\n\
                      %pre --erroronfail --log=/tmp/pxe-tools-guard.log\n\
-                     {signals}\nstep=partitioning_started\n{guard}\n\
+                     {signals}\nstep=partitioning_started\n{guards}\n{storage}\n\
                      phase disk-guard success\ncheckpoint info ''\n%end\n\
                      %onerror\n{signals}\nstep=partitioning_started\n{}\nfailed\n%end\n\
                      %packages\n@^{environment}\ncurl{packages}\n%end\n\
-                     %post --erroronfail\n{signals}\nstep=late_command_started\n{}\nset -eu\n\
+                     %post --erroronfail --nochroot\n{signals}\nstep=late_command_started\n{}\nset -eu\n\
                      phase late-command running\ncheckpoint info ''\n\
-                     {save}\nrestorecon {target}\nphase late-command success\n{end}\n%end\n",
+                     root=/mnt/sysroot\n[ -f \"$root/etc/os-release\" ] || root=/mnt/sysimage\n\
+                     chroot \"$root\" /bin/sh -eu <<'TARGET'\n{save}\nrestorecon {target}\nTARGET\n\
+                     phase late-command success\n{end}\n%end\n",
                     self.regional.kickstart(),
                     self.hostname,
                     repo,
@@ -331,6 +363,16 @@ impl Plan {
     }
 
     fn guard(&self, boot_mac: &str) -> String {
+        format!(
+            "{}{}\n{}test -b '{}'\n",
+            self.hardware_guard(boot_mac),
+            reason("Le disque cible ne correspond pas à l’inventaire"),
+            self.disk_check(),
+            self.disk
+        )
+    }
+
+    fn hardware_guard(&self, boot_mac: &str) -> String {
         let arch = if self.arch == "arm64" {
             "aarch64"
         } else {
@@ -341,14 +383,10 @@ impl Plan {
              {}\ntest -d /sys/firmware/efi\n\
              {}\ntest \"$(uname -m)\" = {arch}\n\
              udevadm settle\n\
-             {}\ngrep -Fiqx -- '{boot_mac}' /sys/class/net/*/address\n\
-             {}\n{}test -b '{}'\n",
+             {}\ngrep -Fiqx -- '{boot_mac}' /sys/class/net/*/address\n",
             reason("L’appareil n’a pas démarré en UEFI"),
             reason("L’architecture ne correspond pas à l’inventaire"),
             reason("La carte réseau de démarrage est absente"),
-            reason("Le disque cible ne correspond pas à l’inventaire"),
-            self.disk_check(),
-            self.disk
         )
     }
 
@@ -479,6 +517,16 @@ esac
         }
         check
     }
+}
+
+fn sshkey(login: &str, key: &str) -> String {
+    // Kickstart only needs the type and payload; comments may contain quotes or non-ASCII text.
+    let key = key
+        .split_ascii_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("sshkey --username={login} \"{key}\"\n")
 }
 
 /// Langues proposées : celles que la console de l’appareil sait écrire, en alphabet latin.
@@ -640,10 +688,9 @@ impl Regional {
     }
 }
 
-/// Chaîne JSON sans caractère accentué : dracut relit le Kickstart avant toute locale UTF-8.
-fn reason(text: &str) -> String {
-    let escaped: String = text
-        .chars()
+/// Dracut relit le Kickstart avant toute locale UTF-8.
+fn ascii(text: &str) -> String {
+    text.chars()
         .map(|character| {
             if character.is_ascii() {
                 character.to_string()
@@ -651,9 +698,30 @@ fn reason(text: &str) -> String {
                 format!("\\u{:04x}", character as u32)
             }
         })
-        .collect();
-    format!("reason='{escaped}'")
+        .collect()
 }
+
+fn reason(text: &str) -> String {
+    format!("reason='{}'", ascii(text))
+}
+
+// Only installer logs are read, and only complete lines are kept when reading a byte tail.
+const ANACONDA_LOG: &str = r#"anaconda_log() (
+    export LC_ALL=C
+    for name in anaconda storage packaging; do
+        log="$1/$name.log"
+        [ -r "$log" ] || continue
+        printf '\n[%s.log]\n' "$name"
+        if [ "$(wc -c < "$log")" -gt 4096 ]; then
+            tail -c 4096 "$log" | sed '1d'
+        else
+            head -c 4096 "$log"
+        fi | tr -cd '\11\12\40-\176' | awk '
+            { gsub(/[[:alpha:]][[:alnum:]+.-]*:\/\/[^[:space:]]+/, "[adresse masquee]") }
+            tolower($0) !~ /passw|pwhash|rootpw|iscrypted|secret|token|credential|authorization|:\/\/|[$]/ && NF
+        ' | tail -n 25
+    done
+)"#;
 
 /// Anaconda n’exécute pas `%onerror` quand `%pre` ou `%post` échoue : chaque script signale
 /// donc lui-même son échec.
@@ -667,6 +735,7 @@ checkpoint() {{
 }}
 failed() {{
     checkpoint error "{{\"raison\":\"$reason\"}}"
+    if command -v report_failure >/dev/null && report_failure; then return; fi
     send -H 'Authorization: Bearer {token}' --data '' 'http://{authority}/api/install-end?mac={mac}&status=failed'
 }}
 trap 'code=$?; [ "$code" = 0 ] || failed; exit "$code"' EXIT"#
@@ -742,11 +811,13 @@ mod reusable_linux_model {
                 disk: disk.into(),
                 serial: serial.into(),
                 identity: String::new(),
+                storage: None,
                 hostname: name.into(),
                 login: login.into(),
                 password_hash: hash.to_string(),
                 proxmox_email: String::new(),
                 regional: Regional::default(),
+                admin_user_pubkeys: String::new(),
                 ansible: None,
             };
             let answer = plan.configuration(mac, &token, server, 80, "9").unwrap();
@@ -770,7 +841,6 @@ mod reusable_linux_model {
                     (early.to_owned(), late.to_owned(), payload(late))
                 }
                 Source::Rhel9(_) => {
-                    let drive = disk.strip_prefix("/dev/").unwrap();
                     for line in [
                         "#version=RHEL9".to_owned(),
                         format!(
@@ -780,8 +850,9 @@ mod reusable_linux_model {
                         format!(
                             "network --bootproto=dhcp --device={mac} --activate --hostname={name}"
                         ),
-                        format!("ignoredisk --only-use={drive}"),
-                        format!("clearpart --all --initlabel --drives={drive}"),
+                        "%include /tmp/twt-deploy-storage.ks".to_owned(),
+                        "ignoredisk --only-use=$disk1".to_owned(),
+                        "clearpart --all --initlabel --drives=$disk1".to_owned(),
                         "autopart --type=lvm --nohome".to_owned(),
                         "reboot".to_owned(),
                     ] {
@@ -800,8 +871,13 @@ mod reusable_linux_model {
                 _ => unreachable!(),
             };
             assert!(guard.contains(&format!("grep -Fiqx -- '{mac}'")));
-            assert!(guard.contains(&format!("awk -v serial='{serial}'")));
-            assert!(guard.contains(&format!("test \"$actual\" = '{disk}'")));
+            if source.kickstart() {
+                let drive = disk.strip_prefix("/dev/").unwrap();
+                assert!(guard.contains(&format!("resolve_disk '' '{serial}' '{drive}'")));
+            } else {
+                assert!(guard.contains(&format!("awk -v serial='{serial}'")));
+                assert!(guard.contains(&format!("test \"$actual\" = '{disk}'")));
+            }
             assert!(finish.contains(&format!("/api/install-end?mac={mac}&status=success")));
             assert!(finish.contains("first_boot=1"));
             assert!(
@@ -868,11 +944,13 @@ mod reusable_linux_model {
                 disk: "/dev/sda".into(),
                 serial: "DEMO".into(),
                 identity: String::new(),
+                storage: None,
                 hostname: "srv-demo".into(),
                 login: "operator".into(),
                 password_hash: "$6$demo$exemple".into(),
                 proxmox_email: String::new(),
                 regional: Regional::default(),
+                admin_user_pubkeys: String::new(),
                 ansible: preseed::AnsibleAccess::read(&db).unwrap(),
             };
             let answer = plan
@@ -945,6 +1023,7 @@ mod kickstart {
             disk: "/dev/sda".into(),
             serial: "FIXTURE-A".into(),
             identity: String::new(),
+            storage: None,
             hostname: "node-a".into(),
             login: "fixtureadmin".into(),
             password_hash: preseed::hash_installation_password("offline-fixture-only")
@@ -952,6 +1031,7 @@ mod kickstart {
                 .to_string(),
             proxmox_email: String::new(),
             regional: Regional::default(),
+            admin_user_pubkeys: String::new(),
             ansible: None,
         }
     }
@@ -1036,19 +1116,78 @@ mod kickstart {
     }
 
     #[test]
+    fn kickstart_installs_each_public_key_and_opens_ssh() {
+        let mut plan = plan("almalinux", "10");
+        plan.admin_user_pubkeys =
+            "ssh-ed25519 AAAA commentaire \"français\"\r\n\nssh-rsa BBBB autre".into();
+        let answer = render(&plan).unwrap();
+        let keys: Vec<_> = answer
+            .lines()
+            .filter(|line| line.starts_with("sshkey "))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "sshkey --username=fixtureadmin \"ssh-ed25519 AAAA\"",
+                "sshkey --username=fixtureadmin \"ssh-rsa BBBB\"",
+            ]
+        );
+        assert!(answer.contains("services --enabled=sshd\n"));
+        assert!(answer.contains("\nopenssh-server\n"));
+        assert!(!answer.contains("commentaire"));
+        plan.admin_user_pubkeys =
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----".into();
+        assert!(render(&plan).is_none());
+    }
+
+    #[test]
+    fn the_ansible_account_gets_its_key_sudo_and_python() {
+        let mut plan = plan("rocky", "9");
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE settings(key TEXT, value TEXT);
+             INSERT INTO settings(key,value) VALUES ('ansible_enabled','on'),
+             ('ansible_target_user','automation'),('ansible_ssh_pubkey','ssh-ed25519 AAAA');",
+        )
+        .unwrap();
+        plan.ansible = preseed::AnsibleAccess::read(&db).unwrap();
+        let answer = render(&plan).unwrap();
+        assert!(answer.contains("\nopenssh-server\nsudo\npython3\n"));
+        assert!(answer.contains("visudo -cf /etc/sudoers.d/automation"));
+        assert!(answer.contains("chroot \"$root\" /bin/sh -eu"));
+        assert!(answer.contains("chroot \"$root\" /usr/bin/ssh-keygen"));
+        plan.login = "automation".into();
+        assert!(render(&plan).is_none());
+    }
+
+    #[test]
     fn each_distribution_gets_an_environment_that_it_publishes() {
         for (distro, version, environment) in [
             ("almalinux", "10", "@^minimal-environment"),
             ("rocky", "9", "@^minimal-environment"),
+            ("centos", "10", "@^minimal-environment"),
             ("fedora", "45", "@^custom-environment"),
+            ("oracle", "10.3", "@^minimal-environment"),
+            ("rhel", "9.6", "@^minimal-environment"),
         ] {
-            let answer = answer(distro, version);
+            let answer = if distro == "rhel" {
+                let mut plan = plan("rocky", "9");
+                plan.source = Source::Rhel9("https://mirror.example.test/rhel".into());
+                render(&plan).unwrap()
+            } else {
+                answer(distro, version)
+            };
             assert!(answer.lines().any(|line| line == environment), "{distro}");
             assert!(answer.is_ascii(), "{distro}");
             for section in ["%pre --erroronfail", "%onerror", "%post --erroronfail"] {
                 let (_, script) = answer.split_once(section).unwrap();
                 let (script, _) = script.split_once("%end").unwrap();
                 assert!(script.contains("&status=failed"), "{distro}: {section}");
+                assert!(
+                    script.contains("--data-urlencode 'anaconda_log@-'"),
+                    "{distro}: {section}"
+                );
+                assert!(script.contains("anaconda_log /tmp"), "{distro}: {section}");
             }
         }
     }
@@ -1082,6 +1221,60 @@ mod kickstart {
         assert_eq!(calls.lines().count(), 1, "{calls}");
         assert!(calls.trim_end().ends_with("code=partitioning_started&level=info"), "{calls}");
     }
+
+    #[test]
+    fn failure_upload_keeps_clean_bounded_log_tails_and_can_fall_back() {
+        let root = std::env::temp_dir().join(crate::random_hex::<16>().unwrap());
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("anaconda.log"), format!(
+            "trop ancien\n{}\nERROR paquet indisponible\x1b\x07\npassword: exemple\nuser --password=$6$exemple$empreinte\n",
+            "ancienne trace\n".repeat(400)
+        )).unwrap();
+        std::fs::write(root.join("storage.log"), "ERROR disque introuvable\n").unwrap();
+        std::fs::write(
+            root.join("packaging.log"),
+            "ERROR miroir injoignable https://miroir.example.test/fedora\n",
+        )
+        .unwrap();
+        let answer = answer("fedora", "45");
+        let (script, _) = answer
+            .split_once("%onerror\n")
+            .unwrap()
+            .1
+            .split_once("%end")
+            .unwrap();
+        let script = script.replace("anaconda_log /tmp", "anaconda_log \"$TWT_TEST_LOG_DIR\"");
+        for result in ["0", "7"] {
+            let stub = r#"curl() {
+                case "$*" in
+                    *anaconda_log*) cat; return "$2_RESULT" ;;
+                    *) printf 'appel %s\n' "$*" ;;
+                esac
+            }"#
+            .replace("$2_RESULT", result);
+            let script = script.replace("\nfailed\n", "\nset -eu\nexit 3\n");
+            let output = Command::new("bash")
+                .args(["-c", &format!("{stub}\n{script}")])
+                .env("TWT_TEST_LOG_DIR", &root)
+                .output()
+                .unwrap();
+            let log = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(output.status.code(), Some(3));
+            assert!(log.contains("ERROR paquet indisponible\n"));
+            assert!(log.contains("ERROR disque introuvable\n"));
+            assert!(log.contains("ERROR miroir injoignable [adresse masquee]\n"));
+            assert!(!log.contains("trop ancien"));
+            for omitted in ["password", "empreinte", "\x1b", "\x07"] {
+                assert!(!log.contains(omitted));
+            }
+            assert!(log.len() < 13 * 1024);
+            assert_eq!(
+                log.contains("--data  http://192.0.2.1/api/install-end"),
+                result == "7"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -1105,6 +1298,7 @@ mod disks_without_serial {
             for &(name, size, serial, wwid) in disks {
                 let disk = root.join("block").join(name);
                 std::fs::create_dir_all(disk.join("device")).unwrap();
+                std::fs::write(disk.join("removable"), "0").unwrap();
                 std::fs::write(disk.join("size"), (size / 512).to_string()).unwrap();
                 if !serial.is_empty() {
                     std::fs::write(disk.join("device/serial"), serial).unwrap();
@@ -1134,6 +1328,7 @@ mod disks_without_serial {
             disk: "/dev/sda".into(),
             serial: value.into(),
             identity: identity.into(),
+            storage: None,
             hostname: "node-a".into(),
             login: "fixtureadmin".into(),
             password_hash: preseed::hash_installation_password("offline-fixture-only")
@@ -1141,6 +1336,7 @@ mod disks_without_serial {
                 .to_string(),
             proxmox_email: String::new(),
             regional: Regional::default(),
+            admin_user_pubkeys: String::new(),
             ansible: None,
         }
     }
@@ -1165,6 +1361,189 @@ mod disks_without_serial {
         Source::Rhel9("https://repo.example.invalid/rhel9".into())
     }
 
+    fn kickstart_check(
+        plan: &Plan,
+        sysfs: &Sysfs,
+        disks: &str,
+        mounts: &str,
+        format: &str,
+        size: u64,
+    ) -> Result<String, String> {
+        let output = sysfs.0.join("storage.ks");
+        let fixture = sysfs.0.to_str().unwrap();
+        let script = storage::script(plan)
+            .unwrap()
+            .replace("/sys/block", &format!("{fixture}/block"))
+            .replace("/sys/class/nvme", &format!("{fixture}/nvme"))
+            .replace("/proc/cmdline", &format!("{fixture}/cmdline"))
+            .replace("/tmp/twt-deploy-storage.ks", output.to_str().unwrap());
+        if !sysfs.0.join("cmdline").exists() {
+            std::fs::write(sysfs.0.join("cmdline"), "inst.repo=https://example.test/\n").unwrap();
+        }
+        let _ = std::fs::remove_file(&output);
+        let run = Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                r#"set -eu
+trap 'status=$?; if [ "$status" -ne 0 ]; then printf "%s" "$reason" >&2; fi' EXIT
+lsblk() {{
+    case "$2" in
+        KNAME,TYPE,SERIAL) printf '%s\n' '{disks}';;
+        MOUNTPOINT) printf '%s\n' '{mounts}';;
+        FSTYPE) printf '%s\n' '{format}';;
+        MAJ:MIN) printf '%s\n' '8:0' '8:1';;
+        SIZE) printf '%s\n' '{size}';;
+        *) return 2;;
+    esac
+}}
+findmnt() {{ printf '%s\n' '8:1'; }}
+{script}"#
+            ))
+            .output()
+            .unwrap();
+        if run.status.success() {
+            Ok(std::fs::read_to_string(output).unwrap())
+        } else {
+            assert!(!output.exists());
+            Err(String::from_utf8_lossy(&run.stderr).into_owned())
+        }
+    }
+
+    #[test]
+    fn kickstart_can_follow_a_serial_or_wwid_after_a_rename() {
+        let sysfs = Sysfs::new(&[("sdb", SIZE, "", WWID), ("sda", SIZE, "", "")]);
+        for (kind, identity) in [("", "DEMO-01"), ("wwid", WWID)] {
+            let plan = plan(rhel(), kind, identity);
+            assert_eq!(
+                kickstart_check(&plan, &sysfs, "sda disk DECOY\nsdb disk demo-01", "", "", SIZE).unwrap(),
+                "ignoredisk --only-use=sdb\nclearpart --all --initlabel --drives=sdb\nbootloader --boot-drive=sdb\nautopart --type=lvm --nohome\n"
+            );
+        }
+        let wwid_plan = plan(rhel(), "wwid", WWID);
+        let duplicate = Sysfs::new(&[("sda", SIZE, "", WWID), ("sdb", SIZE, "", WWID)]);
+        assert!(
+            kickstart_check(&wwid_plan, &duplicate, "sda disk\nsdb disk", "", "", SIZE)
+                .unwrap_err()
+                .contains("Plusieurs disques")
+        );
+        let plan = plan(rhel(), "", "DEMO-01");
+        let sysfs = Sysfs::new(&[("sdb", SIZE, "DEMO-01", "")]);
+        assert!(kickstart_check(&plan, &sysfs, "sdb disk", "", "", SIZE)
+            .unwrap()
+            .contains("--only-use=sdb"));
+        assert!(kickstart_check(&plan, &sysfs, "sdb disk OTHER-ID", "", "", SIZE).is_err());
+    }
+
+    #[test]
+    fn kickstart_refuses_unsafe_or_ambiguous_names_and_installation_media() {
+        let plan = plan(rhel(), "", "DEMO-01");
+        let sysfs = Sysfs::new(&[("sda", SIZE, "", ""), ("sdb", SIZE, "", "")]);
+        for (disks, mounts, format, reason) in [
+            ("sda disk DECOY", "", "", "Aucun disque"),
+            ("sr0 rom DEMO-01", "", "", "Aucun disque"),
+            (
+                "sda disk DEMO-01\nsdb disk DEMO-01",
+                "",
+                "",
+                "Plusieurs disques",
+            ),
+            ("sda,autre disk DEMO-01", "", "", "nom du disque"),
+            ("sda disk DEMO-01", "/run/install/repo", "", r"m\u00e9dia"),
+            ("sda disk DEMO-01", "", "iso9660", r"m\u00e9dia"),
+        ] {
+            let error = kickstart_check(&plan, &sysfs, disks, mounts, format, SIZE).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+        std::fs::write(sysfs.0.join("block/sdb/removable"), "1").unwrap();
+        assert!(
+            kickstart_check(&plan, &sysfs, "sdb disk DEMO-01", "", "", SIZE)
+                .unwrap_err()
+                .contains("amovible")
+        );
+        let backing = sysfs.0.join("image.iso");
+        std::fs::write(&backing, "").unwrap();
+        std::fs::create_dir_all(sysfs.0.join("block/loop0/loop")).unwrap();
+        std::fs::write(
+            sysfs.0.join("block/loop0/loop/backing_file"),
+            backing.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(
+            kickstart_check(&plan, &sysfs, "sda disk DEMO-01", "", "", SIZE)
+                .unwrap_err()
+                .contains(r"m\u00e9dia")
+        );
+        std::fs::write(
+            sysfs.0.join("cmdline"),
+            "quiet inst.stage2=hd:LABEL=INSTALL",
+        )
+        .unwrap();
+        assert!(
+            kickstart_check(&plan, &sysfs, "sda disk DEMO-01", "", "", SIZE)
+                .unwrap_err()
+                .contains(r"m\u00e9dia")
+        );
+    }
+
+    #[test]
+    fn kickstart_checks_the_only_unidentified_disks_size() {
+        let plan = plan(rhel(), SOLE_DISK, &SIZE.to_string());
+        let sysfs = Sysfs::new(&[("sda", SIZE, "", ""), ("sdb", SIZE, "", "")]);
+        assert!(kickstart_check(&plan, &sysfs, "sda disk", "", "", SIZE).is_ok());
+        for (disks, size) in [
+            ("sda disk", SIZE * 2),
+            ("sda disk NEW-ID", SIZE),
+            ("sda disk\nsdb disk DECOY", SIZE),
+            ("sdb disk", SIZE),
+        ] {
+            assert!(kickstart_check(&plan, &sysfs, disks, "", "", size).is_err());
+        }
+        let named = Sysfs::new(&[("sda", SIZE, "DEMO-01", "")]);
+        assert!(kickstart_check(&plan, &named, "sda disk", "", "", SIZE).is_err());
+    }
+
+    #[test]
+    fn kickstart_rewrites_both_members_or_writes_nothing() {
+        let mut plan = plan(rhel(), "", "DEMO-01");
+        plan.storage = Some(storage::Layout {
+            recipe: storage::tests::mirror(true),
+            second: Some(storage::Disk {
+                path: "/dev/sdb".into(),
+                kind: "wwid".into(),
+                value: WWID.into(),
+            }),
+        });
+        let sysfs = Sysfs::new(&[
+            ("sda", SIZE, "", WWID),
+            ("sdb", SIZE, "", ""),
+            ("sdc", SIZE, "", ""),
+        ]);
+        let actual = kickstart_check(
+            &plan,
+            &sysfs,
+            "sda disk\nsdb disk DEMO-01\nsdc disk DECOY",
+            "",
+            "",
+            SIZE,
+        )
+        .unwrap();
+        let expected = storage::translate(&plan.storage.as_ref().unwrap().recipe, &Value::Null)
+            .unwrap()
+            .replace("$disk1", "sdb")
+            .replace("$disk2", "sda");
+        assert_eq!(actual, expected);
+        assert!(kickstart_check(
+            &plan,
+            &sysfs,
+            "sdb disk DEMO-01\nsdc disk DECOY",
+            "",
+            "",
+            SIZE
+        )
+        .is_err());
+        assert!(kickstart_check(&plan, &sysfs, "sda disk DEMO-01", "", "", SIZE).is_err());
+    }
+
     #[test]
     fn rhel_10_kickstart_targets_only_the_identified_disk_and_signals_first_boot() {
         let token = "a".repeat(64);
@@ -1182,17 +1561,11 @@ mod disks_without_serial {
             .configuration(&plan.boot_mac, &token, server, 80, "10.3")
             .unwrap();
         assert!(answer.starts_with("#version=RHEL10\n"));
-        assert!(answer
-            .contains("ignoredisk --only-use=sda\nclearpart --all --initlabel --drives=sda\n"));
+        assert!(answer.contains(
+            "ignoredisk --only-use=$disk1\nclearpart --all --initlabel --drives=$disk1\n"
+        ));
         assert!(answer.contains("%pre --erroronfail"));
         assert!(answer.contains("first_boot=1"));
-        assert!(accepts(&plan, &[], "/dev/sda disk DEMO-01"));
-        assert!(!accepts(&plan, &[], "/dev/sdb disk DEMO-01"));
-        assert!(!accepts(
-            &plan,
-            &[],
-            "/dev/sda disk DEMO-01\n/dev/sdb disk DEMO-01"
-        ));
     }
 
     #[test]
@@ -1422,7 +1795,12 @@ mod disks_without_serial {
         for source in [rhel(), Source::Ubuntu("24.04".into())] {
             for (identity, value) in [(SOLE_DISK, single.as_str()), ("wwid", WWID)] {
                 let answer = configuration(&plan(source.clone(), identity, value)).unwrap();
-                assert!(answer.contains(&format!("set -- strict '' - '' '/dev/sda:{identity}={value}'")), "{identity}");
+                let expected = if source.kickstart() {
+                    format!("resolve_disk '{identity}' '{value}' 'sda'")
+                } else {
+                    format!("set -- strict '' - '' '/dev/sda:{identity}={value}'")
+                };
+                assert!(answer.contains(&expected), "{identity}");
                 assert!(answer.is_ascii(), "{identity}");
             }
         }

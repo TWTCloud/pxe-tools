@@ -285,11 +285,7 @@ fn valid(key: &str, value: &str) -> bool {
         "admin_user_groups" => value
             .split(',')
             .all(|group| crate::preseed::technical_account(group.trim())),
-        "admin_user_pubkeys" => value
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .all(crate::preseed::public_key),
+        "admin_user_pubkeys" => crate::preseed::public_keys(value).all(crate::preseed::public_key),
         "network_mode" => matches!(value, "dhcp" | "static"),
         "root_login_mode" => matches!(value, "disabled" | "enabled"),
         "static_ip" | "static_gateway" => value.parse::<Ipv4Addr>().is_ok(),

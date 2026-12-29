@@ -36,6 +36,10 @@ installation is recorded.
 - Debian installs in BIOS or UEFI mode. The other systems need a client in UEFI
   mode. For Proxmox VE and Proxmox Backup Server, select the disk by serial
   number or WWID.
+- With Kickstart, choose the language, keyboard, time zone and SSH keys.
+  The installer locates the disk by serial number or WWID. You can choose
+  plain partitions, LVM or RAID 1. Installation tracking shows the log when
+  Anaconda can send it.
 - For XCP-ng, download the verified full ISO from the catalog. Set the root
   password and select a disk by serial number or WWID. Use an untagged PXE
   network and disable Secure Boot. PXE and disk boot with Secure Boot remain
@@ -77,7 +81,8 @@ and the [Windows Server guide](docs/windows-server.md).
   Oracle Linux. After a timeout, check on the machine that the task has
   finished before retrying. [Ansible module guide](modules/ansible/NATIVE.md)
 - The source tree includes Ansible installations for Nextcloud, Dolibarr and
-  DocuSeal on Debian 13, Ubuntu 24.04 and 26.04, and Fedora 43 to 45.
+  DocuSeal on Debian 13, Ubuntu 24.04 and 26.04, and Fedora 43 to 45. On Fedora,
+  select applications in the same wizard as Kickstart settings and partitioning.
   All six releases use Docker and Compose from their distribution repositories. [Applications playbook](modules/applications/README.md) ·
   [Install applications through the API](docs/access-api.md#installer-une-application-par-lapi)
 

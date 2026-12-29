@@ -60,9 +60,19 @@ fn correct(file: &DatabaseFile, status: &str) {
 }
 
 fn end(file: &DatabaseFile, token: &str, status: &str) -> u16 {
-    install::end(&mut file.open(), true, MAC, token, status, true, None)
-        .unwrap()
-        .0
+    install::end(
+        &mut file.open(),
+        true,
+        MAC,
+        token,
+        install::EndReport {
+            status,
+            expect_first_boot: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .0
 }
 
 type States = (String, String, bool, String, Option<String>);

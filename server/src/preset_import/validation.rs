@@ -47,10 +47,15 @@ pub(super) fn preset(
     if payload["variant"] == crate::deployment_model::VARIANT {
         let advanced = decode(&payload["advanced_config_json"]);
         let text = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
+        let kickstart = crate::deployment_model::kickstart(text("distro"));
+        let keys = text("admin_user_pubkeys");
         if text("name").is_empty()
             || payload["network_mode"] != "dhcp"
             || payload["partition_mode"] != "default"
-            || (!text("ansible_role").is_empty() && text("distro") != "windows")
+            || (!text("ansible_role").is_empty() && text("distro") != "windows" && !kickstart)
+            || (kickstart
+                && (keys.len() > 8192
+                    || !crate::preseed::public_keys(keys).all(crate::preseed::public_key)))
             || !crate::deployment_model::valid(
                 text("distro"), text("admin_user_login"), text("admin_user_pwhash"),
                 text("version_full"), &advanced,
