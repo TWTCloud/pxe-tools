@@ -402,7 +402,7 @@ function Entretien({ service }: { service: Bibliotheque["service"] }) {
     <aside aria-label="Entretien des systèmes" className="flex shrink-0 flex-col gap-3.5 border-kumo-hairline px-4 pb-8 max-xl:border-t max-xl:pt-6 md:px-8 xl:w-[360px] xl:border-l xl:px-6 xl:pt-8">
       {catalogue && (
         <Bloc titre="Actualisation du catalogue" fin={<Switch aria-label="Actualiser automatiquement le catalogue" size="sm" disabled={!modifiable} checked={catalogue.auto.enabled} onCheckedChange={(enabled) => void regler({ ...catalogue.auto, enabled })} />}>
-          PXE Tools peut chercher seul les nouvelles versions. Une image Debian déjà présente, modifiée par son éditeur, est alors retéléchargée.
+          TWT Deploy peut chercher seul les nouvelles versions. Une image Debian déjà présente, modifiée par son éditeur, est alors retéléchargée.
           <div className="mt-3 flex items-center justify-between gap-3">
             <Select aria-label="Fréquence" size="sm" disabled={!modifiable || !catalogue.auto.enabled} value={String(catalogue.auto.interval_hours)} onValueChange={(v) => void regler({ ...catalogue.auto, interval_hours: Number(v) })} items={{ "24": "Chaque jour", "168": "Chaque semaine", "720": "Tous les 30 jours" }} />
             {modifiable && <Button size="sm" variant="secondary" onClick={() => void executer(source.actualiserCatalogue(), "Recherche des nouvelles versions demandée")}>Chercher maintenant</Button>}
@@ -418,7 +418,7 @@ function Entretien({ service }: { service: Bibliotheque["service"] }) {
       {stockage && <FenetreStockage fermer={() => setStockage(false)} />}
       {service && (
         <Bloc titre="Système de service" fin={<Etat {...ETATS_SERVICE[service.state]} />}>
-          Un petit Alpine Linux {service.version}, envoyé aux appareils pour lire leur matériel, les dépanner ou effacer un disque. PXE Tools s’en occupe seul.
+          Un petit Alpine Linux {service.version}, envoyé aux appareils pour lire leur matériel, les dépanner ou effacer un disque. TWT Deploy s’en occupe seul.
           {modifiable && (service.state === "failed" || service.state === "pending") && (
             <div className="mt-3">
               <Button size="sm" variant="secondary" onClick={() => void executer(source.preparerService(), "Préparation demandée", "Pour les processeurs Intel, AMD et ARM.")}>

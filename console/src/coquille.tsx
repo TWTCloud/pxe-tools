@@ -21,8 +21,8 @@ import { aller, lien, useRoute } from "./route.ts";
 import { quand } from "./temps.ts";
 import { appliquerTheme, choisirTheme, useChoixTheme, type ChoixTheme } from "./theme.ts";
 
-const DOCUMENTATION = "https://github.com/TWTCloud/pxe-tools/blob/main/README.fr.md";
-const PROBLEMES = "https://github.com/TWTCloud/pxe-tools/issues";
+const DOCUMENTATION = "https://github.com/TWTCloud/twt-deploy/blob/main/README.fr.md";
+const PROBLEMES = "https://github.com/TWTCloud/twt-deploy/issues";
 const NOUVEL_ONGLET = { target: "_blank", rel: "noopener noreferrer" } as const;
 
 /* ------------------------------------------------------------------ Menu latéral */
@@ -65,9 +65,9 @@ function MenuLateral() {
   return (
     <Sidebar aria-label="Menu principal">
       <Sidebar.Header>
-        <a href={lien("/")} aria-label="PXE Tools, accueil" className="flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-1 text-kumo-default no-underline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
+        <a href={lien("/")} aria-label="TWT Deploy, accueil" className="flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-1 text-kumo-default no-underline focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
           <img src={marque} alt="" className="size-6 shrink-0" />
-          <span className="truncate text-[15px] font-semibold tracking-[-0.01em] transition-opacity duration-(--sidebar-animation-duration) group-data-[state=collapsed]/sidebar:opacity-0">PXE Tools</span>
+          <span className="truncate text-[15px] font-semibold tracking-[-0.01em] transition-opacity duration-(--sidebar-animation-duration) group-data-[state=collapsed]/sidebar:opacity-0">TWT Deploy</span>
         </a>
         {isMobile && <Sidebar.Close aria-label="Fermer le menu" className="ml-auto" />}
       </Sidebar.Header>
@@ -451,7 +451,7 @@ function BarreHaut({ moi }: { moi: Moi | undefined }) {
 
 /* ------------------------------------------------------------------ Pied de page */
 
-export function PiedDePage({ version }: { version: string | null | undefined }) {
+export function PiedDePage({ version, code }: { version: string | null | undefined; code: string | undefined }) {
   const classe = "text-sm text-kumo-subtle no-underline hover:text-kumo-default hover:underline";
   return (
     <footer className="mt-auto flex min-h-12 shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-kumo-hairline px-4 py-2 md:px-8">
@@ -461,7 +461,13 @@ export function PiedDePage({ version }: { version: string | null | undefined }) 
       {version && (
         <>
           <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
-          <a className={classe} href={lien("/reglages/mises-a-jour")}>PXE Tools {version}</a>
+          <a className={classe} href={lien("/reglages/mises-a-jour")}>TWT Deploy {version}</a>
+        </>
+      )}
+      {code && (
+        <>
+          <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
+          <a className={classe} href={code} {...NOUVEL_ONGLET}>Code source</a>
         </>
       )}
       <span aria-hidden="true" className="h-3.5 w-px bg-kumo-line max-sm:hidden" />
@@ -522,7 +528,7 @@ export function Coquille({ children }: { children: ReactNode }) {
         <BanniereCoupure />
         <main id="contenu" tabIndex={-1} className="relative flex min-h-0 flex-1 flex-col overflow-x-clip overflow-y-auto outline-none">
           {children}
-          <PiedDePage version={moi?.version} />
+          <PiedDePage version={moi?.version} code={moi?.source} />
         </main>
       </div>
     </Sidebar.Provider>

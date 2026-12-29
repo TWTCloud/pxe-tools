@@ -14,7 +14,7 @@ export function Activite() {
   const serveur = segments[1] === "serveur";
   return (
     <Page>
-      <EnTete titre="Activité" texte={serveur ? "Ce que le serveur PXE Tools fait pour lui-même : téléchargements, réseau, synchronisations." : "Ce que PXE Tools a fait sur vos appareils : installations, inventaires, effacements et tests."} />
+      <EnTete titre="Activité" texte={serveur ? "Ce que le serveur TWT Deploy fait pour lui-même : téléchargements, réseau, synchronisations." : "Ce que TWT Deploy a fait sur vos appareils : installations, inventaires, effacements et tests."} />
       <div className="mb-4 w-fit">
         <Tabs tabs={[{ value: "", label: "Appareils" }, { value: "serveur", label: "Serveur" }]} value={serveur ? "serveur" : ""} onValueChange={(v) => aller(v ? "/activite/serveur" : "/activite")} />
       </div>

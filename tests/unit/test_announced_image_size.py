@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """The size a mirror announces only drives the progress bar: anything but a plain number counts as unknown."""
 import os
 from pathlib import Path

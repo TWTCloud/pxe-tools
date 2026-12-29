@@ -1,5 +1,5 @@
 <?php
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 declare(strict_types=1);
 
 namespace Admin\Pxe;
@@ -22,7 +22,7 @@ final class PxelinuxMenu
             'PROMPT 0',
             'TIMEOUT 100',
             'DEFAULT local',
-            'MENU TITLE PXE Tools',
+            'MENU TITLE TWT Deploy',
             '',
             'LABEL installer',
             '  MENU LABEL Debian installer (manual)',

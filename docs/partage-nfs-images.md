@@ -1,6 +1,6 @@
 # Partager les ISO conservées avec un hyperviseur (NFS)
 
-PXE Tools peut exposer ses ISO par NFS, en lecture seule, pour qu'un hyperviseur Proxmox VE s'en serve comme
+TWT Deploy peut exposer ses ISO par NFS, en lecture seule, pour qu'un hyperviseur Proxmox VE s'en serve comme
 stockage. Chaque ISO n'est stockée qu'une fois.
 
 > **Pas encore essayé sur un vrai Proxmox VE.** Le partage est désactivé par défaut. Les points à confirmer
@@ -8,9 +8,9 @@ stockage. Chaque ISO n'est stockée qu'une fois.
 
 ## Conditions
 
-- PXE Tools installé par paquet (Debian, Ubuntu, Red Hat et dérivés), pas dans Docker.
+- TWT Deploy installé par paquet (Debian, Ubuntu, Red Hat et dérivés), pas dans Docker.
 - Le serveur NFS du système : `nfs-kernel-server` sur Debian et Ubuntu, `nfs-utils` sur Red Hat. Le paquet de
-  PXE Tools le suggère sans l'installer. Sur Debian et Ubuntu, son installation démarre aussi le serveur NFS du
+  TWT Deploy le suggère sans l'installer. Sur Debian et Ubuntu, son installation démarre aussi le serveur NFS du
   système, sans rien exporter.
 - Au moins une ISO Debian ou Ubuntu téléchargée et conservée. Celle de Proxmox VE n'est pas partagée : elle est
   préparée pour ce serveur et installe sans rien demander.
@@ -53,7 +53,7 @@ pvesm add nfs pxe-tools --server ADRESSE_DE_PXE_TOOLS --export /var/lib/pxe-tool
 ```
 
 Garder `iso` comme seul contenu : le partage est en lecture seule. Garder `vers=4.2` : sans cette option,
-Proxmox VE cherche le partage par des services que PXE Tools n'ouvre pas.
+Proxmox VE cherche le partage par des services que TWT Deploy n'ouvre pas.
 
 ## Ce qui est posé sur le serveur
 

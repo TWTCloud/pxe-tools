@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Read-only discovery prototype. Prints sensitive inventory to stdout only.
 # No networking, block-device reads, mounts or hardware changes are performed.
 set -eu

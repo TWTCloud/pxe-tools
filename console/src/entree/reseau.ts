@@ -3,7 +3,7 @@ import type { Configuration, DemandeReseau, Interface, Role } from "./serveur.ts
 
 export type RoleReseau = Exclude<Role, "console">;
 
-export const ADRESSES: Record<RoleReseau, string> = { proxy: "Box ou routeur", external: "DHCP déjà réglé", server: "PXE Tools" };
+export const ADRESSES: Record<RoleReseau, string> = { proxy: "Box ou routeur", external: "DHCP déjà réglé", server: "TWT Deploy" };
 
 export interface Saisie {
   role: RoleReseau;
@@ -50,13 +50,13 @@ const CIDR = /^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/;
 const nombre = (ip: string) => ip.split(".").reduce((n, x) => n * 256 + Number(x), 0);
 const mots = (texte: string) => texte.split(/\s+/).filter(Boolean);
 
-/** Les limites n’existent que pour une seule prise, et pas quand PXE Tools donne les adresses. */
+/** Les limites n’existent que pour une seule prise, et pas quand TWT Deploy donne les adresses. */
 export const limitable = (role: RoleReseau, retenues: Interface[]) => role !== "server" && retenues.length < 2;
 
 export function erreursDuReseau(s: Saisie, retenues: Interface[]): Erreurs {
   const erreurs: Erreurs = {};
   if (retenues.length === 0) erreurs.prises = "Choisissez au moins une prise.";
-  else if (s.role === "server" && retenues.length > 1) erreurs.prises = "Une seule prise quand PXE Tools donne les adresses.";
+  else if (s.role === "server" && retenues.length > 1) erreurs.prises = "Une seule prise quand TWT Deploy donne les adresses.";
   if (limitable(s.role, retenues)) {
     if (s.acceptees && !CIDR.test(s.acceptees)) erreurs.acceptees = "Exemple : 192.0.2.0/25";
     if (s.role === "proxy" && s.annonces && !CIDR.test(s.annonces)) erreurs.annonces = "Exemple : 192.0.2.0/25";

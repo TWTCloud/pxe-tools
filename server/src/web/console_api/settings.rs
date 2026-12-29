@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Les réglages du serveur pour la nouvelle console : général, réseau PXE, certificat, port de la
 //! console et effacement de l’inventaire. Les règles sont celles des pages HTML.

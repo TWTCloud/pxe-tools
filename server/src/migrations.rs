@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 mod netboot;
 mod snapshots;
@@ -10,6 +10,7 @@ pub(crate) use snapshots::{
     snapshot_without_preset,
 };
 
+use crate::deployment_model::{SYSTEMS, VARIANT};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::Value;
 use std::{
@@ -461,11 +462,21 @@ pub fn preset_distributions(config: &Path) -> Result<(), Box<dyn Error + Send + 
             }
         }
     }
+    // Jusqu’à la bêta 72, ces modèles étaient pris pour d’anciens modèles Debian.
+    let mut restored = 0;
+    for (system, _) in SYSTEMS.iter().filter(|(system, _)| *system != "debian") {
+        restored += tx.execute(
+            "UPDATE presets SET distro=?1,codename=NULL WHERE variant=?2 AND distro='debian' AND codename=?1",
+            rusqlite::params![system, VARIANT],
+        )?;
+    }
     let mut updates = Vec::new();
     {
-        let mut presets =
-            tx.prepare("SELECT id,distro FROM presets WHERE codename IS NULL OR codename=''")?;
-        let mut rows = presets.query([])?;
+        // Les modèles des autres systèmes n’ont pas de nom de version Debian à retrouver.
+        let mut presets = tx.prepare(
+            "SELECT id,distro FROM presets WHERE variant<>?1 AND (codename IS NULL OR codename='')",
+        )?;
+        let mut rows = presets.query([VARIANT])?;
         while let Some(row) = rows.next()? {
             let distro: String = row.get(1)?;
             let codename = crate::php_trim(&distro).to_ascii_lowercase();
@@ -486,7 +497,7 @@ pub fn preset_distributions(config: &Path) -> Result<(), Box<dyn Error + Send + 
     }
     tx.commit()?;
     println!(
-        "Rust normalized the distribution of {} preset(s)",
+        "Rust normalized the distribution of {} preset(s), restored {restored}",
         updates.len()
     );
     Ok(())
@@ -526,13 +537,13 @@ pub fn image_metadata(config: &Path) -> Result<(), Box<dyn Error + Send + Sync>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
-    #[test]
-    fn upgrades_machine_events_with_a_unique_checkpoint_key() {
+    fn test_database(name: &str) -> (PathBuf, PathBuf, PathBuf) {
         let directory = std::env::temp_dir()
             .canonicalize()
             .unwrap()
-            .join(format!("pxe-tools-migration-{}", crate::random_hex::<8>().unwrap()));
+            .join(format!("pxe-tools-{name}-{}", crate::random_hex::<8>().unwrap()));
         std::fs::create_dir(&directory).unwrap();
         let database = directory.join("pxe.sqlite");
         let config = directory.join("db.conf");
@@ -541,6 +552,56 @@ mod tests {
             serde_json::json!({"driver": "sqlite", "path": database}).to_string(),
         )
         .unwrap();
+        (directory, database, config)
+    }
+
+    #[test]
+    fn keeps_the_models_of_other_systems_and_restores_those_taken_for_debian() {
+        let (directory, database, config) = test_database("distributions");
+        let db = Connection::open(&database).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO presets(name,distro,codename,variant,admin_user_login) VALUES
+               ('ancien','trixie',NULL,'debian','technique'),
+               ('debian','debian','trixie','debian','technique'),
+               ('windows','windows',NULL,'netboot',''),
+               ('rhel','rhel',NULL,'netboot','technique'),
+               ('proxmox','proxmox','','netboot','root'),
+               ('fedora','fedora',NULL,'netboot','technique'),
+               ('transformé','debian','windows','netboot','');",
+        )
+        .unwrap();
+        drop(db);
+
+        preset_distributions(&config).unwrap();
+        preset_distributions(&config).unwrap();
+
+        let db = Connection::open(&database).unwrap();
+        let models: Vec<(String, String, String)> = db
+            .prepare("SELECT name,distro,COALESCE(codename,'') FROM presets ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let expected = [
+            ("ancien", "debian", "trixie"),
+            ("debian", "debian", "trixie"),
+            ("windows", "windows", ""),
+            ("rhel", "rhel", ""),
+            ("proxmox", "proxmox", ""),
+            ("fedora", "fedora", ""),
+            ("transformé", "windows", ""),
+        ]
+        .map(|(name, distro, codename)| (name.to_owned(), distro.to_owned(), codename.to_owned()));
+        assert_eq!(models, expected);
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn upgrades_machine_events_with_a_unique_checkpoint_key() {
+        let (directory, database, config) = test_database("migration");
         let db = Connection::open(&database).unwrap();
         db.execute_batch(SCHEMA).unwrap();
         db.execute_batch(

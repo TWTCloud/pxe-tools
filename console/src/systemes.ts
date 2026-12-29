@@ -1,4 +1,4 @@
-/** Les systèmes que PXE Tools sait installer : leur nom, leur logo et une phrase pour les reconnaître. */
+/** Les systèmes que TWT Deploy sait installer : leur nom, leur logo et une phrase pour les reconnaître. */
 import almalinux from "./assets/logos/almalinux.svg";
 import alpine from "./assets/logos/alpine-brandmark.svg";
 import centos from "./assets/logos/centos.svg";
@@ -28,8 +28,8 @@ export const FAMILLES: FamilleSysteme[] = [
   { id: "windows", nom: "Windows", logo: windows, usage: "Pour un poste de travail. Demande une licence Microsoft.", editeur: "Microsoft", uefi: true },
   { id: "proxmox", nom: "Proxmox VE", logo: proxmox, usage: "Pour faire tourner plusieurs machines virtuelles.", editeur: "Proxmox", uefi: true },
   { id: "fedora", nom: "Fedora Server", logo: fedora, usage: "Des logiciels récents, une nouvelle version tous les six mois.", editeur: "Projet Fedora", uefi: true },
-  { id: "almalinux", nom: "AlmaLinux", logo: almalinux, usage: "Compatible Red Hat, gratuit, suivi pendant dix ans.", editeur: "AlmaLinux OS Foundation", uefi: true },
-  { id: "rocky", nom: "Rocky Linux", logo: rocky, usage: "Compatible Red Hat, gratuit, suivi pendant dix ans.", editeur: "RESF", uefi: true },
+  { id: "almalinux", nom: "AlmaLinux", logo: almalinux, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "AlmaLinux OS Foundation", uefi: true },
+  { id: "rocky", nom: "Rocky Linux", logo: rocky, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "RESF", uefi: true },
   { id: "centos", nom: "CentOS Stream", logo: centos, usage: "La version de préparation de Red Hat Enterprise Linux.", editeur: "Projet CentOS", uefi: true },
   { id: "rhel", nom: "Red Hat Enterprise Linux", logo: redhat, usage: "Pour les entreprises. Demande un compte Red Hat.", editeur: "Red Hat", uefi: true },
 ];

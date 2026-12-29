@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Les médias importés de Proxmox VE, Red Hat et Windows. Ils n’ont pas de fiche dans `os_images` :
 //! leur dossier sur le disque suffit à les proposer. Leur retrait passe par la même tâche que celui

@@ -48,7 +48,7 @@ test("le_nom_du_systeme_ne_se_dit_que_sur_un_appareil_installe", () => {
   expect(resumeDisque(systeme, [systeme, donnees], "Debian 13.8")).toEqual({ contenu: "Debian 13.8", systeme: true });
   // Pas installé : les partitions viennent peut-être d’un ancien système.
   expect(resumeDisque(systeme, [systeme, donnees], null)).toEqual({ contenu: "Linux", systeme: false });
-  // Deux disques système : rien ne dit lequel porte celui que PXE Tools a installé.
+  // Deux disques système : rien ne dit lequel porte celui que TWT Deploy a installé.
   expect(resumeDisque(systeme, [systeme, { ...systeme }], "Debian 13.8")).toEqual({ contenu: "Linux", systeme: true });
   expect(resumeDisque(donnees, [systeme, donnees], "Debian 13.8")).toEqual({ contenu: "Fichiers Linux", systeme: false });
 });

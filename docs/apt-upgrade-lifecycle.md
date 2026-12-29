@@ -20,11 +20,15 @@ La barrière worker doit être validée sous systemd réel, et non seulement ave
 
 Les snapshots automatiques restent sur le même disque, dans un répertoire réservé à root. Ils sont non interactifs et ne constituent ni une sauvegarde distante ni une garantie de rollback de schéma. Ils conservent notamment la base cohérente, la configuration et la clé effective, ainsi que les petits fichiers natifs nécessaires avec leurs empreintes et métadonnées. Les médias HTTP/TFTP et ISO ne sont pas recopiés à chaque upgrade.
 
-La rétention est limitée aux snapshots automatiques terminés et reconnus. Une archive manuelle ou un état en échec/en attente doit être conservé.
+La rétention est limitée aux snapshots automatiques terminés et reconnus. En
+cas d’échec de la copie, seul le dossier de cette tentative est retiré tant
+que son manifeste final n’a pas été publié.
 
 Avant dépaquetage, une erreur de préparation peut reprendre l’ancien état seulement si aucun remplacement n’a eu lieu. Après un échec de dépaquetage, les fichiers peuvent être mixtes : ne pas relancer aveuglément l’ancien programme ni réinjecter une base. Après un échec de configuration ou de migration, le journal et le snapshot antérieur restent disponibles ; la reprise garde l’intention initiale plutôt que de capturer les services désormais arrêtés comme nouvel état voulu.
 
-Une correction suivie de `sudo dpkg --configure pxe-tools` est une reprise ciblée envisageable dans le cas d’un paquet dépaqueté mais non configuré. Elle ne remplace pas le diagnostic d’un autre état dpkg ni ne justifie `dpkg --configure -a`, `--fix-broken` ou une suppression de fichiers à l’aveugle.
+Après avoir corrigé l’erreur signalée dans le journal, exécutez `sudo dpkg --configure -a`, puis `sudo apt-get --fix-broken install`.
+
+Avant le changement de nom des paquets, la sauvegarde vérifiée est conservée dans `/var/lib/pxe-tools-native/upgrade/<identifiant>`. Le journal de la mise à jour indique le chemin exact. Le ménage des mises à jour laisse cette sauvegarde en place. Exportez-la avant une désinstallation complète, qui efface le répertoire des sauvegardes locales.
 
 ## Réception du cycle avant diffusion
 
@@ -78,7 +82,7 @@ La réception a vérifié :
 - la conservation des données, de la configuration, de la clé, des médias, du compte et de l’assistant terminé ;
 - le runtime Ansible `ready`, avec son compte, ses groupes, son espace de travail et son drop-in conservés ;
 - le snapshot `93a7b56bef384f519044e49350c9ea74` en phase `complete`, une intégrité SQLite `ok`, des répertoires root `0700` et des fichiers `0600`, sans journal inachevé ;
-- le worker dégelé et le PID du nginx système étranger à PXE Tools inchangé ;
+- le worker dégelé et le PID du nginx système étranger à TWT Deploy inchangé ;
 - la correspondance du payload installé avec les DEB canoniques : 406 entrées du socle et 11 du module, plus les quatre scripts de maintenance de chaque paquet.
 
 La preuve locale de cette réception est `canonical-zorin-smoke.json`, conservée dans le dossier d’audit de la préparation de diffusion. Cette réception n’établit ni une comparaison binaire ni une nouvelle transaction de ces octets sur Debian ou Ubuntu ; elle ne valide aucun boot client PXE ou matériel physique supplémentaire.
@@ -90,3 +94,58 @@ Après l’accord de publication, la [release v0.1.0-beta7](https://github.com/w
 La réception publique du 15 novembre 2026 a vérifié l’InRelease signé avec la clé primaire et la sous-clé attendues, sa validité jusqu’au 22 novembre 2026, les index SHA-256/SHA-512 et leurs accès by-hash. Les deux paquets `0.1.0~beta7` sont téléchargeables anonymement avec HTTP 200 et leurs empreintes correspondent aux DEB canoniques. Les liens immuables des deux paquets bêta 6 restent accessibles et leurs empreintes ont été vérifiées. La preuve locale est `public-apt-receipt.json`, conservée dans le dossier d’audit de la publication.
 
 Cette réception confirme la distribution publique des octets reçus sur Zorin ; elle ne constitue ni une nouvelle transaction APT sur un client, ni une réception supplémentaire sur Debian ou Ubuntu, ni un nouveau boot PXE ou matériel physique.
+
+## Échange des paquets
+
+La clé de signature change avec la bêta 74. Sur un serveur déjà installé, relancez d’abord une fois
+`curl -fsSL https://www.pxetools.com/install.sh | bash`. La commande remplace la clé et garde les données
+et les réglages. Sans elle, APT refuse les nouvelles versions.
+
+Sur Debian 13, vous pouvez passer d’une version distribuée sous l’ancien nom,
+dont les bêtas 71 et 72, aux nouveaux paquets depuis la console. Si votre
+ancienne source APT tient sur une ligne et que la console la refuse, exécutez
+`sudo apt update && sudo apt full-upgrade` dans un terminal. Vous pouvez aussi
+exécuter `sudo apt upgrade` après actualisation du catalogue.
+`apt-get upgrade` garde les anciens paquets à leur version installée.
+Un gel par `apt-mark hold` peut maintenir le paquet concerné à sa version actuelle.
+
+Avec `sudo apt install twt-deploy`, l’ancien module `pxe-tools-ansible` peut
+rester actif. Tant qu’il est installé, gardez aussi le paquet de transition
+`pxe-tools`, dont dépend l’ancien module. Pour terminer l’échange du module,
+utilisez `sudo apt install twt-deploy-ansible pxe-tools-ansible`. Les fichiers
+internes gardent leur nom historique. Utilisez `twt-deploy` ou `pxe-tools`
+pour lancer la même commande.
+
+Si l’échange échoue, corrigez l’erreur signalée dans le journal APT et relancez
+la commande affichée. La reprise habituelle est `sudo dpkg --configure -a`,
+puis `sudo apt-get --fix-broken install`. Si la configuration a commencé et que
+vous devez redéballer le paquet, utilisez la version exacte indiquée dans le
+journal. Si APT ne la propose plus, récupérez le paquet de cette version depuis
+une archive approuvée, vérifiez son empreinte et installez-le avec
+`sudo apt install ./nom-du-paquet.deb` avant de reprendre.
+Consultez le journal APT pour obtenir le
+chemin de la sauvegarde vérifiée dans `/var/lib/pxe-tools-native/upgrade/`.
+Cette sauvegarde est conservée lors des mises à jour suivantes. Une purge du
+paquet de transition seul préserve le serveur et son module renommé. Le socle
+livre `/etc/apt/apt.conf.d/01twt-deploy`, qui protège les deux paquets renommés
+du retrait automatique. Une désinstallation complète efface aussi les sauvegardes de
+`/var/lib/pxe-tools-native/upgrade/` après votre accord.
+La purge APT retire les liens d’activation orphelins qui pointent vers les unités de TWT Deploy.
+
+Sur Ubuntu, la désactivation de l’ancien service peut bloquer une mise à jour
+depuis la bêta 74 ou une version plus ancienne. Exécutez `sudo apt update`,
+puis `sudo apt-get --fix-broken install twt-deploy pxe-tools`, en nommant les
+deux paquets. Si le module Ansible est installé, ajoutez
+`twt-deploy-ansible pxe-tools-ansible` à la fin de cette commande. La mise à
+jour reprend avec les données et la sauvegarde existantes.
+
+### Retour à la bêta 71
+
+Avant l’échange, [exportez une sauvegarde](backup-restore.md#sauvegarder-une-instance-native)
+depuis la console du serveur, dans un terminal, et conservez-la sur un autre
+support. Pour revenir à la bêta 71, suivez la procédure
+[Restaurer sur une installation native neuve](backup-restore.md#restaurer-sur-une-installation-native-neuve).
+Lors de l’installation, utilisez le fichier `.deb` publié de la bêta 71 et
+vérifiez son empreinte. Restaurez hors ligne l’archive créée depuis la console
+de la bêta 71. Les changements postérieurs à l’archive ne figureront pas sur
+le serveur restauré.

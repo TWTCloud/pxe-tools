@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build an experimental local-only APT repository for the native test packages.
 
 This command does not create a signing key, publish files, or establish trust in
@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import stat
 import subprocess
@@ -35,7 +36,7 @@ def stage_changelogs(stage: Path, package_versions: dict[Path, tuple[str, str]],
     # look up versions after the next snapshot replaces Packages.
     published = {}
     for source in sorted(CHANGELOG_SOURCE.glob('*_changelog')):
-        match = re.fullmatch(r'(pxe-tools(?:-ansible)?)_([0-9][A-Za-z0-9.+~\-]{0,100})_changelog', source.name)
+        match = re.fullmatch(r'((?:pxe-tools|twt-deploy)(?:-ansible)?)_([0-9][A-Za-z0-9.+~\-]{0,100})_changelog', source.name)
         if match is None or source.is_symlink() or not source.is_file():
             raise ValueError(f'invalid APT changelog file: {source.name}')
         name, version = match.groups()
@@ -44,12 +45,13 @@ def stage_changelogs(stage: Path, package_versions: dict[Path, tuple[str, str]],
         data = source.read_text(encoding='utf-8')
         if not data.startswith(f'{name} ({version}) '):
             raise ValueError(f'APT changelog header does not match {source.name}')
-        target = stage / 'changelogs/main/p' / name / source.name
+        target = stage / 'changelogs/main' / name[0] / name / source.name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(data, encoding='utf-8')
         published[name, version] = target
     if channel_changelogs is not None:
-        for name in ('pxe-tools', 'pxe-tools-ansible'):
+        for name in sorted({identity[0] for identity in package_versions.values() if identity[1] == channel_version
+                            and identity[0] != 'twt-deploy-archive-keyring'}):
             source = channel_changelogs / f'{name}_{channel_version}_changelog'
             if source.is_symlink() or not source.is_file():
                 raise ValueError(f'missing verified Test changelog: {source.name}')
@@ -58,7 +60,7 @@ def stage_changelogs(stage: Path, package_versions: dict[Path, tuple[str, str]],
             if (len(data) > CHANNEL_METADATA_LIMIT
                     or not data.decode('utf-8').startswith(f'{name} ({channel_version}) ')):
                 raise ValueError(f'invalid verified Test changelog: {source.name}')
-            target = stage / 'changelogs/main/p' / name / source.name
+            target = stage / 'changelogs/main' / name[0] / name / source.name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
             published[name, channel_version] = target
@@ -152,15 +154,23 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
           previous_primary_fingerprint: str | None = None,
           previous_signing_fingerprint: str | None = None,
           channel_manifest: Path | None = None, channel_changelogs: Path | None = None,
-          unsigned: bool = False) -> None:
+          unsigned: bool = False, transition_packages=(), keyring_package=None) -> None:
     if release_candidate and ((ansible_package is None) != (approved_ansible_sha256 is None)):
         raise ValueError('the production module and its approved SHA256 must be supplied together')
     if approved_ansible_sha256 is not None and (not release_candidate or not re.fullmatch(r'[a-f0-9]{64}', approved_ansible_sha256)):
         raise ValueError('invalid approved module SHA256')
+    if keyring_package is not None and (channel_manifest is None
+            or not re.fullmatch(r'[a-f0-9]{64}', keyring_package[1])):
+        raise ValueError('the archive keyring requires an approved channel manifest and SHA256')
+    keyring_name = 'twt-deploy-archive-keyring'
+    renamed = bool(transition_packages)
+    if renamed and (not release_candidate or not arm64_package or not ansible_package or channel_manifest is None
+                    or len(transition_packages) != 3):
+        raise ValueError('the exchange requires both architectures and the three approved transition packages')
     provenance = (source_commit, build_run_id, approved_package_sha256)
     if channel_manifest is not None and not (
             release_candidate and arm64_package and ansible_package and all(provenance)):
-        raise ValueError('Stable channel manifest requires provenance for three production packages')
+        raise ValueError('Stable channel manifest requires provenance for the production package set')
     if channel_changelogs is not None and (channel_manifest is None or channel_changelogs.is_symlink()
                                            or not channel_changelogs.is_dir()):
         raise ValueError('Stable channel changelogs require a manifest and a regular directory')
@@ -179,7 +189,8 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
             raise ValueError('complete approved build provenance is required')
     if arm64_package is not None and previous is not None and not release_candidate:
         raise ValueError('the additional arm64 test package requires a new local repository')
-    for candidate in (package, ansible_package, arm64_package):
+    for candidate in (package, ansible_package, arm64_package,
+                      keyring_package[0] if keyring_package else None, *(path for path, _ in transition_packages)):
         if candidate is not None and (not candidate.is_absolute() or candidate.is_symlink() or not candidate.is_file()):
             raise ValueError('each package must be an absolute regular file')
     if not destination.is_absolute() or not destination.parent.is_dir() or destination.parent.is_symlink():
@@ -202,13 +213,15 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
     if previous is not None and (not previous.is_absolute() or previous.is_symlink() or not previous.is_dir()):
         raise ValueError('previous repository must be an absolute directory')
     previous_identity = (previous_primary_fingerprint, previous_signing_fingerprint)
+    previous_fingerprints = (value for value in previous_identity if value is not None)
     if previous_keyring is not None or any(value is not None for value in previous_identity):
         if (not release_candidate or previous is None or previous_keyring is None
                 or not previous_keyring.is_absolute() or previous_keyring.is_symlink()
                 or not previous_keyring.is_file()
-                or not all(re.fullmatch(r'(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})', value or '')
-                           for value in previous_identity)):
-            raise ValueError('transition requires a previous snapshot, public keyring and full signer fingerprints')
+                or previous_primary_fingerprint is None
+                or not all(re.fullmatch(r'(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})', value)
+                           for value in previous_fingerprints)):
+            raise ValueError('previous snapshot verification requires a public keyring and full fingerprints')
     if not 1 <= valid_days <= 31:
         raise ValueError('validity must be between 1 and 31 days')
     required_tools = ['apt-ftparchive', 'dpkg-deb', 'dpkg']
@@ -229,7 +242,12 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
         versions = {}
         package_versions = {}
         current_digests = {}
-        base_name = 'pxe-tools' if release_candidate else 'pxe-tools-local-test'
+        base_name = 'twt-deploy' if renamed else 'pxe-tools' if release_candidate else 'pxe-tools-local-test'
+        module_name = base_name + '-ansible' if release_candidate else 'pxe-tools-ansible-local-test'
+        transition_entries = {architecture: (path, checksum) for architecture, (path, checksum)
+                              in zip(('amd64', 'arm64', 'all'), transition_packages)}
+        if any(not re.fullmatch(r'[a-f0-9]{64}', checksum) for _, checksum in transition_entries.values()):
+            raise ValueError('invalid approved transition checksum')
         base_architectures = ('all', 'amd64') if release_candidate or previous is not None else ('all', 'amd64', 'arm64')
         if arm64_package is not None:
             base_architectures = ('amd64',)
@@ -237,7 +255,10 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
         for candidate, expected, architectures in (
                 (package, base_name, base_architectures),
                 (arm64_package, base_name, ('arm64',)),
-                (ansible_package, 'pxe-tools-ansible' if release_candidate else 'pxe-tools-ansible-local-test', ('all',))):
+                (ansible_package, module_name, ('all',)),
+                (keyring_package[0] if keyring_package else None, keyring_name, ('all',)),
+                *((path, 'pxe-tools-ansible' if arch == 'all' else 'pxe-tools', (arch,))
+                  for arch, (path, _) in transition_entries.items())):
             if candidate is None:
                 continue
             partial = pool / '.package-copy'
@@ -262,8 +283,13 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
             if field('Package') != expected or architecture not in architectures:
                 raise ValueError(f'expected {expected} for {" or ".join(architectures)}')
             if release_candidate:
-                approved_digest = (approved_ansible_sha256 if expected == 'pxe-tools-ansible'
-                                   else approved_arm64_sha256 if architecture == 'arm64' else approved_package_sha256)
+                if expected == keyring_name:
+                    approved_digest = keyring_package[1]
+                elif renamed and expected in ('pxe-tools', 'pxe-tools-ansible'):
+                    approved_digest = transition_entries[architecture][1]
+                else:
+                    approved_digest = (approved_ansible_sha256 if expected == module_name
+                                       else approved_arm64_sha256 if architecture == 'arm64' else approved_package_sha256)
                 if approved_digest is not None and digest.hexdigest() != approved_digest:
                     raise ValueError('package differs from approved build provenance')
                 current_digests[expected, architecture] = digest.hexdigest()
@@ -275,6 +301,8 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                 if expected in versions and versions[expected] != version:
                     raise ValueError('both architectures must use the same base version')
                 index_architectures.add('amd64' if architecture == 'all' else architecture)
+            if renamed and version != versions.get(base_name, version):
+                raise ValueError('the exchange packages must use the same Debian version')
             versions[expected] = version
             if release_candidate:
                 package_versions[copied] = expected, version
@@ -282,12 +310,23 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                 depends = [item.strip() for item in field('Depends').split(',')]
                 if 'pxe-tools-local-test (>= 0.0.1~local2)' not in depends or 'ansible-core' not in depends:
                     raise ValueError('the optional package must depend on the compatible base and Ansible Core')
-            if expected == 'pxe-tools-ansible':
+            if renamed and expected in ('pxe-tools', 'pxe-tools-ansible'):
+                replacement = base_name if expected == 'pxe-tools' else module_name
+                if field('Section') != 'oldlibs' or field('Pre-Depends') != f'{replacement} (>= {version})':
+                    raise ValueError('the transition package must pre-depend on its replacement')
+            if renamed and expected in (base_name, module_name):
+                previous_name = expected.replace('twt-deploy', 'pxe-tools')
+                cutoff = (Path(__file__).resolve().parents[1] / 'ci/apt-exchange-version.txt').read_text().strip()
+                replacement = f'{previous_name} (<< {cutoff})'
+                if field('Breaks') != replacement or field('Replaces') != replacement or field('Provides'):
+                    raise ValueError('the renamed package must break and replace older packages')
+            if expected == module_name and release_candidate:
                 depends = [item.strip() for item in field('Depends').split(',')]
-                if ('ansible-core' not in depends or 'pxe-tools (>= 0.1.0~beta1)' not in depends
-                        or 'pxe-tools (<< 0.2~)' not in depends
-                        or subprocess.run(['dpkg', '--compare-versions', versions['pxe-tools'], 'ge', '0.1.0~beta1']).returncode
-                        or subprocess.run(['dpkg', '--compare-versions', versions['pxe-tools'], 'lt', '0.2~']).returncode):
+                minimum = version if renamed else '0.1.0~beta1'
+                if ('ansible-core' not in depends or f'{base_name} (>= {minimum})' not in depends
+                        or f'{base_name} (<< 0.2~)' not in depends
+                        or subprocess.run(['dpkg', '--compare-versions', versions[base_name], 'ge', minimum]).returncode
+                        or subprocess.run(['dpkg', '--compare-versions', versions[base_name], 'lt', '0.2~']).returncode):
                     raise ValueError('the optional module must depend on the approved base and Ansible Core')
         if ansible_package is not None and not release_candidate and subprocess.run(
                 ['dpkg', '--compare-versions', versions['pxe-tools-local-test'], 'ge', '0.0.1~local2'],
@@ -330,12 +369,14 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
             provenance_fields = (f'X-PXE-Source-Commit: {source_commit}\n'
                                  f'X-PXE-Build-Run: {build_run_id}\n'
                                  f'X-PXE-Package-SHA256: {approved_package_sha256}\n'
-                                 f'X-PXE-Package-Version: {versions["pxe-tools"]}\n')
+                                 f'X-PXE-Package-Version: {versions[base_name]}\n')
             if arm64_package is not None:
                 provenance_fields += f'X-PXE-Arm64-SHA256: {approved_arm64_sha256}\n'
+            if keyring_package is not None:
+                provenance_fields += f'X-PXE-Keyring-SHA256: {keyring_package[1]}\n'
             if ansible_package is not None:
                 provenance_fields += (f'X-PXE-Ansible-SHA256: {approved_ansible_sha256}\n'
-                                      f'X-PXE-Ansible-Version: {versions["pxe-tools-ansible"]}\n')
+                                      f'X-PXE-Ansible-Version: {versions[module_name]}\n')
         release = (f'Valid-Until: {expires}\n' + provenance_fields).encode('ascii') + release
         (release_dir / 'Release').write_bytes(release)
         if previous is not None:
@@ -354,12 +395,10 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                 cleartext = verify_unsigned_previous(previous)
             elif previous_keyring is not None:
                 verified = Path(temporary) / 'previous-release'
-                status = command('gpgv', '--homedir', temporary, '--keyring', str(previous_keyring),
-                                 '--status-fd', '1', '--output', str(verified), str(old_release)).decode()
-                signatures = [line.split() for line in status.splitlines() if line.startswith('[GNUPG:] VALIDSIG ')]
-                if (len(signatures) != 1 or signatures[0][2].upper() != previous_signing_fingerprint.upper()
-                        or signatures[0][-1].upper() != previous_primary_fingerprint.upper()):
-                    raise ValueError('previous snapshot was not signed by the pinned transition key')
+                proof = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/apt-proof.py'))
+                proof['verify_signature'](previous_keyring, old_release,
+                                          previous_signing_fingerprint.upper() if previous_signing_fingerprint else None,
+                                          previous_primary_fingerprint.upper(), output=verified)
                 cleartext = verified.read_text(encoding='utf-8')
             else:
                 status = command('gpg', '--homedir', str(gnupg_home), '--batch', '--status-fd', '1',
@@ -459,7 +498,7 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                     if relative == PACKAGE_POOL and release_candidate:
                         old_name = command('dpkg-deb', '--field', str(item), 'Package').decode().strip()
                         old_version = command('dpkg-deb', '--field', str(item), 'Version').decode().strip()
-                        if old_name not in ('pxe-tools', 'pxe-tools-ansible'):
+                        if old_name not in ('pxe-tools', 'pxe-tools-ansible', 'twt-deploy', 'twt-deploy-ansible', keyring_name):
                             raise ValueError('unexpected package in previous release pool')
                         old_arch = command('dpkg-deb', '--field', str(item), 'Architecture').decode().strip()
                         current = current_digests.get((old_name, old_arch))
@@ -475,16 +514,19 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
         # is embedded in signed Release and calculated from canonical paths.
         if release_candidate:
             if channel_manifest is not None:
-                if versions['pxe-tools'] != versions['pxe-tools-ansible']:
+                if versions[base_name] != versions[module_name]:
                     raise ValueError('all promoted packages must use the same Debian version')
-                stage_channel_manifest(stage, channel_manifest, versions['pxe-tools'],
+                stage_channel_manifest(stage, channel_manifest, versions[base_name],
                                        source_commit, build_run_id, {
                                            'amd64': approved_package_sha256,
                                            'arm64': approved_arm64_sha256,
                                            'all': approved_ansible_sha256,
+                                           **({'keyring-all': keyring_package[1]} if keyring_package else {}),
+                                           **{'transition-' + arch: checksum
+                                              for arch, (_, checksum) in transition_entries.items()},
                                        })
             stage_changelogs(stage, package_versions, channel_changelogs=channel_changelogs,
-                             channel_version=versions['pxe-tools'] if channel_changelogs else None)
+                             channel_version=versions[base_name] if channel_changelogs else None)
             rows = []
             for path in sorted(stage.rglob('*'), key=Path.as_posix):
                 if path.is_file() and path.parent != release_dir:

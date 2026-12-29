@@ -23,7 +23,7 @@ export function ChoixReference({ valeur, changer, quoi }: { valeur: string; chan
   return (
     <Select label="Appareil de référence (facultatif)" className="w-full" value={valeur} onValueChange={(v) => changer(String(v))}
       items={{ "": "Aucun, modèle général", ...Object.fromEntries(appareils.filter((a) => a.disques.length > 0).map((a) => [a.id, nomAppareil(a)])) }}
-      description={`Son inventaire propose ${quoi}, et PXE Tools vérifie que le modèle lui convient.`} />
+      description={`Son inventaire propose ${quoi}, et TWT Deploy vérifie que le modèle lui convient.`} />
   );
 }
 
@@ -90,7 +90,7 @@ export function EditeurDisques({ r, changer }: { r: ReglagesModele; changer: (c:
           ))}
           <Repli titre="Réunir des disques" ouvertAuDepart={parts.some((p) => ["lvm-pv", "raid-member"].includes(p.format)) && recette.groupes.length + recette.grappes.length === 0}>
             <Proposition titre="Volume réuni (LVM)" texte="Additionne plusieurs partitions, puis se découpe en volumes que l’on peut agrandir plus tard. Donnez d’abord l’usage « Part d’un volume réuni » à une partition." action="Ajouter un volume réuni" surAction={() => setOuverte({ genre: "groupe", rang: -1 })} />
-            <Proposition titre="Groupe RAID" texte="Répartit les données sur plusieurs disques, le plus souvent pour survivre à la panne de l’un d’eux. PXE Tools garde ce réglage, mais ne sait pas encore installer un appareil avec." action="Ajouter un groupe RAID" surAction={() => setOuverte({ genre: "grappe", rang: -1 })} />
+            <Proposition titre="Groupe RAID" texte="Répartit les données sur plusieurs disques, le plus souvent pour survivre à la panne de l’un d’eux. TWT Deploy garde ce réglage, mais ne sait pas encore installer un appareil avec." action="Ajouter un groupe RAID" surAction={() => setOuverte({ genre: "grappe", rang: -1 })} />
           </Repli>
           <Fenetres r={recette} ouverte={ouverte} fermer={() => setOuverte(null)} maj={maj} reference={reference} />
         </>
@@ -292,7 +292,7 @@ function FenetreGrappe({ g, neuf, possibles, ou, valider, supprimer }: { g: Grap
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>{g ? `Groupe RAID « ${g.nom} »` : "Ajouter un groupe RAID"}</LayerDialog.Title>
-      <LayerDialog.Description>PXE Tools garde ce réglage, mais refuse encore d’installer un appareil avec.</LayerDialog.Description>
+      <LayerDialog.Description>TWT Deploy garde ce réglage, mais refuse encore d’installer un appareil avec.</LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <Input label="Nom" className="font-mono" value={v.nom} onChange={(e) => setV({ ...v, nom: e.target.value.trim() })} spellCheck={false} />

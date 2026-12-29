@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Enterprise Linux package: staged payload, setup hint and BIOS menu."""
 from contextlib import redirect_stdout
 import importlib.util
@@ -50,8 +50,9 @@ class RpmPackage(unittest.TestCase):
                 with patch.object(builder.native.source_inventory, 'tracked_files', return_value=set()), \
                         patch.object(builder.native.source_inventory, 'checked_file',
                                      side_effect=lambda root, path, tracked: path), \
+                        patch.object(builder.native.source_inventory, 'source_commit', return_value='c' * 40), \
                         patch.object(builder.subprocess, 'run', side_effect=rpmbuild):
-                    builder.native.build(package, '0.1.0~fixture', package_name='pxe-tools', rust_binary=binary,
+                    builder.native.build(package, '0.1.0~fixture', package_name='twt-deploy', rust_binary=binary,
                                          rust_guided=True, pack=builder.rpm_packer('0.1.0~fixture', 'amd64'))
             finally:
                 os.umask(previous)
@@ -68,6 +69,7 @@ class RpmPackage(unittest.TestCase):
         self.assertEqual(upgrade.replace('%%', '%'),
                          (ROOT / 'packaging/native/upgrade-lifecycle.py').read_text())
         self.assertIn('PXE_PACKAGE_MANAGER=dnf\nPXE_PACKAGE_VERSION=0.1.0~fixture\n', seen['environment'])
+        self.assertIn('PXE_SOURCE_COMMIT=' + 'c' * 40 + '\n', seen['environment'])
         self.assertNotIn('PXE_APT_', seen['environment'])
         self.assertIn('u pxe-tools-remote - "PXE Tools remote SSH" /nonexistent /usr/sbin/nologin\n',
                       seen['accounts'])

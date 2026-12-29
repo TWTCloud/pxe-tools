@@ -100,7 +100,7 @@ final class View
     }
 
     /**
-     * Badge HTML prêt à afficher, en pastille à côté du nom "PXE Tools" —
+     * Badge HTML prêt à afficher, en pastille à côté du nom "TWT Deploy" —
      * même convention que display-control : "BETA · v{semver}".
      */
     public static function appVersionBadge(): string
@@ -219,7 +219,7 @@ final class View
     }
 
     /** Render a full page with layout. */
-    public static function render(string $template, array $data = [], string $title = 'PXE Tools'): void
+    public static function render(string $template, array $data = [], string $title = 'TWT Deploy'): void
     {
         $isHtmx = isset($_SERVER['HTTP_HX_REQUEST']);
         extract($data, EXTR_SKIP);

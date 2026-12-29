@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Record corresponding sources identified from a built PXE Tools image."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib

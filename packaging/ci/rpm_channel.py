@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Verify, recover and stage the DNF channels served next to the APT suites.
 
 The public repository is the only copy of a published channel: each publication
@@ -28,8 +28,7 @@ CHANNELS = {'stable': ('pxe-tools', 'PXE Tools'), 'test': ('pxe-tools-test', 'PX
 ARCHITECTURES = ('x86_64', 'aarch64')
 KEEP_VERSIONS = 8
 SIGNED_INDEX = ('repomd.xml.asc', 'repomd.xml')
-PUBLIC_KEY = 'RPM-GPG-KEY-pxe-tools'
-KEYS = (channel.KEYRING, channel.PRIMARY, channel.SIGNING)
+PUBLIC_KEY = 'RPM-GPG-KEY-twt-deploy-{}'
 REPO = '{http://linux.duke.edu/metadata/repo}'
 COMMON = '{http://linux.duke.edu/metadata/common}'
 Package = namedtuple('Package', 'path version architecture built')
@@ -51,10 +50,11 @@ def check_file(path, checksum):
 
 def metadata(root, name, keys):
     """List the metadata files of one architecture, once its signature and channel are verified."""
-    keyring, primary, signing = keys
+    keyring, primary, signing = keys if keys is not None else (*channel.channel_keys(name)[:2], None)
     index = root / 'repodata/repomd.xml'
     proof = runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))
-    proof['verify_signature'](keyring, index.with_name('repomd.xml.asc'), signing, primary, index)
+    proof['verify_signature'](keyring, index.with_name('repomd.xml.asc'), signing, primary, index,
+                              previous=keys is None)
     document = ElementTree.parse(index)
     if [tag.text for tag in document.iter(REPO + 'repo')] != [name]:
         raise ValueError(f'the signed DNF index does not describe {name}')
@@ -67,12 +67,12 @@ def packages(root, files):
     check_file(root / href, checksum)
     with gzip.open(root / href) as stream:
         for package in ElementTree.parse(stream).iter(COMMON + 'package'):
-            href, checksum = described(package, COMMON, r'Packages/pxe-tools-{}\.rpm')
+            href, checksum = described(package, COMMON, r'Packages/twt-deploy-{}\.rpm')
             yield checksum, Package(root / href, package.find(COMMON + 'version').get('ver'),
                                     package.findtext(COMMON + 'arch'), int(package.find(COMMON + 'time').get('build')))
 
 
-def verify(root, name, keys=KEYS):
+def verify(root, name, keys=None):
     """Refuse a channel unless its signed indexes name exactly its files."""
     found, expected = [], set()
     for architecture in ARCHITECTURES:
@@ -93,7 +93,7 @@ def verify(root, name, keys=KEYS):
     return found
 
 
-def recover(name, destination, keys=KEYS):
+def recover(name, destination, keys=None):
     """Download a public channel; None only on an explicit 404 for its first file."""
     def fetch(architecture, href):
         target = destination / architecture / href
@@ -116,8 +116,8 @@ def recover(name, destination, keys=KEYS):
     return destination
 
 
-def prepare(work, name, version, keys=KEYS):
-    """Collect the signed packages of the next index. Promotion takes the exact Test files."""
+def prepare(work, name, version, keys=None):
+    """Collect retained packages and verified Test inputs for Stable signing."""
     work.mkdir()
     served = {}
     for source in {name, 'test'}:
@@ -134,31 +134,36 @@ def prepare(work, name, version, keys=KEYS):
     recent = sorted(built, key=built.get, reverse=True)[:KEEP_VERSIONS - 1]
     keep = work / 'keep'
     keep.mkdir()
-    for package in promoted + [package for package in served[name] if package.version in recent]:
-        shutil.copy(package.path, keep)
+    incoming = work / 'new'
+    incoming.mkdir()
+    for package in promoted:
+        shutil.copy(package.path, incoming)
+    for package in served[name]:
+        if package.version in recent:
+            shutil.copy(package.path, keep)
 
 
 def repository_file(name):
     identifier, title = CHANNELS[name]
     return (f'[{identifier}]\nname={title} (Enterprise Linux 10)\nbaseurl={ORIGIN}{SYSTEM}/{name}/$basearch/\n'
-            f'enabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey={ORIGIN}{PUBLIC_KEY}\n')
+            f'enabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey={ORIGIN}{PUBLIC_KEY.format(name)}\n')
 
 
-def add(assets, name, source, keys=KEYS):
+def add(assets, name, source, keys=None):
     """Copy a verified channel into the Worker assets, with its .repo file and the public key."""
     root = assets / 'rpm'
     shutil.copytree(source, root / SYSTEM / name, symlinks=True)
     verify(root / SYSTEM / name, name, keys)
     (root / SYSTEM / f'{CHANNELS[name][0]}.repo').write_text(repository_file(name))
-    keyring, primary, _ = keys
+    keyring, primary, _ = keys if keys is not None else channel.channel_keys(name)
     with tempfile.TemporaryDirectory(prefix='pxe-rpm-key-') as home:
         # rpm only imports an armored key.
-        (root / PUBLIC_KEY).write_bytes(channel.command(
+        (root / PUBLIC_KEY.format(name)).write_bytes(channel.command(
             'gpg', '--homedir', home, '--batch', '--no-default-keyring', '--keyring', str(keyring),
             '--armor', '--export', primary))
 
 
-def stage(assets, candidates, keys=KEYS):
+def stage(assets, candidates, keys=None):
     """Add the candidates and the channels already public.
 
     A deployment replaces every file of the Worker: an APT publication would
@@ -166,7 +171,11 @@ def stage(assets, candidates, keys=KEYS):
     """
     with tempfile.TemporaryDirectory(prefix='pxe-rpm-public-') as temporary:
         for name in CHANNELS:
-            source = candidates.get(name) or recover(name, Path(temporary) / name, keys)
+            source = candidates.get(name)
+            if source is not None:
+                add(assets, name, source, keys if keys is not None else channel.channel_keys(name))
+                continue
+            source = recover(name, Path(temporary) / name, keys)
             if source is not None:
                 add(assets, name, source, keys)
 
@@ -184,6 +193,9 @@ def source_of(version):
 
 
 def confirm(name, snapshot, *, attempts=12, delay=10):
+    keys = channel.channel_keys(name)
+    for architecture in ARCHITECTURES:
+        metadata(snapshot / architecture, name, keys)
     indexes = [f'{architecture}/repodata/{index}' for architecture in ARCHITECTURES for index in SIGNED_INDEX]
     for attempt in range(attempts):
         if attempt:

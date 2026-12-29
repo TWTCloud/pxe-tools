@@ -44,7 +44,7 @@ export function FenetreStockage({ ouvert, fermer, dossier, choisir }: { ouvert: 
     <LayerDialog.Root open={ouvert} onOpenChange={(o) => !o && fermer()}>
       <LayerDialog.Content closeLabel="Fermer">
         <LayerDialog.Title>Changer le dossier d’import</LayerDialog.Title>
-        <LayerDialog.Description>PXE Tools y crée un sous-dossier « inbox » pour vos fichiers. Les copies de travail et les ISO gardées vont à côté.</LayerDialog.Description>
+        <LayerDialog.Description>TWT Deploy y crée un sous-dossier « inbox » pour vos fichiers. Les copies de travail et les ISO gardées vont à côté.</LayerDialog.Description>
         <LayerDialog.Body>
           <div className="flex flex-col gap-4">
             <p ref={liste} tabIndex={-1} aria-live="polite" className="m-0 text-base font-medium break-all outline-none">{ici ? <span className="donnee whitespace-normal">{ici}</span> : "Emplacements de stockage du serveur"}</p>
@@ -78,7 +78,7 @@ export function FenetreStockage({ ouvert, fermer, dossier, choisir }: { ouvert: 
               </div>
             )}
             <p className="m-0 text-sm text-pretty text-kumo-subtle">
-              {possible ? "Les nouvelles préparations utiliseront ce dossier. Les fichiers déjà en place n’y sont pas déplacés." : ici ? "Ce dossier n’est pas prévu pour PXE Tools. Choisissez un sous-dossier, ou créez-en un." : `Aujourd’hui : ${dossier}`}
+              {possible ? "Les nouvelles préparations utiliseront ce dossier. Les fichiers déjà en place n’y sont pas déplacés." : ici ? "Ce dossier n’est pas prévu pour TWT Deploy. Choisissez un sous-dossier, ou créez-en un." : `Aujourd’hui : ${dossier}`}
             </p>
             {dossier !== DOSSIER_IMPORT && <Button size="sm" variant="ghost" className="-ml-2 self-start" onClick={() => { choisir(DOSSIER_IMPORT); fermer(); annoncer("Dossier d’origine rétabli", DOSSIER_IMPORT); }}>Revenir au dossier d’origine</Button>}
           </div>

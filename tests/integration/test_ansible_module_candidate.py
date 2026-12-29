@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build the optional package and exercise a real isolated Ansible Vault run."""
 import os
 from pathlib import Path
@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+VERSION = (ROOT / 'packaging/ci/apt-exchange-version.txt').read_text().strip()
 
 
 def run(args, *, env=None, cwd=None):
@@ -18,15 +19,15 @@ def main():
         root = Path(temporary)
         package = root / 'module.deb'
         builder = ROOT / 'packaging/native/build-local-ansible-package.py'
-        run(['python3', str(builder), str(package), '--release', '--version', '0.1.0~beta1'])
-        for field, expected in [('Package', 'pxe-tools-ansible'), ('Version', '0.1.0~beta1'), ('Architecture', 'all')]:
+        run(['python3', str(builder), str(package), '--release', '--version', VERSION])
+        for field, expected in [('Package', 'twt-deploy-ansible'), ('Version', VERSION), ('Architecture', 'all')]:
             assert run(['dpkg-deb', '-f', str(package), field]).strip() == expected
         depends = run(['dpkg-deb', '-f', str(package), 'Depends'])
-        for dependency in ('pxe-tools (>= 0.1.0~beta1)', 'pxe-tools (<< 0.2~)', 'ansible-core'):
+        for dependency in (f'twt-deploy (>= {VERSION})', 'twt-deploy (<< 0.2~)', 'ansible-core'):
             assert dependency in depends
         contents = run(['dpkg-deb', '-c', str(package)])
         assert './usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf' in contents
-        duplicate = subprocess.run(['python3', str(builder), str(package), '--release', '--version', '0.1.0~beta1'],
+        duplicate = subprocess.run(['python3', str(builder), str(package), '--release', '--version', VERSION],
                                    capture_output=True)
         assert duplicate.returncode != 0
 

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Le serveur partage le lien des appareils qu’il démarre : le noyau sait quelle carte répond
 //! à une adresse.
 

@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """APT versions, immutable artifacts and safe Test recovery with fictitious data."""
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -85,15 +87,59 @@ class VersionAndBuild(unittest.TestCase):
         ):
             with self.subTest(altered=altered), self.assertRaises(ValueError):
                 channel.check_run(dict(build, **altered), 124, channel.BUILD, SOURCE)
+        legacy = {'full_name': 'TWTCloud/pxe-tools', 'id': 42}
+        with patch.dict(os.environ, {'GITHUB_REPOSITORY_ID': '42'}):
+            channel.check_run(dict(build, repository=legacy, head_repository=legacy),
+                              124, channel.BUILD, SOURCE)
+            with self.assertRaises(ValueError):
+                channel.check_run(dict(build, head_repository=dict(legacy, id=43)),
+                                  124, channel.BUILD, SOURCE)
 
-    def test_numbered_and_ordinary_manifests_are_not_interchangeable(self):
+    def test_manifest_repository_and_version_are_validated(self):
         channel.validate_plan(plan())
+        channel.validate_plan(dict(plan(), repository='TWTCloud/pxe-tools'))
+        with self.assertRaisesRegex(ValueError, 'unexpected APT channel build manifest fields'):
+            channel.validate_plan(dict(plan(), repository='fixture/pxe-tools'))
         with self.assertRaisesRegex(ValueError, 'ordinary'):
             channel.validate_plan(dict(plan(), numbered=False))
         ordinary = dict(plan(), numbered=False, version=channel.test_version(STABLE, 319, SOURCE))
         channel.validate_plan(ordinary)
         with self.assertRaisesRegex(ValueError, 'suffix'):
             channel.validate_plan(dict(ordinary, numbered=True))
+
+    def test_twt_core_requires_the_keyring_at_its_build_version(self):
+        with tempfile.TemporaryDirectory() as work:
+            package = Path(work) / 'fixture.deb'
+            package.touch()
+            metadata = {'size': 0, 'sha256': channel.file_hash(package)}
+            fields = (b'twt-deploy', VERSION.encode(), b'amd64')
+            with patch.object(channel, 'command', side_effect=[*fields, b'ca-certificates']):
+                with self.assertRaisesRegex(ValueError, 'lacks the matching archive keyring dependency'):
+                    channel.check_package(package, VERSION, 'amd64', metadata, 3)
+            depends = f'ca-certificates, twt-deploy-archive-keyring (>= {VERSION})'.encode()
+            with patch.object(channel, 'command', side_effect=[*fields, depends]):
+                channel.check_package(package, VERSION, 'amd64', metadata, 3)
+
+    def test_keyring_package_binds_both_channel_files_to_the_git_source(self):
+        def payload(test):
+            output = io.BytesIO()
+            with tarfile.open(fileobj=output, mode='w') as archive:
+                for suite, data in (('stable', b'Stable public fixture'), ('test', test)):
+                    path = tarfile.TarInfo(f'./usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg')
+                    path.size = len(data)
+                    archive.addfile(path, io.BytesIO(data))
+            return output.getvalue()
+
+        for test_ring, valid in ((b'Test public fixture', True), (b'Other public fixture', False)):
+            with patch.object(channel, 'command', side_effect=[
+                    payload(test_ring), b'Stable public fixture', b'Test public fixture']) as command:
+                if valid:
+                    channel.check_keyring_sources(Path('fixture.deb'), SOURCE)
+                    self.assertEqual(command.call_args.args,
+                                     ('git', 'show', f'{SOURCE}:packaging/ci/keys/test/archive.gpg'))
+                else:
+                    with self.assertRaisesRegex(ValueError, 'test keyring package bytes differ'):
+                        channel.check_keyring_sources(Path('fixture.deb'), SOURCE)
 
     def test_exact_members_and_bytes_of_immutable_archive(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -115,10 +161,14 @@ class VersionAndBuild(unittest.TestCase):
                 channel.extract_artifact(archive, root / 'bad')
 
     @unittest.skipUnless(os.environ.get('PXE_APT_DRY_BUILD'), 'requires the PR build bundle')
-    def test_pr_build_bundle_contains_exactly_three_checked_packages(self):
+    def test_pr_build_bundle_contains_all_seven_checked_packages(self):
         directory = Path(os.environ['PXE_APT_DRY_BUILD'])
         manifest = json.loads((directory / 'manifest.json').read_text())
         channel.validate_manifest(manifest, directory)
+        self.assertEqual(manifest["schema"], 3)
+        self.assertEqual(len(manifest["packages"]), 7)
+        keyring = directory / manifest['packages']['keyring-all']['asset']
+        channel.check_keyring_sources(keyring, manifest['source_commit'])
         self.assertEqual({path.name for path in directory.iterdir()},
                          {'manifest.json'} | {item['asset'] for item in manifest['packages'].values()})
 
@@ -171,6 +221,36 @@ class PublicReadBack(unittest.TestCase):
 
 
 class SnapshotRecovery(unittest.TestCase):
+    def test_outgoing_signature_is_only_allowed_when_rereading_its_channel(self):
+        primary, signing, outgoing, old_signing, foreign = (digit * 40 for digit in '12345')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            active = root / 'stable/archive.gpg'
+            previous = root / 'stable/previous'
+            previous.mkdir(parents=True)
+            (previous / 'primary.txt').write_text(outgoing)
+            (previous / 'signing.txt').write_text(old_signing)
+            verify = channel.PROOF['verify_signature']
+            for issuer, signer, reread, accepted in (
+                (primary, signing, False, True),
+                (primary, signing, True, True),
+                (outgoing, old_signing, True, True),
+                (outgoing, old_signing, False, False),
+                (outgoing, foreign, True, False),
+                (foreign, old_signing, True, False),
+            ):
+                with self.subTest(issuer=issuer, signer=signer, reread=reread):
+                    status = f'[GNUPG:] VALIDSIG {signer} 2026-01-01 1 0 4 0 22 8 01 {issuer}\n'
+                    result = subprocess.CompletedProcess([], 0, stdout=status.encode())
+                    with patch.object(subprocess, 'run', return_value=result) as gpgv:
+                        if accepted:
+                            ring, _, _ = verify(active, root / 'InRelease', signing, primary, previous=reread)
+                            self.assertEqual(ring, active if issuer == primary else previous / 'archive.gpg')
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'Unexpected APT signing subkey or primary'):
+                                verify(active, root / 'InRelease', signing, primary, previous=reread)
+                        self.assertEqual(str(previous / 'archive.gpg') in gpgv.call_args.args[0], reread)
+
     def test_stable_readiness_requires_a_signed_digest_and_bounded_latest_archive(self):
         digest = hashlib.sha256(b'fixture').hexdigest()
         release = f'X-PXE-Snapshot-SHA256: {digest}\n'

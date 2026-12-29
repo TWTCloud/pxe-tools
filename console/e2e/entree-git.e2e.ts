@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Relier un dépôt Git. Le service de traitement ne tourne pas ici : l’essai écrit dans la base ce qu’il y écrirait. */
 import { expect, testNeuf, type Page, type Serveur } from "./outils/essai.ts";
 import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";
@@ -76,7 +76,7 @@ test("plusieurs profils : il faut choisir", async ({ pret, neuf }) => {
 test("sans profil, le dépôt entier se prend ou une autre lecture se demande", async ({ pret, neuf }) => {
   await ouvrirEntree(pret, ROUTE, TITRE);
   await lire(pret, neuf, { ...TROUVE, profile_state: "missing", profiles: [] });
-  await expect(pret.getByText("Aucun profil PXE Tools dans ce dépôt")).toBeVisible();
+  await expect(pret.getByText("Aucun profil TWT Deploy dans ce dépôt")).toBeVisible();
   await pret.getByRole("button", { name: "Branche et emplacement du profil" }).click();
   await pret.getByLabel("Emplacement du profil").fill("../secret");
   await expect(verifier(pret)).toBeEnabled();

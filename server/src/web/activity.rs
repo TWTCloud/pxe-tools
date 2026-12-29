@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 pub(super) mod progress;
 pub(super) mod steps;
@@ -875,7 +875,7 @@ fn operation(db: &Connection, id: i64, kind: &Operation, fragment: bool) -> Resu
     escape(&mut output, &log);
     output.push_str("</pre>");
     if table == "installations" && state == "in_progress" {
-        write!(output, "<details><summary>Clôturer le suivi</summary><form method=\"post\" action=\"/installations/{id}/cancel\"><p>Cette commande clôture le suivi dans PXE Tools. L’installation peut continuer sur l’appareil.</p><button>Confirmer la clôture</button></form></details>")?;
+        write!(output, "<details><summary>Clôturer le suivi</summary><form method=\"post\" action=\"/installations/{id}/cancel\"><p>Cette commande clôture le suivi dans TWT Deploy. L’installation peut continuer sur l’appareil.</p><button>Confirmer la clôture</button></form></details>")?;
     }
     output.push_str("</section>");
     if fragment {

@@ -1,10 +1,10 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "PXE Tools",
+    "title": "TWT Deploy",
     "version": "1",
-    "description": "API JSON de PXE Tools. L’adresse est celle de votre console, qui n’a pas besoin d’être exposée sur Internet. Une réponse peut gagner de nouveaux champs : ignorez ceux que vous ne connaissez pas.",
-    "license": {"name": "LGPL-3.0-only", "identifier": "LGPL-3.0-only"}
+    "description": "API JSON de TWT Deploy. L’adresse est celle de votre console, qui n’a pas besoin d’être exposée sur Internet. Une réponse peut gagner de nouveaux champs : ignorez ceux que vous ne connaissez pas.",
+    "license": {"name": "AGPL-3.0-only", "identifier": "AGPL-3.0-only"}
   },
   "servers": [
     {"url": "/api/v1"}
@@ -564,7 +564,7 @@
     "/remote-hosts": {
       "get": {
         "tags": ["Serveurs distants"],
-        "summary": "Lister les serveurs que PXE Tools n’a pas installés",
+        "summary": "Lister les serveurs que TWT Deploy n’a pas installés",
         "security": [{"jeton": ["remote_hosts.read"]}],
         "parameters": [{"$ref": "#/components/parameters/page"}],
         "responses": {
@@ -1174,7 +1174,7 @@
           "checked_at": {"type": ["string", "null"], "description": "Date en temps universel, `AAAA-MM-JJTHH:MM:SSZ`."},
           "created_by": {"type": "string"},
           "created_at": {"type": "string"},
-          "public_key": {"type": "string", "description": "Clé publique de PXE Tools, à autoriser sur le serveur. Elle est la même pour tous."}
+          "public_key": {"type": "string", "description": "Clé publique de TWT Deploy, à autoriser sur le serveur. Elle est la même pour tous."}
         }
       },
       "RemoteRun": {

@@ -31,7 +31,7 @@ téléchargé en HTTP par WinPE.
 
 1. **BCD : celui de Microsoft, non généré.** Le BCD de `Windows\Boot\DVD\EFI` est
    celui des supports UEFI. Il doit désigner `\sources\boot.wim` et
-   `\boot\boot.sdi`. PXE Tools le vérifie et refuse de publier sinon. Écrire une
+   `\boot\boot.sdi`. TWT Deploy le vérifie et refuse de publier sinon. Écrire une
    ruche de registre nous-mêmes ajouterait du code sans rien apporter.
 2. **`boot.wim` : deux petits fichiers génériques, plus `pxe-winpe.exe`.**
    `winpeshl.ini` est inchangé. `pxe-start.cmd` devient un amorceur : il démarre le
@@ -40,7 +40,7 @@ téléchargé en HTTP par WinPE.
    réseau. Elle ne contient que l'adresse du serveur et l'adresse MAC de la cible.
 3. **Correction après `7z`.** Sous Linux, `7z` met les droits Unix dans les
    attributs Windows des fichiers ajoutés (l'un de ces bits signifie « fichier
-   distant »). PXE Tools remet l'attribut « archive » et recalcule l'empreinte
+   distant »). TWT Deploy remet l'attribut « archive » et recalcule l'empreinte
    SHA-1 des métadonnées.
 4. **Script de l'installation** : `GET /pxe/windows/native/<mac>/pxe-install.cmd`.
    Mêmes contrôles que `boot.ipxe` : adresse IP et MAC de la cible, installation
@@ -50,10 +50,10 @@ téléchargé en HTTP par WinPE.
    DHCP ne voit pas l'état de Secure Boot, et l'inventaire ne le connaît pas
    d'avance : un repli automatique serait un pari.
 6. **Après l'installation**, une cible qui démarre d'abord sur le réseau doit aller
-   sur son disque. Sans iPXE, on ne peut pas l'y envoyer : PXE Tools ne lui propose
+   sur son disque. Sans iPXE, on ne peut pas l'y envoyer : TWT Deploy ne lui propose
    plus de chargeur, et le micrologiciel passe à l'entrée suivante.
    En proxy DHCP : `dhcp-ignore`. En serveur DHCP : bail normal, sans fichier de
-   démarrage. PXE Tools n'accuse réception de l'image appliquée qu'une fois ce
+   démarrage. TWT Deploy n'accuse réception de l'image appliquée qu'une fois ce
    changement fait : WinPE redémarre dès la réponse, et le worker ne relit la base
    que toutes les cinq secondes.
 
@@ -102,7 +102,7 @@ La CI ne démarre pas Windows et ne contrôle aucune signature.
 - Les droits NTFS des fichiers de l'image : `7z` les recopie d'après son code
   source ; la CI n'a pas d'image Windows pour le vérifier.
 - La durée de TFTP pour un `boot.wim` de plusieurs centaines de Mo.
-- La signature de 2011. PXE Tools sert `bootmgfw.efi`, pas la variante
+- La signature de 2011. TWT Deploy sert `bootmgfw.efi`, pas la variante
   `bootmgfw_EX.efi` signée par l'autorité de 2023. Une machine qui a révoqué celle
   de 2011 le refusera.
 - Le passage au disque quand aucun chargeur n'est proposé : il dépend du
@@ -115,5 +115,5 @@ La CI ne démarre pas Windows et ne contrôle aucune signature.
 
 - [x] Recherche et plan
 - [x] Code et tests
-- [x] Essai réel sur Hyper-V (Codex), le 27 décembre 2026 : Windows Server 2025, avec le DHCP de PXE Tools et en
+- [x] Essai réel sur Hyper-V (Codex), le 27 décembre 2026 : Windows Server 2025, avec le DHCP de TWT Deploy et en
   proxy DHCP. Aucun ACK du micrologiciel observé après l'installation, faute de `DHCPREQUEST` de sa part.

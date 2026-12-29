@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Discover, schedule and install Debian through the native test package.
 
 Only a fresh qcow2 disk is attached. A separately connected fixture mirror
@@ -1043,8 +1043,8 @@ done
                 raise RuntimeError('Expected native test package version was not installed')
             architecture=docker('exec',app,'dpkg','--print-architecture').stdout.strip()
             if architecture != os.environ.get('PXE_NATIVE_PXE_ARCH', 'amd64'):
-                raise RuntimeError('Unexpected PXE Tools server architecture')
-            print('Native Debian PXE Tools server architecture:', architecture, flush=True)
+                raise RuntimeError('Unexpected TWT Deploy server architecture')
+            print('Native Debian TWT Deploy server architecture:', architecture, flush=True)
             nginx=docker('exec',app,'cat','/usr/lib/pxe-tools/native/pxe.conf').stdout
             nginx=nginx.replace('    location /netboot/ {',
                 '    location ^~ /debian/ { proxy_pass http://unix:/fixture-data/mirror.sock:; proxy_read_timeout 120s; }\n\n    location /netboot/ {')

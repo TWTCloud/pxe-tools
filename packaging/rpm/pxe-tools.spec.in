@@ -1,14 +1,14 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Filled by build-package.py, which stages the payload before rpmbuild runs.
 %global debug_package %{nil}
 %global __os_install_post %{nil}
 %global _build_id_links none
 
-Name:           pxe-tools
+Name:           twt-deploy
 Version:        @@VERSION@@
 Release:        1%{?dist}
 Summary:        PXE network installation management
-License:        LGPL-3.0-only
+License:        AGPL-3.0-only
 URL:            https://pxetools.com
 ExclusiveArch:  @@ARCH@@
 AutoReqProv:    no
@@ -96,9 +96,10 @@ fi
 %files
 %defattr(-,root,root,-)
 /usr/bin/pxe-tools
+/usr/bin/twt-deploy
 /usr/lib/pxe-tools
 /opt/pxe-tools
-/usr/share/doc/pxe-tools
+/usr/share/doc/twt-deploy
 /usr/lib/sysusers.d/pxe-tools.conf
 /usr/lib/firewalld/services/pxe-tools.xml
 /usr/lib/firewalld/services/pxe-tools-nfs.xml

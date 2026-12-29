@@ -15,7 +15,7 @@ const HISTORIQUE = historique as HistoriqueAppareil;
 const [INSTALLE, PRET] = LISTE.devices as [ListeAppareils["devices"][number], ListeAppareils["devices"][number]];
 
 const compte = (admin: boolean, permissions: Permission[], sections: Section[]): Moi => ({
-  id: 1, username: "exemple", admin, permissions, sections, version: null, sign_in: { external: false },
+  id: 1, username: "exemple", admin, permissions, sections, version: null, source: "https://example.test/source", sign_in: { external: false },
 });
 const ADMINISTRATEUR = compte(true, ["devices.read", "devices.write", "devices.delete", "devices.power", "deployments.write", "activity.read", "presets.read", "images.read"], ["overview", "devices", "activity", "images", "presets", "settings", "accounts", "profile"]);
 const LECTEUR = compte(false, ["devices.read"], ["devices", "profile"]);

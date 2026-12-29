@@ -21,7 +21,7 @@ test("le_port_a_l_essai_se_confirme_sur_le_nouveau_port", () => {
 });
 
 test("le_certificat_dit_son_origine_et_son_avancement", () => {
-  expect(texteCertificat(CERTIFICAT)).toContain("Créé par PXE Tools");
+  expect(texteCertificat(CERTIFICAT)).toContain("Créé par TWT Deploy");
   const acme = { certificate: { kind: "acme" as const, names: ["pxe.exemple.test"], host: null, expires: "2027-03-01" }, acme: { ...CERTIFICAT.acme, progress: "failed" as const } };
   expect(texteCertificat(acme)).toContain("expire le 2027-03-01. Pour pxe.exemple.test. La dernière demande a échoué");
 });

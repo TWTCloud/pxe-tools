@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Run on a disposable Linux runner with Docker and no host PXE network.
 set -euo pipefail
 
@@ -29,6 +29,7 @@ start_apt_container() {
         --hostname "$server_name" --dns-search "$search_domain" \
         --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
         --mount "type=bind,src=${PXE_GUIDED_DEB:?},dst=/var/tmp/pxe-tools.deb,readonly" \
+        --mount "type=bind,src=${PXE_ARCHIVE_KEYRING_DEB:?},dst=/var/tmp/pxe-keyring.deb,readonly" \
         "${PXE_FRESH_APT_IMAGE:?}" /lib/systemd/systemd --unit=basic.target >/dev/null
     for _ in {1..45}; do
         if docker exec "$name" systemctl list-units --no-legend >/dev/null 2>&1; then return; fi
@@ -104,10 +105,10 @@ capture_onboarding() (
                 esac
                 test -s "$stem.png"
             done <<'SCREENS'
-welcome-checking|id="wizard-title">Bienvenue dans PXE Tools</h1>
-welcome-current|id="wizard-title">Bienvenue dans PXE Tools</h1>
-welcome-unavailable|id="wizard-title">Bienvenue dans PXE Tools</h1>
-welcome-available|id="wizard-title">Bienvenue dans PXE Tools</h1>
+welcome-checking|id="wizard-title">Bienvenue dans TWT Deploy</h1>
+welcome-current|id="wizard-title">Bienvenue dans TWT Deploy</h1>
+welcome-unavailable|id="wizard-title">Bienvenue dans TWT Deploy</h1>
+welcome-available|id="wizard-title">Bienvenue dans TWT Deploy</h1>
 code|id="wizard-title">Code de configuration</h1>
 account|id="wizard-title">Créer le compte d’administration</h1>
 network|id="wizard-title">Configurer le démarrage réseau</h1>
@@ -139,8 +140,8 @@ case "$variant" in
         start_apt_container "$container"
         docker exec -i -e DEBIAN_FRONTEND=noninteractive "$container" bash -es -- "${PXE_TEST_APT_VERSION:-0.1.0~guided1}" <<'APT_GUEST'
             apt-get update -qq
-            apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb
-            test "$(dpkg-query -W -f='${Version}' pxe-tools)" = "$1"
+            apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb /var/tmp/pxe-keyring.deb
+            test "$(dpkg-query -W -f='${Version}' twt-deploy)" = "$1"
             systemctl is-active --quiet pxe-tools-admin.target
             systemctl is-active --quiet pxe-tools-worker.service
             if systemctl is-active --quiet pxe-tools-dnsmasq.service; then exit 1; fi
@@ -271,9 +272,10 @@ docker exec "$container" bash -ec '
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" https://127.0.0.1/admin/)" = "https://127.0.0.1/init/welcome"
     curl -kfsS --max-time 5 https://127.0.0.1/init/welcome >/dev/null
     test -s /run/pxe-tools-guided/setup-code
-    for executable in php php-fpm8.4 nginx ansible; do
+    for executable in php nginx ansible; do
         if command -v "$executable"; then exit 1; fi
     done
+    if compgen -G "/usr/sbin/php-fpm*" >/dev/null; then exit 1; fi
     test -z "$(ss -Hlun "( sport = :67 or sport = :4011 )")"
 '
 address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
@@ -281,7 +283,8 @@ test -n "$address"
 docker exec "$container" curl -fsS --max-time 5 --cacert /run/pxe-tools-guided/cert.pem \
     "https://$address/init/welcome" >/dev/null
 capture_views=0
-if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 ]]; then
+if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 &&
+      "${PXE_CAPTURE_ONBOARDING:-1}" == 1 ]]; then
     capture_views=1
 fi
 if [[ "$variant" == apt ]]; then
@@ -312,7 +315,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     code=$(</run/pxe-tools-guided/setup-code)
     [[ "$code" =~ ^[0-9]{4}-[0-9]{4}$ ]]
     welcome=$(curl -kfsS --max-time 5 "$origin/init/welcome")
-    [[ "$welcome" == *"Bienvenue dans PXE Tools"* && "$welcome" != *"name=\"code\""* ]]
+    [[ "$welcome" == *"Bienvenue dans TWT Deploy"* && "$welcome" != *"name=\"code\""* ]]
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" "$origin/init/admin")" = "$origin/init/code"
     page=$(curl -kfsS --max-time 5 "$origin/init/code")
     capture_page code "$page"
@@ -328,7 +331,7 @@ docker exec -e "PXE_CAPTURE_ONBOARDING=$capture_views" "$container" bash -ec '
     css=$(curl -kfsS --max-time 5 "$origin/console-assets/style.css")
     [[ "$css" == *".setup-command-row"* ]]
     if [[ "$variant" == apt ]]; then
-        test "$(dpkg-query -S /usr/bin/pxe-tools)" = "pxe-tools: /usr/bin/pxe-tools"
+        test "$(dpkg-query -S /usr/bin/pxe-tools)" = "twt-deploy: /usr/bin/pxe-tools"
         [[ "$page" == *"<code id=\"setup-command\">sudo pxe-tools setup</code>"* ]]
         output=$(pxe-tools setup)
         [[ "$output" == *"https://$address/init/welcome#code=$code"* ]]
@@ -676,7 +679,7 @@ if [[ "$variant" == apt ]]; then
         # Reset the queue for the independent package installation test below.
         "${db[@]}" "DELETE FROM settings WHERE key='apt_console_update'"
 ANSIBLE_ONBOARDING
-    # Exercise the web updater with a signed package that pulls a new Debian dependency.
+    # Exercise the web updater with a signed package that pulls a new system dependency.
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends apt-utils gnupg
     if [[ -n "${PXE_GUIDED_ANSIBLE_DEB:-}" ]]; then
@@ -685,8 +688,11 @@ ANSIBLE_ONBOARDING
     docker cp tests/integration/test_apt_console_update.py "$container:/var/tmp/test_apt_console_update.py"
     docker exec "$container" python3 /var/tmp/test_apt_console_update.py "${PXE_TEST_APT_VERSION:-0.1.0~guided1}"
     docker exec "$container" bash -ec '
+        source /etc/os-release
+        system_name="$PRETTY_NAME"
+        if [[ "$ID" == debian ]]; then system_name="Debian $(cat /etc/debian_version)"; fi
         page=$(curl -kfsS --max-time 8 --user setup-fixture:fixture-only-password https://127.0.0.1/settings/updates)
-        [[ "$page" == *"Système du serveur"* && "$page" == *"Debian "* ]]
+        [[ "$page" == *"Système du serveur"* && "$page" == *"data-update-system-name>$system_name<"* ]]
         [[ "$page" == *"data-update-system-packages"* && "$page" == *"data-update-system-name"* ]]
     '
     docker cp tests/integration/fixtures/dhcp_client.py "$container:/var/tmp/pxe-dhcp-client.py"
@@ -1144,14 +1150,22 @@ if [[ "$variant" == apt ]]; then
         for unit in pxe-tools.target pxe-tools-admin.target; do
             test -L "$wants/$unit"
         done
+        legacy=pxe-tools-rust-monitor.service
+        ln -s "/usr/lib/systemd/system/$legacy" "$wants/$legacy"
         ln -s /var/tmp/other-test.service "$wants/other-test.service"
-        packages=(pxe-tools)
+        packages=(twt-deploy)
         if [[ -f /var/tmp/pxe-tools-ansible.deb ]]; then
-            packages+=(pxe-tools-ansible)
+            packages+=(twt-deploy-ansible)
         fi
         # The optional module requires the worker to be stopped before dpkg removes it.
         systemctl stop pxe-tools-worker.service
+        DEBIAN_FRONTEND=noninteractive apt-get remove -y "${packages[@]}"
+        test "$(dpkg-query -W -f='${db:Status-Status}' twt-deploy)" = config-files
+        test ! -L "$wants/$legacy"
+        ln -s "/usr/lib/systemd/system/$legacy" "$wants/$legacy"
         DEBIAN_FRONTEND=noninteractive apt-get purge -y "${packages[@]}"
+        test -z "$(dpkg --audit)"
+        test ! -L "$wants/$legacy"
         for unit in pxe-tools.target pxe-tools-admin.target; do
             test ! -L "$wants/$unit"
         done
@@ -1175,7 +1189,7 @@ DIRECT_APT_PURGE
     start_apt_container "$container"
     docker exec -i -e DEBIAN_FRONTEND=noninteractive "$container" bash -es <<'WELCOME_APT'
         apt-get update -qq
-        apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb apt-utils gnupg
+        apt-get install -y --no-install-recommends /var/tmp/pxe-tools.deb /var/tmp/pxe-keyring.deb apt-utils gnupg
         systemctl is-active --quiet pxe-tools-pxe-http.service
 WELCOME_APT
     docker cp tests/integration/test_apt_console_update.py "$container:/var/tmp/test_apt_console_update.py"

@@ -13,6 +13,10 @@ python3 tests/ci/check-test-inventory.py
 python3 tests/unit/test_console_visual_base.py
 echo '::endgroup::'
 
+echo '::group::Product name'
+python3 tests/ci/check-product-name.py
+echo '::endgroup::'
+
 echo '::group::First boot and master key preservation'
 python3 tests/test_master_key_bootstrap.py
 echo '::endgroup::'
@@ -89,6 +93,7 @@ echo '::endgroup::'
 echo '::group::Signed Debian netboot freshness and integrity'
 python3 tests/unit/test_debian_release_freshness.py
 python3 tests/unit/test_prepare_release.py
+python3 tests/unit/test_apt_channel_keyrings.py
 PXE_FRESHNESS_ISOLATED=1 python3 tests/integration/test_debian_netboot_freshness.py
 PXE_DOWNLOAD_ISOLATED=1 python3 tests/integration/test_verified_image_publication.py
 python3 tests/integration/test_media_kernel_signature.py

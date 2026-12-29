@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! L’activité des appareils et le suivi d’une opération, pour la nouvelle console. La liste reprend
 //! la table des pages HTML, inventaires compris ; les tâches du serveur ont leur propre liste.
@@ -506,10 +506,25 @@ const WIPED_END: u64 = 4_096;
 /// journal, et un disque peut y avoir changé de nom depuis l’inventaire : seul l’ordre le désigne.
 fn wipe_progress(log: &str) -> Vec<Option<u64>> {
     let mut disks = Vec::new();
-    for line in log.lines() {
-        let text = line.split_once("] ").map_or(line, |(_, text)| text).trim();
-        if text.starts_with("Disque ") && text.contains(" (mode=") {
-            disks.push(Some(0));
+    let mut lines = log
+        .lines()
+        .map(|line| line.split_once("] ").map_or(line, |(_, text)| text).trim())
+        .peekable();
+    while let Some(text) = lines.next() {
+        if let Some((disk, _)) = text
+            .strip_prefix("Disque ")
+            .and_then(|header| header.split_once(" (mode="))
+        {
+            // wipe.sh annonce le disque juste avant de signaler que sa taille est illisible.
+            let unreadable = lines.peek().is_some_and(|next| {
+                next.strip_prefix("[BLOCKED] ")
+                    .and_then(|blocked| blocked.strip_suffix(" : taille illisible"))
+                    == Some(disk)
+            });
+            if unreadable {
+                lines.next();
+            }
+            disks.push((!unreadable).then_some(0));
         } else if text.starts_with("[SKIP] /dev/") || text.starts_with("[BLOCKED] ") {
             disks.push(None);
         } else if let Some(current) = disks.last_mut() {

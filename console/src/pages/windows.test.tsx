@@ -28,7 +28,7 @@ test("une_installation_de_windows_non_demarree_dans_l_heure_le_dit", () => {
 });
 
 test("windows_demarre_se_dit_meme_si_la_fiche_garde_l_ancien_systeme", () => {
-  const moi: Moi = { id: 1, username: "exemple", admin: false, permissions: ["devices.read", "devices.write"], sections: ["devices"], version: null, sign_in: { external: false } };
+  const moi: Moi = { id: 1, username: "exemple", admin: false, permissions: ["devices.read", "devices.write"], sections: ["devices"], version: null, source: "https://example.test/source", sign_in: { external: false } };
   const affectation = { ...DEPART, served: true, applied: true, first_boot: true };
   const fiche = (system: FicheAppareil["system"]) => renderToStaticMarkup(
     <VueFiche moi={moi} fiche={{ ...FICHE, pending_request: null, presence: null, display_state: "installe", system }} historique={undefined} windows={affectation} onglet="" />);

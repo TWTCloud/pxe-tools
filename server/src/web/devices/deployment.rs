@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Les installations demandées par l’API : les contrôles et les refus sont ceux de la console. S’y
 //! ajoutent un disque désigné par son identité et une clé qui empêche de lancer deux fois la même

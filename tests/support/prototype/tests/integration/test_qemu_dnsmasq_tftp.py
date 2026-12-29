@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the generated dnsmasq TFTP-only config between two isolated VMs.
 
 Inputs must come from one Debian 13 amd64 archive snapshot and an independently

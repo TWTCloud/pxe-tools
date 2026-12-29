@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exercise Docker HTTP ownership, legacy refusal and root image deletion."""
 import importlib.util
 import json

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """NFS share of the retained ISOs: what is exported, to whom, and what is left after a stop.
 
 The mounts, the NFS server and the firewalls are simulated: no share is ever opened.

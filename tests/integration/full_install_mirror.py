@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Extend the disposable installer mirror to signed Debian binary packages.
 
 The caller must authenticate the Release first. Only paths in its validated

@@ -1,6 +1,6 @@
 # Static PXE helper source preparation
 
-PXE Tools' `dmidecode`, `smartctl`, `badblocks` and `chvt` executables are
+The `dmidecode`, `smartctl`, `badblocks` and `chvt` executables bundled with TWT Deploy are
 separate third-party programs. They are statically linked and retain the
 copyright and licence notices in this directory; the main project's licence
 does not replace their licences. In particular, `chvt` is the `chvt` applet of

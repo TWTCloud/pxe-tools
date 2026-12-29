@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Les tâches du serveur pour la nouvelle console. La liste, le journal et la relance suivent les
 //! règles des pages HTML.

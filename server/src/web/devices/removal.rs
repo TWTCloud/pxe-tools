@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{page, plain, redirect, ErrorBox, Reply};
 use crate::pxe::{card_macs, owners_of_mac};

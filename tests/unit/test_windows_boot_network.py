@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Windows network boot by Microsoft's own loader: DHCP rules, WinPE image and TFTP files."""
 import importlib.util
 import os

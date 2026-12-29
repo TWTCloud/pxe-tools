@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::{boot_networks, configured_database, connect, setting, web::{windows_boot_target, windows_native_files, windows_script_public_key, BootTarget}, WINDOWS_HOSTS};
 use rusqlite::OpenFlags;

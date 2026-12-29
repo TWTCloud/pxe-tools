@@ -11,7 +11,7 @@
  * Le stepper (wizard/_progress.php) est rendu ici pour les étapes numérotées
  * ($step défini, hors parcours Paramètres), puis une éventuelle alerte de
  * conflit sur le HTTP de démarrage : l'orientation d'abord, le diagnostic
- * ensuite. Le titre "PXE Tools" et le bandeau d'étape global ont été retirés
+ * ensuite. Le titre "TWT Deploy" et le bandeau d'étape global ont été retirés
  * pour éviter le double titre avec le <h2> de chaque page.
  */
 use Admin\View;
@@ -23,7 +23,7 @@ $showStepper = isset($step) && !($settingsFlow ?? false);
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?= View::e($title ?? 'Initialisation') ?> · PXE Tools</title>
+<title><?= View::e($title ?? 'Initialisation') ?> · TWT Deploy</title>
 <script src="/theme-init.js?v=<?= @filemtime(__DIR__ . '/../../../../public/theme-init.js') ?: time() ?>"></script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">

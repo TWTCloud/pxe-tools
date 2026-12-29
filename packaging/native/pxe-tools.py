@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Display the local initial setup instructions for the native package."""
 
 import argparse
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -145,7 +146,8 @@ def remote(arguments):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog='pxe-tools', description='Administration locale de PXE Tools')
+    command_name = Path(sys.argv[0]).name
+    parser = argparse.ArgumentParser(prog=command_name, description='Administration locale')
     subcommands = parser.add_subparsers(dest='commande', required=True)
     subcommands.add_parser('setup', help='affiche le lien et le code de configuration')
     web_port = subcommands.add_parser('web-port', help='définit le port HTTPS pour le prochain démarrage')
@@ -156,8 +158,7 @@ def main():
     if extra and args.commande != 'remote':
         parser.error(f'arguments inconnus : {" ".join(extra)}')
     if os.geteuid() != 0:
-        command = {'setup': 'setup', 'remote': 'remote'}.get(args.commande, 'web-port PORT')
-        parser.exit(1, f'Exécutez sudo pxe-tools {command} sur le serveur.\n')
+        parser.exit(1, f'Exécutez sudo {command_name} {args.commande} sur le serveur.\n')
     try:
         if args.commande == 'setup':
             show_setup()
@@ -165,7 +166,7 @@ def main():
             remote(sys.argv[2:])
         else:
             configure_web_port(args.port)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as error:
         parser.exit(1, f'{error}\n')
 
 

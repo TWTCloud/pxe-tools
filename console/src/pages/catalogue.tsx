@@ -1,4 +1,4 @@
-/** Le catalogue : télécharger un système libre, ou donner à PXE Tools un fichier Windows ou Red Hat. */
+/** Le catalogue : télécharger un système libre, ou donner à TWT Deploy un fichier Windows ou Red Hat. */
 import { source } from "@donnees";
 import { Banner, Button, Checkbox, Collapsible, LayerCard, Loader, Select, cn } from "@cloudflare/kumo";
 import {
@@ -46,7 +46,7 @@ export function Catalogue() {
     <Page className="max-w-[1000px]">
       <EnTete
         titre="Catalogue"
-        texte="Choisissez un système : PXE Tools le télécharge chez son éditeur et le garde sur ce serveur."
+        texte="Choisissez un système : TWT Deploy le télécharge chez son éditeur et le garde sur ce serveur."
         actions={(
           <>
             <div>

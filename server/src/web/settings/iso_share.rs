@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! The NFS share of the retained ISOs, read and written as JSON: its screen comes later.
 
@@ -25,7 +25,7 @@ const MAX_CLIENTS: usize = 32;
 /// Why this server cannot share its ISOs.
 fn unavailable() -> Option<&'static str> {
     if env::var("PXE_SERVICE_MANAGER").as_deref() != Ok("systemd") {
-        Some("Le partage NFS demande PXE Tools installé par paquet, sans Docker.")
+        Some("Pour utiliser le partage NFS, installez TWT Deploy par paquet.")
     } else if ["/usr/sbin/exportfs", "/sbin/exportfs"].iter().any(|path| Path::new(path).is_file()) {
         None
     } else if env::var("PXE_PACKAGE_MANAGER").as_deref() == Ok("dnf") {

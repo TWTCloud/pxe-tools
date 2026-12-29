@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Verify the numbered Test packages and complete their Stable promotion."""
 
 import filecmp
@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 
@@ -69,26 +70,21 @@ def public_index(release, suite, arch):
 
 def check_index(index, suite, arch, manifest):
     expected = {}
-    for architecture in (arch, 'all'):
-        metadata = manifest['packages'][architecture]
-        expected[architecture] = (channel.PACKAGE_NAMES[architecture],
-                                  channel.pool_path(suite, metadata['sha256']),
-                                  metadata['sha256'], str(metadata['size']))
+    names = channel.PACKAGE_SETS[manifest['schema']]
+    for key, metadata in manifest['packages'].items():
+        architecture = key.split('-')[-1]
+        if architecture in (arch, 'all'):
+            expected[names[key], architecture] = (channel.pool_path(suite, metadata['sha256']),
+                                                   metadata['sha256'], str(metadata['size']))
     found = {}
-    for stanza in re.split(r'\n[ \t]*\n', index.decode('utf-8').strip()):
-        fields = {}
-        for line in stanza.splitlines():
-            if line and not line[0].isspace():
-                key, colon, value = line.partition(':')
-                if not colon or key in fields:
-                    raise ValueError('malformed or duplicate public package field')
-                fields[key] = value.strip()
+    proof = runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))
+    for fields in proof['package_stanzas'](index):
         if fields.get('Version') != manifest['version']:
             continue
-        architecture = fields.get('Architecture')
-        if architecture in found:
+        key = fields.get('Package'), fields.get('Architecture')
+        if key in found:
             raise ValueError('duplicate package for the selected version')
-        found[architecture] = tuple(fields.get(key) for key in ('Package', 'Filename', 'SHA256', 'Size'))
+        found[key] = tuple(fields.get(field) for field in ('Filename', 'SHA256', 'Size'))
     if found != expected:
         raise ValueError(f'public {suite} {arch} index differs from the approved version')
 
@@ -109,7 +105,7 @@ def copy_public_packages(suite, manifest, packages, approved=None):
         relative = channel.pool_path(suite, metadata['sha256'])
         if channel.fetch(relative, metadata['size'], path) is None:
             raise ValueError(f'public {suite} {arch} package is missing')
-        channel.check_package(path, manifest['version'], arch, metadata)
+        channel.check_package(path, manifest['version'], arch, metadata, manifest['schema'])
         if approved is not None and not filecmp.cmp(path, approved / path.name, shallow=False):
             raise ValueError(f'public {suite} {arch} bytes differ from the approved build')
 
@@ -132,6 +128,8 @@ def check_stable_release(release, manifest):
         'X-PXE-Ansible-Version': manifest['version'],
         'X-PXE-Ansible-SHA256': packages['all']['sha256'],
     }
+    if 'keyring-all' in packages:
+        identity['X-PXE-Keyring-SHA256'] = packages['keyring-all']['sha256']
     if any(channel.field(release, field) != value for field, value in identity.items()):
         raise ValueError('public Stable proof differs from the approved Test build')
 
@@ -139,6 +137,7 @@ def check_stable_release(release, manifest):
 def prepare(version, work: Path, stable_tree: Path, protected_tip: str):
     """Prepare files for Stable without modifying GitHub or the repository."""
     release_tag(version)
+    channel.require_distinct_keys()
     stable = channel.public_release('stable')
     current = channel.validate_version(channel.field(stable, 'X-PXE-Package-Version'))
     already_public = version == current
@@ -208,7 +207,8 @@ def existing_release(tag):
 
 
 def core_notes(notes, manifest):
-    return (notes / f'pxe-tools_{manifest["version"]}_changelog').read_bytes().decode('utf-8')
+    package = channel.PACKAGE_SETS[manifest['schema']]['amd64']
+    return (notes / f'{package}_{manifest["version"]}_changelog').read_text(encoding='utf-8')
 
 
 def empty_starter(asset):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build the historical package only for isolated compatibility tests."""
 import argparse
 import importlib.util
@@ -11,7 +11,7 @@ def main():
     parser.add_argument('destination', type=Path)
     parser.add_argument('--version', required=True)
     parser.add_argument('--architecture', choices=('amd64', 'arm64'), default='amd64')
-    parser.add_argument('--maintainer', default='PXE Tools fixture <fixture@example.invalid>')
+    parser.add_argument('--maintainer', default='TWT Deploy fixture <fixture@example.invalid>')
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[3]

@@ -9,7 +9,7 @@ Date : 26 décembre 2026. État : lots 1, 2 et 4 fusionnés, lot 3 fusionné cô
 2. L'image Alpine de découverte est la seule exception : elle ne se retire que si le serveur PXE est désactivé.
 3. Activer le serveur PXE exige qu'Alpine soit téléchargée et vérifiée. Tant qu'elle ne l'est pas, le serveur
    ne répond à aucune machine. Cela vaut pour l'assistant de premier démarrage comme pour les réglages.
-4. PXE Tools peut servir sans PXE : seulement pour appliquer des playbooks à des machines déjà installées,
+4. TWT Deploy peut servir sans PXE : seulement pour appliquer des playbooks à des machines déjà installées,
    y compris des serveurs distants (plan `docs/plan-provisionnement-sans-pxe.md`, PR 453, voie A retenue).
 
 Pourquoi la règle 3 : un serveur PXE sans image de découverte laisse une machine inconnue sans rien à démarrer.
@@ -74,7 +74,7 @@ Un refus à l'enregistrement supprimerait cette reprise, et ne couvrirait pas un
 
 ## Direction du produit (précisée le 26 décembre 2026)
 
-PXE Tools est un outil tout en un : il installe une machine physique ou virtuelle par le réseau, puis la
+TWT Deploy est un outil tout en un : il installe une machine physique ou virtuelle par le réseau, puis la
 configure par Ansible, et il configure aussi des machines qu'il n'a pas installées. Il n'y a pas de second
 outil à côté pour jouer les playbooks. Tout ce qui se fait dans la console doit pouvoir se faire par l'API,
 pour qu'un script ou un autre service commande une installation ou une configuration à partir d'un modèle.
@@ -83,12 +83,12 @@ Ce que cela change pour les serveurs distants (plan `docs/plan-provisionnement-s
 
 - L'identité d'un serveur ne peut pas dépendre d'un copier-coller, puisqu'un script doit pouvoir l'ajouter.
 - Ordre des moyens, du plus automatique au plus manuel :
-  1. Machine installée par PXE Tools : l'installateur déclare son empreinte, comme aujourd'hui.
-  2. Machine virtuelle créée par PXE Tools sur un hyperviseur : PXE Tools fournit lui-même la clé d'hôte à la
+  1. Machine installée par TWT Deploy : l'installateur déclare son empreinte, comme aujourd'hui.
+  2. Machine virtuelle créée par TWT Deploy sur un hyperviseur : TWT Deploy fournit lui-même la clé d'hôte à la
      création, il la connaît donc avant la première connexion.
-  3. Serveur existant qui peut joindre PXE Tools : la commande de préparation déclare l'empreinte avec un code
+  3. Serveur existant qui peut joindre TWT Deploy : la commande de préparation déclare l'empreinte avec un code
      à usage unique.
-  4. Serveur existant qui ne peut pas joindre PXE Tools : la commande affiche une ligne à recoller dans la
+  4. Serveur existant qui ne peut pas joindre TWT Deploy : la commande affiche une ligne à recoller dans la
      console, ou l'empreinte est passée dans l'appel d'API.
 - Jamais de vérification coupée par défaut. La confiance au premier contact reste un choix explicite, par
   serveur, noté dans le journal.
@@ -98,19 +98,19 @@ virtuelles chez un fournisseur tiers.
 
 ### Ajouter un serveur existant : parcours sans friction
 
-PXE Tools doit toujours pouvoir joindre le serveur en SSH ; l'inverse n'est jamais exigé, car une console de
+TWT Deploy doit toujours pouvoir joindre le serveur en SSH ; l'inverse n'est jamais exigé, car une console de
 gestion n'a pas à être exposée sur Internet. L'écran d'ajout pose deux choix, avec le plus sûr présélectionné.
 
-Donner l'accès à PXE Tools :
+Donner l'accès à TWT Deploy :
 
 1. Coller la commande de préparation sur le serveur (présélectionné).
-2. Déposer la clé publique de PXE Tools chez l'hébergeur à la création du serveur : rien à coller ensuite.
+2. Déposer la clé publique de TWT Deploy chez l'hébergeur à la création du serveur : rien à coller ensuite.
 3. Saisir une fois le mot de passe du serveur, quand ni l'un ni l'autre n'est possible. Il sert à installer la
    clé, n'est jamais enregistré ni journalisé, et l'écran conseille de le changer ensuite.
 
 Vérifier l'identité du serveur :
 
-1. Automatique, quand la commande de préparation a pu joindre PXE Tools.
+1. Automatique, quand la commande de préparation a pu joindre TWT Deploy.
 2. Coller la ligne affichée par la commande.
 3. Saisir l'empreinte, si on la possède déjà (panneau de l'hébergeur, autre outil), ou la passer par l'API.
 4. Accepter l'empreinte présentée à la première connexion. L'écran l'affiche et dit ce que ce choix laisse
@@ -120,9 +120,9 @@ Vérifier l'identité du serveur :
 Dans tous les cas, l'empreinte retenue ne change plus : un changement bloque les playbooks jusqu'à une
 nouvelle validation par un administrateur.
 
-## PXE Tools comme source unique des images pour un hyperviseur (décidé le 26 décembre 2026)
+## TWT Deploy comme source unique des images pour un hyperviseur (décidé le 26 décembre 2026)
 
-Idée du 26 décembre 2026 : ne stocker chaque ISO qu'une fois. PXE Tools les télécharge et les vérifie déjà ;
+Idée du 26 décembre 2026 : ne stocker chaque ISO qu'une fois. TWT Deploy les télécharge et les vérifie déjà ;
 il les exposerait en lecture seule (NFS) pour qu'un hyperviseur Proxmox VE s'en serve comme stockage d'ISO.
 
 État du code : par défaut, l'ISO est supprimée après extraction des fichiers de démarrage ; le réglage
@@ -141,8 +141,8 @@ qui a le droit de monter le partage (restriction par adresse, jamais ouvert à t
 
 Ce qui est décidé :
 
-- PXE Tools expose ses ISO conservées par un partage NFS en lecture seule. L'hyperviseur n'a jamais de droit
-  d'écriture : c'est PXE Tools qui ajoute les images.
+- TWT Deploy expose ses ISO conservées par un partage NFS en lecture seule. L'hyperviseur n'a jamais de droit
+  d'écriture : c'est TWT Deploy qui ajoute les images.
 - On peut ajouter une ISO quelconque depuis la console, comme dans Proxmox VE : une adresse de téléchargement
   et son empreinte, vérifiée avant que l'image soit publiée sur le partage. Une image dont l'empreinte ne
   correspond pas n'est jamais visible.

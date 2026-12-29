@@ -1,4 +1,4 @@
-# Exploitation de PXE Tools
+# Exploitation de TWT Deploy
 
 Choisissez une installation APT ou Docker en suivant le
 [guide de démarrage](../README.fr.md#installation). Pour l’installation APT,
@@ -8,7 +8,7 @@ le [module Ansible natif](../modules/ansible/NATIVE.md) reste facultatif.
 
 À partir de la bêta 14, une instance neuve ouvre la console HTTPS sur
 les IPv4 privées actives du serveur. Depuis un autre poste du réseau,
-ouvrez `https://<IPv4-du-serveur>/admin/`. Sur le serveur, `sudo pxe-tools setup`
+ouvrez `https://<IPv4-du-serveur>/admin/`. Sur le serveur, `sudo twt-deploy setup`
 affiche le lien HTTPS et le code tant que l’assistant le demande. Avec la
 bêta 14, lisez le code avec `sudo cat /run/pxe-tools-guided/setup-code`.
 Le proxy DHCP s’active après votre confirmation de la configuration
@@ -44,22 +44,25 @@ dans **Paramètres → Mises à jour → Canal de mise à jour**, puis enregistr
 canal. La console vérifie les offres dans la suite sélectionnée. Le retour à Stable conserve la version installée jusqu’à la
 publication d’une version Stable plus récente.
 
-Pour utiliser APT directement, modifiez la source PXE Tools existante sur le
+Pour utiliser APT directement, modifiez la source APT existante sur le
 serveur de validation. Remplacez `stable main` par `test main` dans un fichier
 `.list` ou modifiez le champ `Suites` dans un fichier `.sources`. Gardez
-l’URL `https://packages.pxetools.com/apt/` et le trousseau approuvé.
+l’URL `https://packages.pxetools.com/apt/` et associez la suite Test au
+trousseau `/usr/share/keyrings/twt-deploy-test-archive-keyring.gpg` dans
+`Signed-By` ou `signed-by=`. Au retour à Stable, remettez la suite et le
+trousseau Stable.
 Le réglage de la console s’applique à ses propres opérations APT. Utilisez le
 sélecteur pour préserver la preuve de propriété d’une source installée
 par `setup`.
 
 ```sh
 sudo apt update
-apt list --all-versions pxe-tools
-sudo apt install "pxe-tools=VERSION"
+apt list --all-versions twt-deploy
+sudo apt install "twt-deploy=VERSION"
 ```
 
 Remplacez `VERSION` par le numéro exact du candidat. Pour tester le module
-Ansible, ajoutez `"pxe-tools-ansible=VERSION"` à la même commande. Si vous
+Ansible, ajoutez `"twt-deploy-ansible=VERSION"` à la même commande. Si vous
 utilisez le terminal pour revenir à Stable, rétablissez la suite `stable` dans
 la source et actualisez les index. Une installation d’une version inférieure
 demande une décision explicite et une commande distincte.
@@ -72,8 +75,9 @@ jamais la source ; `apt upgrade` dans un terminal suit toujours celle-ci.
 
 Si le bouton de la console d’une version antérieure au correctif signale encore
 une « Phase de l’installation » terminée, lancez une fois dans un terminal
-`sudo apt update && sudo apt install pxe-tools` (RPM : `sudo dnf upgrade
-pxe-tools`).
+`sudo apt update && sudo apt install twt-deploy`. Si votre version est
+antérieure au changement de paquet, utilisez `pxe-tools` dans cette commande.
+Sur une installation RPM, lancez `sudo dnf upgrade twt-deploy`.
 
 L’équipe prépare et fusionne une PR de version. Le numéro exact paraît d’abord
 dans Test. Après l’avoir validé, William lance **Promote APT version** sur
@@ -210,7 +214,7 @@ préparées vont dans `pxe-netboot-iso` sur le volume choisi. Le chargeur utilis
 la même URL PXE. Changer de volume ne déplace pas les images déjà préparées :
 elles restent à leur emplacement, tant que leur volume est monté. Le bouton
 **Parcourir** est disponible dans les paramètres et dans l’assistant initial. Il ouvre les
-dossiers de stockage et les volumes visibles par PXE Tools. Vous pouvez aussi
+dossiers de stockage et les volumes visibles par TWT Deploy. Vous pouvez aussi
 saisir le chemin d’un dossier préparé sur le serveur. Sur l’hôte, préparez un
 dossier dédié et son sous-dossier
 `inbox`. Le dossier, ses parents et le fichier lisible
@@ -218,25 +222,25 @@ dossier dédié et son sous-dossier
 Le fichier contient `pxe-iso-storage-v1` suivi d’un retour à la ligne.
 Avec Docker, renseignez le chemin tel qu’il apparaît dans le conteneur.
 
-PXE Tools vérifie une ISO puis la relit pour l’extraire. Il ne fait confiance
+TWT Deploy vérifie une ISO puis la relit pour l’extraire. Il ne fait confiance
 à un volume pour garder le fichier inchangé entre les deux que s’il s’agit d’un
 disque local (ext2 à ext4, XFS, Btrfs, ZFS, F2FS ou tmpfs). Sur un partage
 réseau (NFS, SMB), un montage FUSE ou un autre système de fichiers, il copie
 d’abord le fichier importé dans le stockage PXE, ou le télécharge directement
 sur le serveur : dans `/var/tmp` pour Debian et Ubuntu, sous la racine HTTP pour
 les autres médias. Prévoyez-y la taille de l’ISO, en plus de l’extraction. Cette
-copie ne protège pas la racine HTTP, où PXE Tools extrait et signe : ne la
+copie ne protège pas la racine HTTP, où TWT Deploy extrait et signe : ne la
 placez pas sur un partage que quelqu’un d’autre administre.
 
-PXE Tools réserve `inbox` à root (mode `0700`). Un serveur NFS qui applique
+TWT Deploy réserve `inbox` à root (mode `0700`). Un serveur NFS qui applique
 `root_squash` le refuse : le dossier garde alors son mode, et c’est à vous de
-limiter l’accès au partage. PXE Tools y lit comme un utilisateur sans droits :
+limiter l’accès au partage. TWT Deploy y lit comme un utilisateur sans droits :
 donnez le mode `0755` au dossier `inbox` et `0644` aux fichiers. Il ne peut rien
 y écrire : pour conserver les ISO Ubuntu et Proxmox sur ce volume, exportez-le
-avec `no_root_squash` vers le seul serveur PXE Tools.
+avec `no_root_squash` vers le seul serveur TWT Deploy.
 
-Les ISO conservées pour Ubuntu et Proxmox restent sur le volume choisi. PXE
-Tools garde sur le serveur l’empreinte de chaque mégaoctet du fichier vérifié et
+Les ISO conservées pour Ubuntu et Proxmox restent sur le volume choisi.
+TWT Deploy garde sur le serveur l’empreinte de chaque mégaoctet du fichier vérifié et
 la contrôle avant de l’envoyer à un installateur. Si l’ISO change sur le volume,
 le transfert s’arrête, l’installation échoue et le journal du serveur indique
 que l’ISO diffère de celle qui a été vérifiée. Préparez alors de nouveau le

@@ -1,5 +1,5 @@
-# SPDX-License-Identifier: LGPL-3.0-only
-"""SSH access to the servers PXE Tools did not install.
+# SPDX-License-Identifier: AGPL-3.0-only
+"""SSH access to the servers TWT Deploy did not install.
 
 The host key is compared with the retained fingerprint before every connection, and SSH then
 accepts that single key. Nothing here can turn the comparison off: a different key raises
@@ -335,7 +335,7 @@ def _serve_connection(channel: socket.socket, connection: SharedConnection, life
         try:
             command = _requested(line)
         except ValueError as error:
-            os.write(descriptors[2], f'PXE Tools : {error}.\n'.encode())
+            os.write(descriptors[2], f'TWT Deploy : {error}.\n'.encode())
             channel.sendall(b'255\n')
             return
         if command is None:

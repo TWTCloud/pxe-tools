@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Franchit sans écran les étapes que l’essai en cours ne juge pas. Le serveur, lui, les vérifie toutes. */
 import { expect, type Page } from "@playwright/test";
 import { CODE } from "./serveur.ts";

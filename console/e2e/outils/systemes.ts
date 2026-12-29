@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Des systèmes jetables, dans l’état où le service de traitement les aurait laissés. */
 import { randomBytes } from "node:crypto";
 import type { Serveur } from "./essai.ts";

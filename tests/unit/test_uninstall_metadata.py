@@ -56,6 +56,21 @@ class MetadataFixtures(unittest.TestCase):
         self.assertTrue(self.state.exists())
         self.assertEqual(self.external.read_text(), 'keep')
 
+    def test_renamed_core_provenance_requires_matching_initial_packages(self):
+        provenance = self.record['provenance']
+        provenance['core'] = 'twt-deploy'
+        self.write_record()
+        with self.assertRaises(ValueError), self.guard():
+            pass
+        provenance['initial_packages']['twt-deploy'] = provenance['initial_packages'].pop('pxe-tools')
+        self.write_record()
+        with self.guard() as journal:
+            self.assertEqual(journal.record, self.record)
+        provenance['core'] = 'unrelated'
+        self.write_record()
+        with self.assertRaises(ValueError), self.guard():
+            pass
+
     def test_explicit_consent_does_not_authorise_automatic_restoration(self):
         self.record['provenance'] = {'source': 'explicit-stock-consent'}
         self.write_record()

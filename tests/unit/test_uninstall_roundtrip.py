@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Synthetic native setup/removal/re-setup using only temporary fixture paths.
 
 This is not a Debian package installation, real systemd/dpkg/useradd execution,
@@ -349,7 +349,7 @@ class SyntheticRoundTrip(unittest.TestCase):
                 (self.root / 'usr/lib/systemd/system' / unit).unlink(missing_ok=True)
             return SimpleNamespace(returncode=0, stdout='', stderr='')
         if executable == 'dpkg-query':
-            lines = ['bash\tinstalled\tok'] + [name + '\t' + state + '\tok'
+            lines = ['bash\tinstalled\tok\t1.0\tutils\t'] + [name + '\t' + state + '\tok\t1.0\tadmin\t'
                                              for name, state in self.package_states.items()]
             return SimpleNamespace(returncode=0, stdout='\n'.join(lines) + '\n', stderr='')
         if executable in ('userdel', 'groupdel'):
@@ -418,7 +418,7 @@ class SyntheticRoundTrip(unittest.TestCase):
         self.accounts.group = SimpleNamespace(gr_name=NAME, gr_gid=self.accounts.gid, gr_mem=[])
         for anchor in self.source.parent.glob('.pxe-tools-sources.*.created'):
             anchor.unlink()
-        self.key.write_bytes((ROOT / 'packaging/ci/pxe-tools-public.gpg').read_bytes())
+        self.key.write_bytes((ROOT / 'packaging/ci/keys/stable/archive.gpg').read_bytes())
         self.third_party.write_text('deb [signed-by=/usr/share/keyrings/other.gpg] https://example.invalid stable main\n')
         logs = self.root / 'var/log/pxe-tools'
         logs.mkdir()

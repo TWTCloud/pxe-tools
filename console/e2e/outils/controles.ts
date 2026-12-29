@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Les contrôles communs à tous les écrans. */
 import { expect, type Locator, type Page } from "@playwright/test";
 

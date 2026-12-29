@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Ce que l’accueil de la nouvelle console montre en plus des listes d’appareils et d’activité :
 //! le réseau, le service de traitement, l’étape suivante et les systèmes. Chaque partie est nulle

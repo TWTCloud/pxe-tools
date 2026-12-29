@@ -329,7 +329,7 @@ final class PresetController
     /**
      * Pousse le preset (JSON dump) dans le dépôt Ansible sous
      * host_vars/<slug>.json. Permet une restauration manuelle si
-     * PXE Tools est réinitialisé. Le slug est dérivé de presets.name
+     * TWT Deploy est réinitialisé. Le slug est dérivé de presets.name
      * par le worker (cf. run_preset_push_github).
      */
     public function pushGithub(array $params): void

@@ -1,4 +1,4 @@
-# PXE Tools : retire de ce serveur la clé et le droit sudo ajoutés par la préparation.
+# TWT Deploy : retire de ce serveur la clé et le droit sudo ajoutés par la préparation.
 # Le compte et ses fichiers restent.
 pxe_tools_revoke() {
 set -eu
@@ -16,6 +16,6 @@ printf '%s\n' "$blobs" | su -s /bin/sh -c '
     grep -vF -e "$(printf %s "$blobs" | tr " " "\n")" authorized_keys > "$draft" || [ $? = 1 ]
     mv -f "$draft" authorized_keys
 ' "$account"
-printf 'Accès de PXE Tools retiré.\n'
+printf 'Accès de TWT Deploy retiré.\n'
 }
 pxe_tools_revoke </dev/null

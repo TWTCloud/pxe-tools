@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{
     admin::escape,
@@ -1333,7 +1333,7 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
     )?;
     if !actor.external && sign_in.enabled() {
         fields.push_str(r#"<div class="field"><label for="new-password">Mot de passe initial (facultatif)</label><input id="new-password" type="password" name="password" minlength="12" maxlength="72" autocomplete="new-password" aria-describedby="new-password-help"><small id="new-password-help">12 caractères minimum. Laissez vide pour un compte qui se connecte seulement par un fournisseur d’identité.</small></div>
-<div class="field"><label for="new-code">Code de liaison (facultatif)</label><input id="new-code" name="code" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="new-code-help"><small id="new-code-help">Code affiché à la personne quand son fournisseur d’identité l’a authentifiée sans compte PXE Tools.</small></div>"#);
+<div class="field"><label for="new-code">Code de liaison (facultatif)</label><input id="new-code" name="code" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="new-code-help"><small id="new-code-help">Code affiché à la personne quand son fournisseur d’identité l’a authentifiée sans compte TWT Deploy.</small></div>"#);
     } else if !actor.external {
         fields.push_str(r#"<div class="field"><label for="new-password">Mot de passe initial</label><input id="new-password" type="password" name="password" minlength="12" maxlength="72" autocomplete="new-password" required><small>12 caractères minimum.</small></div>"#);
     }
@@ -1464,7 +1464,7 @@ fn users_page(db: &Connection, actor: &Account, sign_in: &SignIn) -> Result<Repl
             if sign_in.enabled() {
                 write!(
                     fields,
-                    r#"<div class="field"><label for="account-code-{id}">Code de liaison</label><input id="account-code-{id}" name="code" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="account-code-help-{id}"><small id="account-code-help-{id}">Code affiché à la personne quand son fournisseur d’identité l’a authentifiée sans compte PXE Tools.</small></div>"#
+                    r#"<div class="field"><label for="account-code-{id}">Code de liaison</label><input id="account-code-{id}" name="code" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="account-code-help-{id}"><small id="account-code-help-{id}">Code affiché à la personne quand son fournisseur d’identité l’a authentifiée sans compte TWT Deploy.</small></div>"#
                 )?;
             }
             fields.push_str("</fieldset>");

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Discover, schedule and install Debian through the real isolated appliance.
 
 Only a fresh qcow2 disk is attached. A separately connected fixture mirror

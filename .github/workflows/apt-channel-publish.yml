@@ -18,7 +18,7 @@ concurrency:
 jobs:
   publish:
     if: >-
-      github.repository == 'TWTCloud/pxe-tools' &&
+      github.repository == 'TWTCloud/twt-deploy' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       vars.APT_TEST_CHANNEL == 'true' &&
       (github.event_name == 'schedule' ||
@@ -64,12 +64,10 @@ jobs:
         if: steps.plan.outputs.status == 'sign'
         env:
           TEST: ${{ steps.plan.outputs.test }}
-          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
-          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+          APT_TEST_SIGNING_KEY: ${{ secrets.APT_TEST_SIGNING_KEY }}
+          APT_TEST_SIGNING_PASSPHRASE: ${{ secrets.APT_TEST_SIGNING_PASSPHRASE }}
         run: |
-          python3 packaging/native/ci-sign-apt-candidate.py --test-snapshot "$TEST" \
-            --primary-fingerprint 17410C3B457E574257281551CFC35C536A61C3CF \
-            --signing-fingerprint A807812C7D83085301C630CD1DC963B9AF9C6908
+          python3 packaging/native/ci-sign-apt-candidate.py --test-snapshot "$TEST"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.plan.outputs.status != 'noop'
         with:
@@ -80,7 +78,7 @@ jobs:
           STABLE: ${{ steps.plan.outputs.stable }}
           TEST: ${{ steps.plan.outputs.test }}
         run: |
-          python3 packaging/ci/apt_channel_publish.py stage "$STABLE" "$RUNNER_TEMP/assets" --test "$TEST"
+          python3 packaging/ci/apt_channel_publish.py stage "$STABLE" "$RUNNER_TEMP/assets" --test "$TEST" --replaced test
           npm ci --prefix packaging/cloudflare
           packaging/cloudflare/node_modules/.bin/wrangler versions upload --config packaging/cloudflare/wrangler.jsonc \
             --assets "$RUNNER_TEMP/assets" --dry-run

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{fallback, list};
 use crate::pxe::{array_values, is_php_array, normalize_mac};

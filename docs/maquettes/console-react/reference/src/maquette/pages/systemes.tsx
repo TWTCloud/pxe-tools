@@ -271,7 +271,7 @@ function PanneauServeur() {
   return (
     <aside aria-label="Entretien des systèmes" className="flex shrink-0 flex-col gap-3.5 border-kumo-hairline px-4 pb-8 max-xl:border-t max-xl:pt-6 md:px-8 xl:w-[360px] xl:border-l xl:px-6 xl:pt-8">
       <Bloc titre="Actualisation du catalogue" fin={<Switch aria-label="Actualiser automatiquement le catalogue" size="sm" checked={auto} onCheckedChange={(v) => { setAuto(v); annoncer(v ? "Actualisation automatique activée" : "Actualisation automatique désactivée"); }} />}>
-        PXE Tools peut chercher seul les nouvelles versions. Une image Debian déjà présente, modifiée par son éditeur, est alors retéléchargée.
+        TWT Deploy peut chercher seul les nouvelles versions. Une image Debian déjà présente, modifiée par son éditeur, est alors retéléchargée.
         <div className="mt-3 flex items-center justify-between gap-3">
           <Select aria-label="Fréquence" size="sm" disabled={!auto} value={rythme} onValueChange={(v) => setRythme(String(v))} items={{ jour: "Chaque jour", semaine: "Chaque semaine", mois: "Tous les 30 jours" }} />
           <Button size="sm" variant="secondary" onClick={() => annoncer("Catalogue à jour", "Aucune nouvelle version.")}>Chercher maintenant</Button>
@@ -285,7 +285,7 @@ function PanneauServeur() {
       <Bloc titre="Système de service" fin={<span className="flex items-center gap-2 text-sm text-kumo-default">{point ? <span className={cn("size-2 rounded-full", point)} /> : <Loader size={13} aria-hidden="true" />}{libelle}</span>}>
         <span className="flex gap-3">
           <img src={LOGO_ALPINE} alt="" className="eclaircir mt-0.5 size-5 shrink-0" />
-          <span>Un petit Alpine Linux, envoyé aux appareils pour lire leur matériel, les dépanner ou effacer un disque. PXE Tools s’en occupe seul.</span>
+          <span>Un petit Alpine Linux, envoyé aux appareils pour lire leur matériel, les dépanner ou effacer un disque. TWT Deploy s’en occupe seul.</span>
         </span>
         {(service === "echec" || service === "absent") && (
           <div className="mt-3 flex items-center gap-4">

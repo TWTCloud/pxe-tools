@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Prepare a locally signed APT candidate with an isolated CI subkey.
 
 Never publishes an artifact or grants distribution rights. The caller supplies
-APT_SIGNING_KEY and APT_SIGNING_PASSPHRASE in its environment. The main secret
+the channel’s signing key and passphrase in its environment. The main secret
 key must not be present in the supplied key material.
 """
 from __future__ import annotations
@@ -14,6 +14,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 
@@ -55,6 +56,10 @@ def sign_stable(args, home: Path, signing: str, password_file: Path) -> Path:
             ('--channel-changelogs', args.channel_changelogs)):
         if value is not None:
             build_args += [option, str(value)]
+    if args.keyring_package:
+        build_args += ['--keyring-package', *args.keyring_package]
+    for path, digest in args.transition_package or ():
+        build_args += ['--transition-package', path, digest]
     if (args.ansible_package is None) != (args.approved_ansible_sha256 is None):
         raise ValueError('the module and its approved SHA256 must be supplied together')
     if args.ansible_package is not None:
@@ -80,14 +85,15 @@ def gpg_command(home: Path) -> list[str]:
 
 
 @contextmanager
-def signing_home(primary: str, signing: str):
+def signing_home(primary: str, signing: str, suite: str = 'stable'):
     """Yield a temporary keyring holding only the protected subkey, and its passphrase file."""
     if not all(re.fullmatch(r'(?:[0-9A-F]{40}|[0-9A-F]{64})', x) for x in (primary, signing)):
         raise ValueError('complete primary and subkey fingerprints are required')
     if primary == signing:
         raise ValueError('the signing subkey must differ from the primary')
-    armored = os.environ.pop('APT_SIGNING_KEY', None)
-    passphrase = os.environ.pop('APT_SIGNING_PASSPHRASE', None)
+    prefix = 'APT_TEST_SIGNING' if suite == 'test' else 'APT_SIGNING'
+    armored = os.environ.pop(f'{prefix}_KEY', None)
+    passphrase = os.environ.pop(f'{prefix}_PASSPHRASE', None)
     if not armored or not passphrase or '\n' in passphrase or '\r' in passphrase or '\0' in passphrase:
         raise ValueError('protected signing subkey and single-line passphrase are required')
     if len(armored) > 131072 or not armored.startswith('-----BEGIN PGP PRIVATE KEY BLOCK-----'):
@@ -137,8 +143,8 @@ def main() -> None:
     parser.add_argument('package', type=Path, nargs='?')
     parser.add_argument('destination', type=Path, nargs='?')
     parser.add_argument('--test-snapshot', type=Path)
-    parser.add_argument('--primary-fingerprint', required=True)
-    parser.add_argument('--signing-fingerprint', required=True)
+    parser.add_argument('--primary-fingerprint')
+    parser.add_argument('--signing-fingerprint')
     parser.add_argument('--valid-days', type=int, default=7)
     parser.add_argument('--previous', type=Path, help='previous signed snapshot to retain')
     parser.add_argument('--previous-keyring', type=Path, help='public keyring for the previous snapshot')
@@ -152,6 +158,9 @@ def main() -> None:
     parser.add_argument('--approved-arm64-sha256')
     parser.add_argument('--ansible-package', type=Path)
     parser.add_argument('--approved-ansible-sha256')
+    parser.add_argument('--keyring-package', nargs=2, metavar=('DEB', 'SHA256'))
+    parser.add_argument('--transition-package', nargs=2, action='append', metavar=('DEB', 'SHA256'),
+                        help='approved transition package, in amd64, arm64, all order')
     parser.add_argument('--channel-manifest', type=Path)
     parser.add_argument('--channel-changelogs', type=Path)
     args = parser.parse_args()
@@ -163,11 +172,22 @@ def main() -> None:
             args.previous_primary_fingerprint, args.previous_signing_fingerprint,
             args.source_commit, args.build_run_id, args.approved_package_sha256,
             args.arm64_package, args.approved_arm64_sha256, args.ansible_package,
-            args.approved_ansible_sha256, args.channel_manifest, args.channel_changelogs)):
+            args.approved_ansible_sha256, args.channel_manifest, args.channel_changelogs, args.transition_package, args.keyring_package)):
         parser.error('Test signing takes an unsigned Test snapshot instead of Stable arguments')
-    primary = args.primary_fingerprint.upper()
-    signing = args.signing_fingerprint.upper()
-    with signing_home(primary, signing) as (home, password_file):
+    suite = 'test' if args.test_snapshot is not None else 'stable'
+    if (args.primary_fingerprint is None) != (args.signing_fingerprint is None):
+        parser.error('both fingerprints are required when overriding the channel')
+    keyring = None
+    if args.primary_fingerprint is None:
+        proof = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/apt-proof.py'))
+        keyring, primary, signing = proof['channel_keys'](suite)
+        if args.previous is not None:
+            (args.previous_keyring, args.previous_primary_fingerprint,
+             args.previous_signing_fingerprint) = proof['verify_signature'](
+                keyring, args.previous / 'dists/stable/InRelease', None, primary, previous=True)
+    else:
+        primary, signing = args.primary_fingerprint.upper(), args.signing_fingerprint.upper()
+    with signing_home(primary, signing, suite) as (home, password_file):
         if args.test_snapshot is None:
             release = sign_stable(args, home, signing, password_file)
         else:
@@ -176,6 +196,8 @@ def main() -> None:
         signatures = [line.split() for line in status.splitlines() if line.startswith('[GNUPG:] VALIDSIG ')]
         if len(signatures) != 1 or signatures[0][2] != signing or signatures[0][-1] != primary:
             raise RuntimeError('signed metadata does not match the expected primary and subkey')
+        if keyring is not None:
+            proof['verify_signature'](keyring, release, signing, primary)
         if args.public_key_output is not None:
             output = args.public_key_output
             if not output.is_absolute() or not output.parent.is_dir() or output.parent.is_symlink():

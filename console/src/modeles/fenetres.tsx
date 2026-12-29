@@ -112,7 +112,7 @@ export function Importer({ modeles, fermer }: { modeles: Modele[]; fermer: () =>
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>Importer un modèle</LayerDialog.Title>
-      <LayerDialog.Description>Choisissez un fichier exporté par PXE Tools, ou collez son contenu.</LayerDialog.Description>
+      <LayerDialog.Description>Choisissez un fichier exporté par TWT Deploy, ou collez son contenu.</LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <input ref={fichier} type="file" accept="application/json,.json" className="hidden" tabIndex={-1} aria-hidden="true" onChange={(e) => { void e.target.files?.[0]?.text().then(setTexte); }} />
@@ -152,7 +152,7 @@ export function Exporter({ id, nom }: { id: string; nom: string }) {
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>Exporter « {nom} »</LayerDialog.Title>
-      <LayerDialog.Description>Pour le garder ou le reprendre sur un autre serveur PXE Tools. Aucun mot de passe n’y figure.</LayerDialog.Description>
+      <LayerDialog.Description>Pour le garder ou le reprendre sur un autre serveur TWT Deploy. Aucun mot de passe n’y figure.</LayerDialog.Description>
       <LayerDialog.Body>
         {erreur ? <Echec message={erreur.message} /> : !donnees ? <Loader aria-label="Chargement" /> : (
           <>

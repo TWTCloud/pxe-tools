@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """An ISO volume that stops answering holds neither the HTTP server nor the SQLite write lock."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -110,7 +110,7 @@ def serving(binary, root):
 def deleting(binary, root):
     """A volume that stops answering during a deletion does not keep SQLite locked."""
     native = Path('/var/lib/pxe-tools-native')
-    assert not native.exists(), 'PXE Tools is installed here: use a disposable machine'
+    assert not native.exists(), 'TWT Deploy is installed here: use a disposable machine'
     with share(root) as (volume, daemon):
         http, image = ubuntu_image(root, volume)
         retained = volume / 'pxe-netboot-iso/ubuntu/24.04.5/amd64/source.iso'

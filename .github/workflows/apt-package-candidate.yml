@@ -7,16 +7,18 @@ on:
       - .github/workflows/application-ci.yml
       - packaging/ci/verify_candidate.py
       - packaging/ci/release-version.txt
+      - packaging/ci/apt-exchange-version.txt
       - packaging/ci/collect-rust-notices.py
       - packaging/changelogs/**
-      - packaging/native/apt-console-update.py
-      - packaging/native/uninstall-apt.py
+      - packaging/native/**
       - server/src/apt_updates.rs
       - server/src/web/updates.rs
       - tools/windows-pxe/**
       - tests/integration/test_apt_console_update.py
       - tests/integration/test_native_dhcp_server.sh
       - tests/integration/test_server_*distribution.sh
+      - tests/integration/test_apt_package_exchange.sh
+      - tests/integration/fixtures/apt_package_exchange.py
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -64,12 +66,17 @@ jobs:
           version=${CHANNEL_VERSION:-$(cat packaging/ci/release-version.txt)}
           asset_version=${version//\~/-}
           mkdir -p "$RUNNER_TEMP/module"
-          module="$RUNNER_TEMP/module/pxe-tools-ansible_${asset_version}_all.deb"
+          python3 packaging/native/build-archive-keyring.py \
+            "$RUNNER_TEMP/module/twt-deploy-archive-keyring_${asset_version}_all.deb" \
+            --version "$version" --maintainer 'TWT Deploy <security@pxetools.com>'
+          module="$RUNNER_TEMP/module/twt-deploy-ansible_${asset_version}_all.deb"
           python3 packaging/native/build-local-ansible-package.py "$module" --release --version "$version"
-          [[ "$(dpkg-deb --field "$module" Package)" == pxe-tools-ansible ]]
+          [[ "$(dpkg-deb --field "$module" Package)" == twt-deploy-ansible ]]
           [[ "$(dpkg-deb --field "$module" Version)" == "$version" ]]
           [[ "$(dpkg-deb --field "$module" Architecture)" == all ]]
           [[ "$(stat -c %s "$module")" -le 26214400 ]]
+          python3 packaging/native/build-apt-transition.py "$RUNNER_TEMP/module/pxe-tools-ansible_${asset_version}_all.deb" \
+            --package pxe-tools-ansible --version "$version"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pxe-apt-module
@@ -89,7 +96,7 @@ jobs:
           - { architecture: amd64, runner: ubuntu-24.04 }
           - { architecture: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       SOURCE: ${{ inputs.channel_source || github.event.pull_request.head.sha || github.sha }}
       CHANNEL_VERSION: ${{ inputs.channel_version }}
@@ -131,10 +138,10 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64-posix
           helper="$RUNNER_TEMP/pxe-winpe.exe"
           bash tools/windows-pxe/build.sh "$helper"
-          package="$RUNNER_TEMP/package/pxe-tools_${asset_version}_$ARCH.deb"
+          package="$RUNNER_TEMP/package/twt-deploy_${asset_version}_$ARCH.deb"
           python3 packaging/native/build-apt-package-candidate.py "$package" --version "$version" --architecture "$ARCH" \
             --rust-binary "$binary" --rust-notices "$RUNNER_TEMP/rust-notices" --windows-helper "$helper" --maintainer 'PXE Tools <security@pxetools.com>'
-          [[ "$(dpkg-deb --field "$package" Package)" == pxe-tools ]]
+          [[ "$(dpkg-deb --field "$package" Package)" == twt-deploy ]]
           [[ "$(dpkg-deb --field "$package" Version)" == "$version" ]]
           [[ "$(dpkg-deb --field "$package" Architecture)" == "$ARCH" ]]
           [[ "$(stat -c %s "$package")" -le 26214400 ]]
@@ -142,20 +149,9 @@ jobs:
           awk '$NF == "./usr/lib/pxe-tools/pxe-tools-server" && $1 == "-rwxr-xr-x" {found=1} END {exit !found}' "$RUNNER_TEMP/package-content.txt"
           awk '$NF == "./usr/lib/pxe-tools/static-bin/pxe-winpe.exe" && $1 == "-rw-r--r--" {found=1} END {exit !found}' "$RUNNER_TEMP/package-content.txt"
           stat -c 'Rust .deb: %s bytes' "$package"
-          {
-            echo "PXE_GUIDED_DEB=$package"
-            echo "PXE_GUIDED_ANSIBLE_DEB=$RUNNER_TEMP/module/pxe-tools-ansible_${asset_version}_all.deb"
-            echo "PXE_TEST_APT_VERSION=$version"
-            echo "PXE_FRESH_APT_IMAGE=pxe-apt-release:local"
-          } >> "$GITHUB_ENV"
-      - name: Exercise the native Rust package
-        run: |
-          docker build --tag "$PXE_FRESH_APT_IMAGE" - <<'DOCKERFILE'
-          FROM debian:13-slim
-          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates systemd systemd-sysv && rm -rf /var/lib/apt/lists/*
-          DOCKERFILE
-          bash tests/integration/test_server_fresh_distribution.sh apt
-          bash tests/integration/test_server_upgrade_distribution.sh apt
+          core_transition="$RUNNER_TEMP/package/pxe-tools_${asset_version}_$ARCH.deb"
+          python3 packaging/native/build-apt-transition.py "$core_transition" \
+            --package pxe-tools --architecture "$ARCH" --version "$version"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pxe-apt-core-${{ matrix.architecture }}
@@ -163,8 +159,76 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  package:
+  exercise:
     needs: core
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [amd64, arm64]
+        distribution: ['debian:13-slim', 'ubuntu:24.04', 'ubuntu:26.04']
+        include:
+          - { architecture: amd64, runner: ubuntu-24.04 }
+          - { architecture: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      SOURCE: ${{ inputs.channel_source || github.event.pull_request.head.sha || github.sha }}
+      CHANNEL_VERSION: ${{ inputs.channel_version }}
+      ARCH: ${{ matrix.architecture }}
+      DISTRIBUTION: ${{ matrix.distribution }}
+      PXE_CAPTURE_ONBOARDING: ${{ matrix.distribution == 'debian:13-slim' && '1' || '0' }}
+      PXE_FRESH_APT_IMAGE: pxe-apt-release:local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pxe-apt-core-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pxe-apt-module
+          path: ${{ runner.temp }}/module
+      - name: Exercise the native Rust package
+        run: |
+          set -euo pipefail
+          bash packaging/ci/verify-clean-checkout.sh "$SOURCE"
+          version=${CHANNEL_VERSION:-$(cat packaging/ci/release-version.txt)}
+          asset_version=${version//\~/-}
+          export PXE_TEST_APT_VERSION="$version"
+          export PXE_GUIDED_DEB="$RUNNER_TEMP/package/twt-deploy_${asset_version}_$ARCH.deb"
+          export PXE_ARCHIVE_KEYRING_DEB="$RUNNER_TEMP/module/twt-deploy-archive-keyring_${asset_version}_all.deb"
+          export PXE_GUIDED_ANSIBLE_DEB="$RUNNER_TEMP/module/twt-deploy-ansible_${asset_version}_all.deb"
+          export PXE_CORE_TRANSITION_DEB="$RUNNER_TEMP/package/pxe-tools_${asset_version}_$ARCH.deb"
+          export PXE_ANSIBLE_TRANSITION_DEB="$RUNNER_TEMP/module/pxe-tools-ansible_${asset_version}_all.deb"
+          docker build --build-arg "BASE=$DISTRIBUTION" --tag "$PXE_FRESH_APT_IMAGE" - <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates systemd systemd-sysv && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          bash tests/integration/test_server_fresh_distribution.sh apt &
+          fresh=$!
+          bash tests/integration/test_server_upgrade_distribution.sh apt &
+          upgrade=$!
+          bash tests/integration/test_apt_package_exchange.sh &
+          exchange=$!
+          status=0
+          for test in "$fresh" "$upgrade" "$exchange"; do
+            wait "$test" || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.architecture == 'amd64' && matrix.distribution == 'debian:13-slim'
+        with:
+          name: pxe-onboarding-screenshots
+          path: ${{ runner.temp }}/package/onboarding-screenshots
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    needs: exercise
     if: inputs.channel_source == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -180,6 +244,10 @@ jobs:
           pattern: pxe-apt-*
           path: ${{ runner.temp }}/package
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pxe-onboarding-screenshots
+          path: ${{ runner.temp }}/package/onboarding-screenshots
       - name: Verify pull request candidate
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         run: |
@@ -196,10 +264,11 @@ jobs:
           bash packaging/ci/verify-clean-checkout.sh "$SOURCE"
           version=$(cat packaging/ci/release-version.txt)
           asset_version=${version//\~/-}
-          sha256sum "$RUNNER_TEMP/package/pxe-tools_${asset_version}_amd64.deb" | cut -d ' ' -f 1 > "$RUNNER_TEMP/package/package.sha256"
-          sha256sum "$RUNNER_TEMP/package/pxe-tools_${asset_version}_arm64.deb" | cut -d ' ' -f 1 > "$RUNNER_TEMP/package/arm64-package.sha256"
-          module="$RUNNER_TEMP/package/pxe-tools-ansible_${asset_version}_all.deb"
+          sha256sum "$RUNNER_TEMP/package/twt-deploy_${asset_version}_amd64.deb" | cut -d ' ' -f 1 > "$RUNNER_TEMP/package/package.sha256"
+          sha256sum "$RUNNER_TEMP/package/twt-deploy_${asset_version}_arm64.deb" | cut -d ' ' -f 1 > "$RUNNER_TEMP/package/arm64-package.sha256"
+          module="$RUNNER_TEMP/package/twt-deploy-ansible_${asset_version}_all.deb"
           sha256sum "$module" | awk '{print $1}' > "$RUNNER_TEMP/package/ansible-package.sha256"
+          sha256sum "$RUNNER_TEMP/package/twt-deploy-archive-keyring_${asset_version}_all.deb" | cut -d ' ' -f 1 > "$RUNNER_TEMP/package/keyring-package.sha256"
           printf '%s\n' "$SOURCE" > "$RUNNER_TEMP/package/source-commit.txt"
       - name: Retain package for human review and release promotion
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

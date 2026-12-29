@@ -10,5 +10,6 @@
     "providers": ["Fournisseur de démonstration"]
   },
   "sections": ["devices", "activity", "images", "profile"],
-  "version": "0.1.0 bêta 71"
+  "version": "0.1.0 bêta 71",
+  "source": "https://github.com/TWTCloud/twt-deploy"
 }

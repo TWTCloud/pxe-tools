@@ -98,15 +98,15 @@ function blocage(a: Appareil): { titre: string; texte: string; action?: { libell
     case "echec":
       return { titre: "Refaites d’abord l’inventaire", texte: "La dernière opération a échoué. Refaites l’inventaire pour débloquer l’appareil : il n’efface rien.", action: inventorier };
     case "aInventorier":
-      return { titre: "Refaites d’abord l’inventaire", texte: "Cet appareil a été vu sur le réseau, mais PXE Tools ne connaît pas encore ses disques.", action: inventorier };
+      return { titre: "Refaites d’abord l’inventaire", texte: "Cet appareil a été vu sur le réseau, mais TWT Deploy ne connaît pas encore ses disques.", action: inventorier };
     case "effacement":
       return { titre: "Un effacement est en cours", texte: "L’installation sera possible quand il sera terminé." };
     case "inventaire":
-      return { titre: "PXE Tools lit encore le matériel", texte: "S’il n’a pas redémarré tout seul, redémarrez-le à la main. La lecture prend ensuite une à deux minutes ; l’installation sera alors possible ici, sans rien recharger." };
+      return { titre: "TWT Deploy lit encore le matériel", texte: "S’il n’a pas redémarré tout seul, redémarrez-le à la main. La lecture prend ensuite une à deux minutes ; l’installation sera alors possible ici, sans rien recharger." };
     case "inconnu":
       return { titre: "Indiquez d’abord comment la dernière installation s’est terminée", texte: "Son suivi a été clôturé avant la fin. Sa fiche permet de dire s’il est installé ou s’il faut recommencer.", action: { libelle: "Ouvrir la fiche", faire: () => aller(`/appareils/${a.id}`) } };
     case "attendu":
-      return { titre: "Cet appareil n’a pas encore démarré par le réseau", texte: "PXE Tools ne connaît pas encore ses disques. Démarrez-le par le réseau, puis revenez ici." };
+      return { titre: "Cet appareil n’a pas encore démarré par le réseau", texte: "TWT Deploy ne connaît pas encore ses disques. Démarrez-le par le réseau, puis revenez ici." };
     case "programmee":
     case "installation":
       return { titre: "Une installation est déjà prévue", texte: "Ouvrez son suivi pour savoir où elle en est, ou pour l’annuler si elle n’a pas commencé.", action: { libelle: "Ouvrir le suivi", faire: () => aller(`/appareils/${a.id}/suivi`) } };
@@ -267,7 +267,7 @@ const compteFinal = (image: Image, r: Reglages, modele: Modele | undefined) =>
 /** Seul Debian laisse choisir l’adresse ; les autres systèmes la demandent au réseau. */
 const libelleReseau = (r: Reglages, image: Image) =>
   image.famille !== "debian" ? "Automatique (DHCP)"
-    : r.reseau === "fixe" ? `Adresse fixe ${r.ip}/${r.prefixe}` : r.reseau === "reservation" ? `${r.ip}, réservée par PXE Tools` : r.reseau === "modele" ? "Selon le modèle : automatique (DHCP)" : "Automatique (DHCP)";
+    : r.reseau === "fixe" ? `Adresse fixe ${r.ip}/${r.prefixe}` : r.reseau === "reservation" ? `${r.ip}, réservée par TWT Deploy` : r.reseau === "modele" ? "Selon le modèle : automatique (DHCP)" : "Automatique (DHCP)";
 
 /* ----------------------------------------------------------------- Nom et réglages */
 
@@ -404,7 +404,7 @@ function EtapeReglages({ a, image, modeles, modele, surMesure, dhcp, ansible, re
               <Input label="Compte à créer" value={r.compte} onChange={(e) => changer({ compte: e.target.value.trim() })} autoComplete="off" autoCapitalize="none" spellCheck={false} {...montrer(erreurs.compte)} />
             )}
             <SensitiveInput label={proxmox ? "Mot de passe du compte root" : serveur ? "Mot de passe du compte Administrator" : "Mot de passe"} value={r.motDePasse} onValueChange={(v) => changer({ motDePasse: v })} autoComplete="new-password"
-              {...(essaye && erreurs.motDePasse ? {} : { description: `${serveur ? "8 caractères au minimum, de trois sortes." : windows ? "8 caractères au minimum." : "12 caractères au minimum."} PXE Tools ne vous le remontrera pas.` })} {...montrer(erreurs.motDePasse)} />
+              {...(essaye && erreurs.motDePasse ? {} : { description: `${serveur ? "8 caractères au minimum, de trois sortes." : windows ? "8 caractères au minimum." : "12 caractères au minimum."} TWT Deploy ne vous le remontrera pas.` })} {...montrer(erreurs.motDePasse)} />
             {confirme && <SensitiveInput label="Le même mot de passe" value={r.motDePasse2} onValueChange={(v) => changer({ motDePasse2: v })} autoComplete="new-password" {...montrer(erreurs.motDePasse2)} />}
           </>
         )}
@@ -430,7 +430,7 @@ function EtapeReglages({ a, image, modeles, modele, surMesure, dhcp, ansible, re
                 <Radio.Group legend="Adresse de l’appareil" value={r.reseau} onValueChange={(v) => changer({ reseau: v as Reglages["reseau"] })}>
                   <Radio.Item value="modele" label="Suivre le modèle : automatique" />
                   <Radio.Item value="dhcp" label="Automatique, donnée par votre routeur (DHCP)" />
-                  <Radio.Item value="reservation" disabled={!dhcp} label={dhcp ? "Réservée par PXE Tools" : "Réservée par PXE Tools, quand il distribue les adresses"} />
+                  <Radio.Item value="reservation" disabled={!dhcp} label={dhcp ? "Réservée par TWT Deploy" : "Réservée par TWT Deploy, quand il distribue les adresses"} />
                   <Radio.Item value="fixe" label="Fixe, que vous choisissez" />
                 </Radio.Group>
                 {a.reservation && (r.reseau === "dhcp" || r.reseau === "fixe") && (

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build a fixed, data-free initramfs overlay for experimental partman hooks.
 
 The caller must authenticate the original initrd and the BusyBox binary before

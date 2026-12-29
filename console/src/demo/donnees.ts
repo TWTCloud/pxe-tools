@@ -15,6 +15,7 @@ export const MOI: Moi = {
   sections: ["overview", "devices", "activity", "jobs", "images", "presets", "settings", "network", "ipxe", "ansible", "console", "certificates", "updates", "accounts", "profile"],
   sign_in: { external: false },
   version: "0.1.0 bêta 49",
+  source: "https://github.com/TWTCloud/twt-deploy",
 };
 
 export const SYSTEMES: SystemeResume[] = [

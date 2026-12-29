@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Sign in to the Rust console through a disposable Keycloak, as a browser would.
 
 Needs Docker. Keycloak only listens on 127.0.0.1, and every secret is generated for the run.

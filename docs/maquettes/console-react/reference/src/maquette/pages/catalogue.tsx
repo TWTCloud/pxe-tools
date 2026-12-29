@@ -1,4 +1,4 @@
-/** Le catalogue : télécharger un système libre, ou donner à PXE Tools un fichier Windows ou Red Hat. */
+/** Le catalogue : télécharger un système libre, ou donner à TWT Deploy un fichier Windows ou Red Hat. */
 import { Banner, Button, Checkbox, Collapsible, Input, LayerCard, LayerDialog, Loader, Meter, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
 import { ArrowClockwiseIcon, ArrowUpRightIcon, CaretRightIcon, CheckCircleIcon, DownloadSimpleIcon, ListChecksIcon, PlusIcon } from "@phosphor-icons/react";
 import { useRef, useState, type ReactNode } from "react";
@@ -49,7 +49,7 @@ export function Catalogue() {
   return (
     <Page className="max-w-[1000px]">
       <EnTete
-        titre="Catalogue" texte="Choisissez un système : PXE Tools le télécharge chez son éditeur et le garde sur ce serveur."
+        titre="Catalogue" texte="Choisissez un système : TWT Deploy le télécharge chez son éditeur et le garde sur ce serveur."
         actions={<>
           <div><Select aria-label="Processeur des appareils" className="max-sm:w-full" value={architecture} onValueChange={(v) => { setArchitecture(v as Architecture); if (cles) setCles([]); }} items={{ "Intel / AMD 64 bits": "Intel / AMD 64 bits", "ARM 64 bits": "ARM 64 bits" }} /></div>
           <Button variant="secondary" icon={ArrowClockwiseIcon} onClick={() => annoncer("Catalogue à jour", "Aucune nouvelle version.")}>Actualiser</Button>
@@ -237,14 +237,14 @@ function FenetreWindows({ fermer }: { fermer: () => void }) {
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>Ajouter Windows</LayerDialog.Title>
-      <LayerDialog.Description>Microsoft demande de télécharger Windows depuis son site. Récupérez le fichier ISO ou son lien, puis donnez-le à PXE Tools.</LayerDialog.Description>
+      <LayerDialog.Description>Microsoft demande de télécharger Windows depuis son site. Récupérez le fichier ISO ou son lien, puis donnez-le à TWT Deploy.</LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <div className="flex flex-wrap gap-x-5 gap-y-1"><Externe>Page de Windows 11</Externe><Externe>Page de Windows 10</Externe></div>
           <Radio.Group legend={type === "iso" ? "Où est le fichier ISO ?" : "Où est le fichier ?"} value={source} onValueChange={(x) => { setSource(String(x)); changer({ fichier: "", lien: "" }); }}>
             <Radio.Item value="envoi" label="Sur cet ordinateur" />
             <Radio.Item value="lien" label={type === "iso" ? "J’ai le lien donné par Microsoft" : "Derrière un lien autorisé sur ce serveur"} />
-            <Radio.Item value="serveur" label="Déjà sur le serveur PXE Tools" />
+            <Radio.Item value="serveur" label="Déjà sur le serveur TWT Deploy" />
           </Radio.Group>
           {source === "envoi" && (
             <button type="button" onClick={() => changer({ fichier: t.exemple })} className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-kumo-line px-4 text-base text-kumo-subtle hover:bg-kumo-tint focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none">
@@ -284,7 +284,7 @@ function FenetreEvaluation({ d, fermer, lancer }: { d: Demande; fermer: () => vo
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>Ajouter Windows {d.v.version}</LayerDialog.Title>
-      <LayerDialog.Description>Une version d’essai offerte par Microsoft, à réserver aux tests. PXE Tools la télécharge lui-même : environ {d.v.version.includes("2025") ? "8" : "5"} Go.</LayerDialog.Description>
+      <LayerDialog.Description>Une version d’essai offerte par Microsoft, à réserver aux tests. TWT Deploy la télécharge lui-même : environ {d.v.version.includes("2025") ? "8" : "5"} Go.</LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <Select label="Langue" className="w-full" value={langue} onValueChange={(x) => setLangue(String(x))} items={Object.fromEntries(LANGUES.map((l) => [l, l]))} description="Éditions Standard et Datacenter, avec ou sans bureau." />
@@ -328,24 +328,24 @@ function FenetreRedHat({ d, architecture, fermer, lancer }: { d: Demande; archit
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>Ajouter Red Hat Enterprise Linux</LayerDialog.Title>
-      <LayerDialog.Description>Red Hat demande un compte. Un compte développeur gratuit suffit.</LayerDialog.Description>
+      <LayerDialog.Description>Red Hat demande un compte. Un compte développeur suffit.</LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <Radio.Group legend="Comment l’obtenir ?" value={source} onValueChange={(x) => setSource(String(x))}>
             <Radio.Item value="jeton" label="Télécharger avec mon jeton Red Hat (conseillé)" />
-            <Radio.Item value="serveur" label="Le DVD est déjà sur le serveur PXE Tools" />
+            <Radio.Item value="serveur" label="Le DVD est déjà sur le serveur TWT Deploy" />
             <Radio.Item value="lien" label="Le DVD est derrière un lien autorisé sur ce serveur" />
           </Radio.Group>
           {source === "jeton" ? (
             <>
-              <SensitiveInput label="Jeton d’accès Red Hat" value={v.jeton} onValueChange={(jeton) => setV({ ...v, jeton })} description="Il se crée sur le portail client de Red Hat. PXE Tools l’oublie dès que le téléchargement commence." />
+              <SensitiveInput label="Jeton d’accès Red Hat" value={v.jeton} onValueChange={(jeton) => setV({ ...v, jeton })} description="Il se crée sur le portail client de Red Hat. TWT Deploy l’oublie dès que le téléchargement commence." />
               <Checkbox.Group legend="DVD à télécharger" value={choisis} allValues={DVD.map(cleDvd)} onValueChange={setChoisis} {...(choisis.length === 0 ? { error: "Choisissez au moins un DVD." } : {})}>
                 {DVD.map((x) => <Checkbox.Item key={cleDvd(x)} value={cleDvd(x)} disabled={presents(x)} label={`${x.version}, ${x.processeur}, ${presents(x) ? "déjà demandé" : x.taille}`} />)}
               </Checkbox.Group>
             </>
           ) : (
             <>
-              <Select label="DVD" className="w-full" value={dvd} onValueChange={(x) => setDvd(String(x))} items={{ ...Object.fromEntries(DVD.map((x) => [cleDvd(x), `Red Hat ${x.version}, ${x.processeur}`])), autre: "Un autre DVD de Red Hat 9" }} {...(autre ? {} : { description: "PXE Tools vérifie lui-même l’empreinte officielle de ce DVD." })} />
+              <Select label="DVD" className="w-full" value={dvd} onValueChange={(x) => setDvd(String(x))} items={{ ...Object.fromEntries(DVD.map((x) => [cleDvd(x), `Red Hat ${x.version}, ${x.processeur}`])), autre: "Un autre DVD de Red Hat 9" }} {...(autre ? {} : { description: "TWT Deploy vérifie lui-même l’empreinte officielle de ce DVD." })} />
               {source === "serveur" ? <ChampFichier valeur={v.fichier} changer={(fichier) => setV({ ...v, fichier })} exemple="rhel-9.9-x86_64-dvd.iso" />
                 : <Input label="Lien du DVD" className="font-mono" placeholder="https://depot.example.com/rhel-9.9-x86_64-dvd.iso" value={v.lien} onChange={(e) => setV({ ...v, lien: e.target.value.trim() })} spellCheck={false} {...(v.lien && !lienOk ? { error: "Le lien commence par https://", "aria-invalid": true } : { description: "L’administrateur du serveur fixe la liste des sites autorisés." })} />}
               {autre && <ChampSomme valeur={v.somme} changer={(somme) => setV({ ...v, somme })} aide="Red Hat la publie à côté du DVD. Elle prouve que le fichier est intact." />}

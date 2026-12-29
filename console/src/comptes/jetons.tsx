@@ -41,7 +41,7 @@ export function Jetons({ tous = false }: { tous?: boolean }) {
     <>
       {!tous && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-          <p className="m-0 min-w-0 flex-1 basis-72 text-base text-pretty text-kumo-subtle">Un jeton permet à un programme d’utiliser PXE Tools à votre place, sans connaître votre mot de passe.</p>
+          <p className="m-0 min-w-0 flex-1 basis-72 text-base text-pretty text-kumo-subtle">Un jeton permet à un programme d’utiliser TWT Deploy à votre place, sans connaître votre mot de passe.</p>
           <Button size="sm" variant="secondary" icon={PlusIcon} disabled={donnees.offered.length === 0} onClick={() => setCreation(true)}>Créer un jeton</Button>
         </div>
       )}
@@ -54,7 +54,7 @@ export function Jetons({ tous = false }: { tous?: boolean }) {
         texte="Un nouveau secret remplace l’ancien, qui cesse aussitôt de fonctionner. Ses droits et sa date d’expiration ne changent pas."
         surAction={() => source.renouvelerJeton(renouvellement!.id, renouvellement!.rights).then(({ secret }) => { setSecret(secret); invalider(); })} />
       <Confirmation ouvert={retrait !== undefined} fermer={() => setRetrait(undefined)} danger titre={`Révoquer « ${retrait?.name ?? ""} » ?`} action="Révoquer"
-        texte="Le programme qui utilise ce jeton perdra aussitôt l’accès à PXE Tools."
+        texte="Le programme qui utilise ce jeton perdra aussitôt l’accès à TWT Deploy."
         surAction={() => source.revoquerJeton(retrait!.id).then(() => { annoncer("Jeton révoqué", retrait!.name); invalider(); })} />
     </>
   );

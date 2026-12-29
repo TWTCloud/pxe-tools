@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Le schéma en tête de la fiche : dessiné en large, empilé sur téléphone. */
 import { expect, test } from "./outils/essai.ts";
 import { ouvrir, sansDebordement } from "./outils/controles.ts";

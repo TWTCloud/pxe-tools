@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! `pxe-tools remote …` : commander un serveur distant sans la console.
 
@@ -29,7 +29,7 @@ Usage : pxe-tools remote COMMANDE
   jobs NOM                  ses exécutions
   log NOM [TÂCHE]           le journal de la dernière, ou de celle indiquée
   remove NOM                retire la fiche et affiche la commande de nettoyage du serveur
-  public-key                la clé publique de PXE Tools pour les serveurs distants
+  public-key                la clé publique de TWT Deploy pour les serveurs distants
   renew-key                 remplace cette clé ; chaque serveur est alors à préparer de nouveau
   vault                     lit le mot de passe Vault sur l’entrée standard
 

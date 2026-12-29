@@ -1,4 +1,4 @@
-# Portage Rust de PXE Tools
+# Portage Rust de TWT Deploy
 
 Le comparatif de l’appliance historique et du moniteur via socket se reproduit
 depuis le [commit précédent la suppression des cibles historiques](https://github.com/TWTCloud/pxe-tools/tree/c315c02adbad696e93277216ac8d8bbb2e04b367).
@@ -75,7 +75,7 @@ construire le candidat APT avec la commande suivante.
 ```sh
 python3 packaging/native/build-apt-package-candidate.py /tmp/pxe-tools-candidat.deb \
   --architecture "$(dpkg --print-architecture)" --version '0.1.0~guided1' \
-  --maintainer 'PXE Tools <security@pxetools.com>' \
+  --maintainer 'TWT Deploy <security@pxetools.com>' \
   --rust-binary server/target/release/pxe-tools-server
 ```
 
@@ -152,7 +152,7 @@ format PEM. Après enregistrement, la demande démarre en arrière-plan.
 Le défi HTTP-01 exige que l’autorité puisse résoudre ce nom et atteindre
 le port HTTP 80. Les navigateurs doivent faire confiance à la racine interne.
 
-PXE Tools active la paire en cours de service, renouvelle le certificat
+TWT Deploy active la paire en cours de service, renouvelle le certificat
 au dernier tiers de sa durée de vie et conserve la paire précédente si
 une tentative échoue. La page affiche l’état de la demande et l’expiration
 du certificat géré. Désactiver ACME rétablit le certificat de l’instance.
@@ -434,7 +434,7 @@ d'accès des artefacts postboot et des payloads netboot.
   aussi d'importer un certificat externe et de configurer l'émission et le
   renouvellement automatiques via ACME. Les trois modes de Proxmox VE
   servent de référence fonctionnelle. Proxmox VE utilise par défaut un
-  certificat signé par la CA du cluster, tandis que PXE Tools génère le
+  certificat signé par la CA du cluster, tandis que TWT Deploy génère le
   certificat d'instance auto-signé demandé. [Gestion des certificats dans Proxmox VE](https://pve.proxmox.com/pve-docs/pve-admin-guide.pdf)
 
 ### Chantiers du portage
@@ -456,7 +456,7 @@ avec une clé de test. Le socle seul et le scénario avec proxy DHCP et
 module Ansible ont conservé la clé maître, la base SQLite, le compte
 administrateur, les données chiffrées et les fichiers témoins. Le test
 vérifie le processus Rust et l’accès HTTPS après remplacement des services
-PHP et Nginx de PXE Tools. Le module Ansible conserve son identité et son
+PHP et Nginx de TWT Deploy. Le module Ansible conserve son identité et son
 runtime.
 
 Pour une reprise Docker depuis la bêta 12, conserver les volumes de la
@@ -481,7 +481,7 @@ le fichier `source.iso` de la même version. Le menu **Autres installateurs
 Linux** dans GRUB ou iPXE affiche les images activées et entièrement
 préparées pour l’architecture du client. Les images Ubuntu récupérées avec
 une ancienne version peuvent nécessiter une relance du téléchargement
-pour remplir le cache ISO. Casper charge ce fichier auprès de PXE Tools.
+pour remplir le cache ISO. Casper charge ce fichier auprès de TWT Deploy.
 [Netboot Ubuntu Server](https://ubuntu.com/server/docs/how-to/installation/how-to-netboot-the-server-installer-on-amd64/)
 
 Pour **RHEL 9**, importer le DVD officiel de l’architecture voulue depuis
@@ -498,7 +498,7 @@ Pour APT, utiliser l’environnement de l’unité
 `pxe-tools-pxe-http.service`. Pour Docker, fournir la variable au conteneur.
 L’arbre doit rester accessible aux clients du subnet PXE. Le chargeur
 et Anaconda utilisent la même source. Aucun compte Red Hat n’est
-nécessaire dans l’environnement de PXE Tools.
+nécessaire dans l’environnement de TWT Deploy.
 [Téléchargement Red Hat](https://developers.redhat.com/products/rhel/download) ·
 [Arbre d’installation RHEL](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html/interactively_installing_rhel_over_the_network/preparing-network-based-repositories_rhel-installer)
 
@@ -533,7 +533,7 @@ dans la console et son résultat est conservé sur le serveur.
   virgules, y compris ceux des redirections. En APT, utiliser des
   surcharges systemd pour `pxe-tools-pxe-http.service` et
   `pxe-tools-worker.service`. En Docker, définir la variable pour le
-  service PXE Tools. L’URL signée est chiffrée pour le worker et ne
+  service TWT Deploy. L’URL signée est chiffrée pour le worker et ne
   figure pas dans le journal du travail.
 - **Windows 10 ou 11**. Importer directement `install.wim` ou
   `install.esd` lorsqu’il est disponible. L’import de l’ISO permet
@@ -676,7 +676,7 @@ du cache, remplacer `-WindowsIso` par `-CachedInstallImage` et
 `-CachedInstallImageSha256`, en conservant `-WindowsIsoSha256` pour la
 traçabilité de la source.
 
-Pour une installation depuis PXE Tools, passer également
+Pour une installation depuis TWT Deploy, passer également
 `-InstallImageUri http://<serveur>/pxe/windows/<identifiant>/install.wim`
 au préparateur WinPE. Le nom dans l’URL doit correspondre au média, y
 compris pour `install.esd`. Ajouter un lien physique du fichier extrait

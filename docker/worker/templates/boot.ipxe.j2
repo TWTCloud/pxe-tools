@@ -24,7 +24,7 @@ iseq ${buildarch} x86_64 && set arch amd64 ||
 iseq ${buildarch} i386 && set arch i386 ||
 
 :menu
-menu PXE Tools — Sélection du système à installer
+menu TWT Deploy — Sélection du système à installer
 {% for version in pxe_debian_versions %}
 item debian-{{ version }} Debian {{ version }} — installation automatique
 {% endfor %}

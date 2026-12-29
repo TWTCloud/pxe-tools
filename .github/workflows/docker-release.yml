@@ -32,12 +32,13 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  REGISTRY_IMAGE: ghcr.io/twtcloud/pxe-tools
+  REGISTRY_IMAGE: ghcr.io/twtcloud/twt-deploy
+  LEGACY_REGISTRY_IMAGE: ghcr.io/twtcloud/pxe-tools
 
 jobs:
   plan:
     if: >-
-      github.repository == 'TWTCloud/pxe-tools' &&
+      github.repository == 'TWTCloud/twt-deploy' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected) ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
@@ -232,7 +233,15 @@ jobs:
             fi
           done
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          for image in "${images[@]}"; do docker image push "$image"; done
-          docker buildx imagetools create --tag "$REGISTRY_IMAGE:$TAG" "${images[@]}"
-          docker buildx imagetools inspect --raw "$REGISTRY_IMAGE:$TAG" |
-            jq -e '[.manifests[].platform | (.os + "/" + .architecture)] | sort == ["linux/amd64", "linux/arm64"]'
+          for image in "${images[@]}"; do
+            legacy_image="$LEGACY_REGISTRY_IMAGE:${image##*:}"
+            docker image tag "$image" "$legacy_image"
+            docker image push "$image"
+            docker image push "$legacy_image"
+          done
+          docker buildx imagetools create --tag "$REGISTRY_IMAGE:$TAG" --tag "$LEGACY_REGISTRY_IMAGE:$TAG" "${images[@]}"
+          docker buildx imagetools inspect --raw "$REGISTRY_IMAGE:$TAG" > "$RUNNER_TEMP/docker-index.json"
+          docker buildx imagetools inspect --raw "$LEGACY_REGISTRY_IMAGE:$TAG" > "$RUNNER_TEMP/docker-legacy-index.json"
+          cmp "$RUNNER_TEMP/docker-index.json" "$RUNNER_TEMP/docker-legacy-index.json"
+          jq -e '[.manifests[].platform | (.os + "/" + .architecture)] | sort == ["linux/amd64", "linux/arm64"]' \
+            "$RUNNER_TEMP/docker-index.json"

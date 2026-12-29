@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** « Partitionner à la main », depuis l’assistant d’installation. */
 import { expect, test, type Page } from "./outils/essai.ts";
 import { preparer, type Appareil } from "./outils/appareils.ts";

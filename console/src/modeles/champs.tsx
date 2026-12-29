@@ -53,7 +53,7 @@ export function ChampsPlaybook({ v, changer, refus, ansible }: Props & { ansible
     <>
       {ansible.mode === "local"
         ? <Input label="Playbook (facultatif)" className="font-mono" value={v.playbook} onChange={(e) => changer({ playbook: e.target.value })} spellCheck={false} {...(refus.ansible_role ? enErreur(refus.ansible_role) : { description: "Le nom du fichier dans le dossier « playbooks », sans son extension." })} />
-        : <Select label="Playbook" className="w-full" value={v.playbook} disabled={ansible.mode === "pending"} onValueChange={(x) => changer({ playbook: String(x) })} items={items} {...(refus.ansible_role ? { error: refus.ansible_role } : { description: ansible.mode === "pending" ? "La liste arrivera quand PXE Tools aura vérifié le dépôt Git." : "Ceux du dépôt Git validé dans les réglages." })} />}
+        : <Select label="Playbook" className="w-full" value={v.playbook} disabled={ansible.mode === "pending"} onValueChange={(x) => changer({ playbook: String(x) })} items={items} {...(refus.ansible_role ? { error: refus.ansible_role } : { description: ansible.mode === "pending" ? "La liste arrivera quand TWT Deploy aura vérifié le dépôt Git." : "Ceux du dépôt Git validé dans les réglages." })} />}
       <InputArea label="Variables (facultatif)" className="font-mono" rows={5} maxLength={8192} value={v.variables} onChange={(e) => changer({ variables: e.target.value })} spellCheck={false} {...(refus.ansible_extra_vars ? enErreur(refus.ansible_extra_vars) : { description: "Des valeurs transmises au playbook, en JSON. N’y mettez pas de mot de passe : utilisez le coffre Ansible." })} />
     </>
   );

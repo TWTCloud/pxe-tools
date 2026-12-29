@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Le parent du dossier de la clé peut être modifiable par un autre compte : entrer dans
 # le dossier, le vérifier, puis n'y désigner les fichiers que par leur nom.
 enter_mok_dir() {

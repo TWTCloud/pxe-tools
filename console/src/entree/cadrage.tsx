@@ -14,7 +14,7 @@ export function Cadrage({ titre, sousTitre, etapes, pied, children }: { titre: s
     <div className="flex h-dvh flex-col overflow-x-clip overflow-y-auto bg-kumo-canvas" id="contenu">
       <header className="relative z-1 flex h-[58px] shrink-0 items-center gap-2.5 px-4 text-kumo-default md:px-7">
         <img src={marque} alt="" className="size-6" />
-        <span className="text-[15px] font-semibold tracking-[-0.01em]">PXE Tools</span>
+        <span className="text-[15px] font-semibold tracking-[-0.01em]">TWT Deploy</span>
       </header>
       <main className="relative mx-auto grid w-full max-w-[1440px] flex-1 content-start gap-x-14 px-4 pt-4 pb-16 lg:grid-cols-[1fr_540px_1fr] lg:px-7 lg:pt-[58px]">
         <Guides />

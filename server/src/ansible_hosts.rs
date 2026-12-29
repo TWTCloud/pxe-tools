@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 //! Le worker donne le nom d’un appareil à `ansible-playbook --limit`, qui attend un motif :
 //! certains noms y désignent d’autres machines. app/worker.py les refuse aussi au lancement.
 

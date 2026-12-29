@@ -1,4 +1,4 @@
-# Maquette de la console PXE Tools : notes
+# Maquette de la console TWT Deploy : notes
 
 Ouvrir `dist/maquette.html` (fichier autonome). Construire : `PAGE=maquette npx vite build`.
 
@@ -41,7 +41,7 @@ Absents du moteur, donc non dessinés, mais utiles :
 
 Écarts du §5 d’`API.md` qui demandent des écrans nouveaux :
 
-- installation d’une mise à jour de PXE Tools, et redémarrage du serveur quand elle l’exige (28) ;
+- installation d’une mise à jour de TWT Deploy, et redémarrage du serveur quand elle l’exige (28) ;
 - les 18 droits, groupés par lots (31) ;
 - menus, recherche et boutons selon les droits du compte (34) ;
 - la clé de produit d’une ISO Windows Server qui n’est pas d’évaluation (15).
@@ -202,7 +202,7 @@ Dessinés le 26 décembre 2026. **Écrans et recommandations validés le même j
 | Mise à jour échouée, serveur occupé, version changée, délai dépassé | Un écran par cause | 127, 128, 129 ; « Version changée » par le menu |
 | Compte administrateur et ses erreurs | Votre compte | 130, 131 |
 | « Tester la console » | Usage, « Découvrir la console d’abord » | 132, 153, 162 |
-| DHCP en place, déjà réglé pour le PXE, ou tenu par PXE Tools | Réseau | 140, 141, 142 |
+| DHCP en place, déjà réglé pour le PXE, ou tenu par TWT Deploy | Réseau | 140, 141, 142 |
 | Plage à corriger, adresse du serveur non fixe | Réseau | 143, 144 |
 | Interfaces : une, plusieurs, aucune | Réseau | 140, 145, 146 |
 | Sous-réseaux acceptés et annoncés | Réseau, « Limiter à une partie du réseau » | 147 |

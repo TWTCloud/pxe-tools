@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Le stockage des ISO pour la nouvelle console : dossier retenu, sélecteur et demande d’un
 //! sous-dossier. Les droits, les contrôles de chemin et les refus sont ceux de la page HTML.

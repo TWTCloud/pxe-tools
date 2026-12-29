@@ -43,7 +43,7 @@ const DEPART: Reponses = {
   acceptes: "", annonces: "", dossier: DOSSIER_IMPORT, ansible: false, depot: "",
 };
 
-const ADRESSES: Record<RoleReseau, string> = { proxy: "Box ou routeur", externe: "DHCP déjà réglé", serveur: "PXE Tools" };
+const ADRESSES: Record<RoleReseau, string> = { proxy: "Box ou routeur", externe: "DHCP déjà réglé", serveur: "TWT Deploy" };
 const USAGES: Record<Reponses["usage"], string> = { reseau: "Installer par le réseau", decouvrir: "Découvrir la console", distance: "Serveurs déjà installés" };
 
 const ETATS = [
@@ -125,7 +125,7 @@ export function PremierDemarrage() {
       sousTitre={<Serveur />}
       outils={outils}
       etapes={<Repere marque closes={2} etapes={etapes} etape={etapes.findIndex((e) => e.id === etape)} valeurs={etapes.map((e) => valeurs[e.id])} revenir={(id) => aller(`/init/${id}`)} />}
-      pied={page === "code" && (!etat || etat === "lien" || etat === "conteneur") ? "PXE Tools installe des systèmes sur vos appareils par le réseau, sans clé USB. Quelques questions, puis la console s’ouvre."
+      pied={page === "code" && (!etat || etat === "lien" || etat === "conteneur") ? "TWT Deploy installe des systèmes sur vos appareils par le réseau, sans clé USB. Quelques questions, puis la console s’ouvre."
         : page === "usage" ? "Vous pourrez changer d’avis dans les réglages."
         : page === "reseau" ? "Rien ne change sur votre réseau avant la dernière étape."
         : undefined}
@@ -190,12 +190,12 @@ function Code({ etat }: { etat: string | null }) {
     window.setTimeout(() => aller(etat === "mis-a-jour" ? "/init/compte" : "/init/mise-a-jour?etat=recherche"), 700);
   };
   const erreur = reste > 0 ? "Cinq codes refusés de suite. Profitez de la pause pour relire le code sur le serveur."
-    : refuse ? "Ce n’est pas le code actuel. Il change à chaque redémarrage de PXE Tools : relisez-le sur le serveur." : vide ? "Saisissez le code affiché par le serveur." : undefined;
+    : refuse ? "Ce n’est pas le code actuel. Il change à chaque redémarrage de TWT Deploy : relisez-le sur le serveur." : vide ? "Saisissez le code affiché par le serveur." : undefined;
 
   return (
     <CarteChoix titre={lienOuvert ? "Votre code est déjà rempli" : "Entrez le code de configuration"} texte={lienOuvert ? "Il vient du lien d’installation. Il prouve que ce serveur est bien le vôtre." : "Il prouve que ce serveur est bien le vôtre. Vous le trouvez à la fin de l’installation, dans le terminal."}>
       {etat === "expire" && <Banner className="mb-5" title="Redonnez le code pour continuer" description="Par sécurité, il est redemandé au bout de 15 minutes." />}
-      {etat === "mis-a-jour" && <Banner className="mb-5" variant="secondary" icon={<CheckCircleIcon size={18} weight="fill" className="text-kumo-success" />} title={`PXE Tools ${NOUVELLE} est installé`} description="Le redémarrage a changé le code. Affichez le nouveau avec la commande ci-dessous." />}
+      {etat === "mis-a-jour" && <Banner className="mb-5" variant="secondary" icon={<CheckCircleIcon size={18} weight="fill" className="text-kumo-success" />} title={`TWT Deploy ${NOUVELLE} est installé`} description="Le redémarrage a changé le code. Affichez le nouveau avec la commande ci-dessous." />}
       <form noValidate onSubmit={envoyer}>
         <Input
           label="Code de configuration" size="lg" className="w-full font-mono text-lg tracking-[0.08em]" placeholder="0123-4567" value={code} onChange={(e) => saisir(e.target.value)}
@@ -216,7 +216,7 @@ function Code({ etat }: { etat: string | null }) {
 
 /* -------------------------------------------------------------------- Mise à jour */
 
-const barre = (valeur: number) => <Meter label="Paquet signé de PXE Tools" value={valeur} customValue={`${valeur} %`} className="mt-2 w-full" indicatorClassName="bg-kumo-contrast bg-none" />;
+const barre = (valeur: number) => <Meter label="Paquet signé de TWT Deploy" value={valeur} customValue={`${valeur} %`} className="mt-2 w-full" indicatorClassName="bg-kumo-contrast bg-none" />;
 
 function MiseAJour({ etat }: { etat: string | null }) {
   const [progres, setProgres] = useState(38);
@@ -238,14 +238,14 @@ function MiseAJour({ etat }: { etat: string | null }) {
   if (etat === "recherche")
     return (
       <CarteChoix titre="Recherche d’une version plus récente" texte="Une demi-minute au plus.">
-        <div className="flex items-center gap-3 text-base text-kumo-default" role="status"><Loader size={16} aria-hidden="true" />Le serveur interroge le dépôt de PXE Tools.</div>
+        <div className="flex items-center gap-3 text-base text-kumo-default" role="status"><Loader size={16} aria-hidden="true" />Le serveur interroge le dépôt de TWT Deploy.</div>
         <Actions><Button variant="ghost" onClick={passer}>Continuer sans attendre</Button></Actions>
       </CarteChoix>
     );
 
   if (etat === "indisponible")
     return (
-      <CarteChoix titre="Impossible de chercher une mise à jour" texte="Le serveur n’a pas pu joindre le dépôt de PXE Tools. Vérifiez son accès à Internet : il en aura besoin pour télécharger les systèmes.">
+      <CarteChoix titre="Impossible de chercher une mise à jour" texte="Le serveur n’a pas pu joindre le dépôt de TWT Deploy. Vérifiez son accès à Internet : il en aura besoin pour télécharger les systèmes.">
         <Actions>
           <Button variant="ghost" className="sm:mr-auto sm:-ml-3" onClick={passer}>Continuer quand même</Button>
           <Button variant="primary" onClick={() => remplacer("/init/mise-a-jour?etat=recherche")}>Réessayer</Button>
@@ -261,7 +261,7 @@ function MiseAJour({ etat }: { etat: string | null }) {
       { titre: "Redémarrage de la console", etat: coupe ? "encours" : "attente", ...(coupe ? { detail: "La console est coupée un instant. Cette page se reconnecte seule." } : {}) },
     ];
     return (
-      <CarteChoix titre={`Installation de PXE Tools ${NOUVELLE}`} texte="Gardez cette page ouverte. Un nouveau code vous sera demandé à la fin.">
+      <CarteChoix titre={`Installation de TWT Deploy ${NOUVELLE}`} texte="Gardez cette page ouverte. Un nouveau code vous sera demandé à la fin.">
         <Phases phases={phases} />
       </CarteChoix>
     );
@@ -269,21 +269,21 @@ function MiseAJour({ etat }: { etat: string | null }) {
 
   if (etat === "muette")
     return (
-      <CarteChoix titre="La console ne répond toujours pas" texte="La mise à jour est peut-être terminée. Si la page reste muette, vérifiez sur le serveur que PXE Tools a bien redémarré.">
+      <CarteChoix titre="La console ne répond toujours pas" texte="La mise à jour est peut-être terminée. Si la page reste muette, vérifiez sur le serveur que TWT Deploy a bien redémarré.">
         <Actions><Button variant="primary" onClick={() => remplacer("/init/code?etat=mis-a-jour")}>Vérifier de nouveau</Button></Actions>
       </CarteChoix>
     );
 
   if (etat === "docker")
     return (
-      <CarteChoix titre={`PXE Tools ${NOUVELLE} est disponible`} texte="Rien n’est encore configuré : c’est le bon moment. Avec Docker, la mise à jour se fait sur le serveur.">
+      <CarteChoix titre={`TWT Deploy ${NOUVELLE} est disponible`} texte="Rien n’est encore configuré : c’est le bon moment. Avec Docker, la mise à jour se fait sur le serveur.">
         <ol className="m-0 flex list-none flex-col gap-5 p-0">
           <li>
             <p className="mt-0 mb-2 text-base text-kumo-default">1. Dans la configuration de Docker Compose, remplacez cette ligne :</p>
             <CommandeLongue texte="PXE_TOOLS_IMAGE=ghcr.io/twtcloud/pxe-tools:0.1.0-beta.50" />
           </li>
           <li>
-            <p className="mt-0 mb-2 text-base text-kumo-default">2. Relancez PXE Tools :</p>
+            <p className="mt-0 mb-2 text-base text-kumo-default">2. Relancez TWT Deploy :</p>
             <CommandeLongue texte="docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools" />
           </li>
         </ol>
@@ -308,7 +308,7 @@ function MiseAJour({ etat }: { etat: string | null }) {
     );
 
   return (
-    <CarteChoix titre={`PXE Tools ${NOUVELLE} est disponible`} texte="Rien n’est encore configuré : c’est le bon moment pour mettre à jour.">
+    <CarteChoix titre={`TWT Deploy ${NOUVELLE} est disponible`} texte="Rien n’est encore configuré : c’est le bon moment pour mettre à jour.">
       <Recapitulatif lignes={[{ libelle: "Installée", valeur: INSTALLEE }, { libelle: "Proposée", valeur: NOUVELLE }]} />
       <p className="mt-4 mb-0 text-sm text-pretty text-kumo-subtle">La console redémarrera, puis vous demandera un nouveau code.</p>
       <Actions>
@@ -367,12 +367,12 @@ function CompteAdmin({ r, changer }: { r: Reponses; changer: (c: Partial<Reponse
 function Usage({ etat, r, changer }: { etat: string | null; r: Reponses; changer: (c: Partial<Reponses>) => void }) {
   const choisir = (usage: Reponses["usage"]) => { changer({ usage }); aller(usage === "reseau" ? "/init/reseau" : "/init/verification"); };
   return (
-    <CarteChoix titre="Que voulez-vous faire avec PXE Tools ?">
-      {etat === "reprise" && <Banner className="mb-5" title="Vous reprenez où vous en étiez" description="Votre compte est créé. Il reste à dire à PXE Tools comment travailler." />}
+    <CarteChoix titre="Que voulez-vous faire avec TWT Deploy ?">
+      {etat === "reprise" && <Banner className="mb-5" title="Vous reprenez où vous en étiez" description="Votre compte est créé. Il reste à dire à TWT Deploy comment travailler." />}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         <Choix icone={<Cadre><NetworkIcon size={18} /></Cadre>} titre="Installer des appareils par le réseau" texte="Ordinateurs et serveurs branchés au même réseau que ce serveur." surClic={() => choisir("reseau")} />
         {etat === "distance" && <Choix icone={<Cadre><TerminalWindowIcon size={18} /></Cadre>} titre="Configurer des serveurs déjà installés" texte="À distance, par SSH et Ansible. Rien à préparer sur votre réseau." surClic={() => choisir("distance")} />}
-        <Choix icone={<Cadre><EyeIcon size={18} /></Cadre>} titre="Découvrir la console d’abord" texte="PXE Tools ne touche pas au réseau tant que vous ne l’activez pas." choisi={r.usage === "decouvrir"} surClic={() => choisir("decouvrir")} />
+        <Choix icone={<Cadre><EyeIcon size={18} /></Cadre>} titre="Découvrir la console d’abord" texte="TWT Deploy ne touche pas au réseau tant que vous ne l’activez pas." choisi={r.usage === "decouvrir"} surClic={() => choisir("decouvrir")} />
       </ul>
     </CarteChoix>
   );
@@ -404,7 +404,7 @@ function Reseau({ etat, r, changer }: { etat: string | null; r: Reponses; change
     dns: dns.length > 3 ? "Trois serveurs au plus." : dns.some((x) => !IPV4.test(x)) ? "Exemple : 192.0.2.1" : undefined,
     accord: accord ? undefined : "Confirmez pour continuer.",
   };
-  const prises = r.prises.length === 0 ? "Choisissez au moins une prise." : serveur && r.prises.length > 1 ? "Une seule prise quand PXE Tools donne les adresses." : undefined;
+  const prises = r.prises.length === 0 ? "Choisissez au moins une prise." : serveur && r.prises.length > 1 ? "Une seule prise quand TWT Deploy donne les adresses." : undefined;
   const portee = [r.acceptes, r.annonces].some((x) => x && !CIDR.test(x));
   const e = (m: string | undefined) => (essaye && m ? { error: m, "aria-invalid": true as const } : {});
 
@@ -418,7 +418,7 @@ function Reseau({ etat, r, changer }: { etat: string | null; r: Reponses; change
 
   if (aucune)
     return (
-      <CarteChoix titre="Ce serveur n’a pas d’adresse réseau" texte="PXE Tools n’a trouvé aucune prise avec une adresse IPv4. Branchez le câble, donnez une adresse à ce serveur, puis relancez la recherche.">
+      <CarteChoix titre="Ce serveur n’a pas d’adresse réseau" texte="TWT Deploy n’a trouvé aucune prise avec une adresse IPv4. Branchez le câble, donnez une adresse à ce serveur, puis relancez la recherche.">
         <Actions>
           <Button variant="ghost" className="sm:mr-auto sm:-ml-3" onClick={() => { changer({ usage: "decouvrir" }); aller("/init/verification"); }}>Continuer sans le réseau</Button>
           <Button variant="primary" loading={recherche} onClick={() => { setRecherche(true); window.setTimeout(() => remplacer("/init/reseau"), 1200); }}>Rechercher de nouveau</Button>
@@ -433,9 +433,9 @@ function Reseau({ etat, r, changer }: { etat: string | null; r: Reponses; change
       {etat === "adresse-variable" && serveur && <Banner className="mb-5" variant="error" title="Donnez d’abord une adresse fixe à ce serveur" description="Il ne peut pas distribuer les adresses si la sienne peut changer. Réglez-la sur le serveur, ou laissez ce rôle à votre box." />}
       <form className="flex flex-col gap-6" noValidate onSubmit={continuer}>
         <Radio.Group aria-label="Qui donne les adresses sur votre réseau ?" appearance="card" value={r.role} onValueChange={(x) => changer({ role: x as RoleReseau })}>
-          <Radio.Item value="proxy" label="Ma box ou mon routeur (conseillé)" description="Il garde ses réglages. PXE Tools indique seulement aux appareils comment démarrer." />
-          <Radio.Item value="externe" label="Un serveur DHCP déjà réglé pour le PXE" description="Il annonce lui-même PXE Tools aux appareils. PXE Tools envoie seulement les fichiers." />
-          <Radio.Item value="serveur" label="PXE Tools" description="Seulement s’il n’y a aucun autre serveur DHCP sur ce réseau." />
+          <Radio.Item value="proxy" label="Ma box ou mon routeur (conseillé)" description="Il garde ses réglages. TWT Deploy indique seulement aux appareils comment démarrer." />
+          <Radio.Item value="externe" label="Un serveur DHCP déjà réglé pour le PXE" description="Il annonce lui-même TWT Deploy aux appareils. TWT Deploy envoie seulement les fichiers." />
+          <Radio.Item value="serveur" label="TWT Deploy" description="Seulement s’il n’y a aucun autre serveur DHCP sur ce réseau." />
         </Radio.Group>
 
         {r.role === "externe" && (
@@ -466,7 +466,7 @@ function Reseau({ etat, r, changer }: { etat: string | null; r: Reponses; change
             {Object.entries(PRISES).map(([nom, ip]) => <Checkbox.Item key={nom} value={nom} label={`${nom}, adresse ${ip}`} />)}
           </Checkbox.Group>
         ) : (
-          <p className="m-0 text-base text-pretty text-kumo-default">PXE Tools répondra sur la prise <span className="donnee">eth0</span>, adresse <span className="donnee">192.0.2.10</span>. <span className="text-kumo-subtle">C’est la seule branchée.</span></p>
+          <p className="m-0 text-base text-pretty text-kumo-default">TWT Deploy répondra sur la prise <span className="donnee">eth0</span>, adresse <span className="donnee">192.0.2.10</span>. <span className="text-kumo-subtle">C’est la seule branchée.</span></p>
         )}
 
         {r.prises.length < 2 && !serveur && (
@@ -503,14 +503,14 @@ function Verification({ etat, r, changer }: { etat: string | null; r: Reponses; 
   };
 
   return (
-    <CarteChoix titre="Vérifiez, puis appliquez" texte={reseau ? "PXE Tools commencera à répondre aux appareils de votre réseau." : "Votre réseau ne change pas."}>
+    <CarteChoix titre="Vérifiez, puis appliquez" texte={reseau ? "TWT Deploy commencera à répondre aux appareils de votre réseau." : "Votre réseau ne change pas."}>
       {etat === "muet" && <SansReponse />}
       {etat === "change" && <Banner className="mb-5" variant="alert" title="Des réglages ont changé depuis l’étape précédente" description="Rien n’a été appliqué. Voici les valeurs à jour : relisez-les." />}
       <Recapitulatif
         lignes={[
           { libelle: "Usage", valeur: USAGES[r.usage] },
           ...(reseau ? [
-            { libelle: "Adresses", valeur: r.role === "serveur" ? <>Données par PXE Tools, de <span className="donnee">{r.debut}</span> à <span className="donnee">{r.fin}</span></> : r.role === "externe" ? "Données par votre serveur DHCP" : "Données par votre box ou routeur" },
+            { libelle: "Adresses", valeur: r.role === "serveur" ? <>Données par TWT Deploy, de <span className="donnee">{r.debut}</span> à <span className="donnee">{r.fin}</span></> : r.role === "externe" ? "Données par votre serveur DHCP" : "Données par votre box ou routeur" },
             { libelle: r.prises.length > 1 ? "Prises" : "Prise", valeur: <span className="flex flex-col">{r.prises.map((p) => <span key={p}><span className="donnee">{p}</span>, <span className="donnee">{PRISES[p]}</span></span>)}</span> },
             { libelle: "À télécharger", valeur: <>Alpine Linux<span className="block text-sm text-pretty text-kumo-subtle">Le petit système qui identifie vos appareils. Le réseau s’active une fois ce fichier vérifié.</span></> },
           ] : [{ libelle: "Réseau", valeur: "Démarrage par le réseau désactivé" }]),
@@ -577,13 +577,13 @@ function ModelesGit({ etat, r, changer }: { etat: string | null; r: Reponses; ch
   };
 
   return (
-    <CarteChoix titre="Reprendre vos modèles depuis Git" texte="PXE Tools les importera une fois la configuration appliquée.">
+    <CarteChoix titre="Reprendre vos modèles depuis Git" texte="TWT Deploy les importera une fois la configuration appliquée.">
       <form className="flex flex-col gap-5" noValidate onSubmit={(e) => { e.preventDefault(); if (pret) { changer({ depot }); aller("/init/verification"); } else if (adresseOk) verifier(); }}>
         <Input label="Adresse du dépôt" className="font-mono" placeholder="https://git.exemple.test/equipe/modeles.git" value={depot} onChange={(e) => { setDepot(e.target.value.trim()); setResultat("libre"); }} spellCheck={false} autoComplete="off"
           {...(depot && !adresseOk ? { error: "Une adresse HTTPS ou SSH, sans mot de passe dedans.", "aria-invalid": true } : { description: "HTTPS ou SSH, telle que votre hébergeur Git l’affiche." })} />
 
         {resultat === "verification" && <p className="m-0 flex items-center gap-3 text-base text-kumo-default" role="status"><Loader size={16} aria-hidden="true" />Le serveur lit le dépôt…</p>}
-        {resultat === "trouve" && <p className="m-0 flex items-center gap-2 text-base text-kumo-default" role="status"><CheckCircleIcon size={18} weight="fill" className="shrink-0 text-kumo-success" />Le dépôt répond, un profil PXE Tools a été trouvé.</p>}
+        {resultat === "trouve" && <p className="m-0 flex items-center gap-2 text-base text-kumo-default" role="status"><CheckCircleIcon size={18} weight="fill" className="shrink-0 text-kumo-success" />Le dépôt répond, un profil TWT Deploy a été trouvé.</p>}
         {resultat === "plusieurs" && (
           <Radio.Group legend="Ce dépôt contient plusieurs profils. Lequel utiliser ?" value={profil} onValueChange={(v) => setProfil(String(v))}>
             {Object.keys(PROFILS).map((p) => <Radio.Item key={p} value={p} label={p} />)}
@@ -591,7 +591,7 @@ function ModelesGit({ etat, r, changer }: { etat: string | null; r: Reponses; ch
         )}
         {resultat === "aucun" && (
           <div className="flex flex-col gap-4">
-            <Banner variant="alert" title="Aucun profil PXE Tools dans ce dépôt" description="Indiquez son emplacement dans les options ci-dessous, ou prenez le dépôt tel quel." />
+            <Banner variant="alert" title="Aucun profil TWT Deploy dans ce dépôt" description="Indiquez son emplacement dans les options ci-dessous, ou prenez le dépôt tel quel." />
             <Checkbox label="Utiliser le dépôt entier" checked={entier} onCheckedChange={(v) => setEntier(Boolean(v))} />
           </div>
         )}
@@ -640,7 +640,7 @@ function Reinitialisation({ etat }: { etat: string | null }) {
   }
   const coupe = etat === "reconnexion";
   return (
-    <CarteChoix titre="PXE Tools se réinitialise" texte="Gardez cette page ouverte. Elle demandera ensuite le code de configuration.">
+    <CarteChoix titre="TWT Deploy se réinitialise" texte="Gardez cette page ouverte. Elle demandera ensuite le code de configuration.">
       <div className="flex items-start gap-3 rounded-xl px-4 py-3.5 text-base text-kumo-default ring ring-kumo-hairline" role="status">
         <span className="flex h-6 items-center"><Loader size={16} aria-hidden="true" /></span>
         {coupe ? "La console redémarre. Cette page se reconnecte seule." : "Le serveur coupe le démarrage par le réseau et efface les fichiers de démarrage."}

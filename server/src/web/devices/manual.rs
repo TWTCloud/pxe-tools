@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Partitionnement saisi sur la fiche : une copie propre à cette installation, tirée d’un modèle
 // ou de zéro. La vérification et la confirmation sont celles de l’installation avancée.

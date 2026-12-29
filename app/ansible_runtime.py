@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Manage a separately installed Ansible runtime in an operator-owned volume.
 
 The wheelhouse and its hashes must be authenticated independently. This tool

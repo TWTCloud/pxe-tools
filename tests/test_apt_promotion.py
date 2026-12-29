@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 import hashlib
 import json
 from pathlib import Path
@@ -20,9 +20,9 @@ import apt_stable_channel as stable_channel
 class PromotionTest(unittest.TestCase):
     source = '1' * 40
     tip = '2' * 40
-    previous = '0.1.0~beta72'
-    version = '0.1.0~beta73'
-    tag = 'v0.1.0-beta73'
+    previous = '0.1.0~beta71'
+    version = '0.1.0~beta72'
+    tag = 'v0.1.0-beta72'
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -114,7 +114,8 @@ class PromotionTest(unittest.TestCase):
     def prepare(self, stable, stable_tree=None):
         work = self.root / 'work'
         work.mkdir()
-        with (patch.object(channel, 'public_release', side_effect={'stable': stable, 'test': self.test}.__getitem__),
+        with (patch.object(channel, 'require_distinct_keys'),
+              patch.object(channel, 'public_release', side_effect={'stable': stable, 'test': self.test}.__getitem__),
               patch.object(channel, 'fetch', side_effect=self.fetch),
               patch.object(channel, 'release_notes', return_value=self.notes),
               patch.object(channel, 'download_build', side_effect=self.copy_build) as download,
@@ -327,7 +328,7 @@ class PromotionTest(unittest.TestCase):
             tree, pending = stable_channel.recover_stable(self.root, self.version, self.tip)
             self.assertEqual((tree, pending), (candidate, True))
             download.assert_called_once_with(archive, self.root / 'stable')
-            validate.assert_called_once_with(candidate, 'stable', allow_expired=False)
+            validate.assert_called_once_with(candidate, 'stable', allow_expired=False, previous=False)
             preflight.assert_called_once_with(*inputs)
             with self.assertRaisesRegex(ValueError, 'does not describe this pending promotion'):
                 stable_channel.recover_stable(self.root, '0.1.0~beta74', self.tip)

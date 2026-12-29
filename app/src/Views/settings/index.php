@@ -199,7 +199,7 @@ $dnsRowHtml = function ($val): string {
     comptes admin <strong>préservés</strong>.
   </p>
   <p class="danger-zone__desc muted text-small">
-    <strong>Réinitialisation complète</strong> — remet PXE Tools à l'état d'install
+    <strong>Réinitialisation complète</strong> — rétablit l’état initial de TWT Deploy
     neuve : efface <strong>tout</strong> (base, comptes, modèles, images netboot
     ~1,5&nbsp;Go, bootloaders, MOK) et relance le wizard d'installation.
   </p>
@@ -218,7 +218,7 @@ $dnsRowHtml = function ($val): string {
   <article>
     <header style="display:flex; align-items:center; justify-content:space-between; gap:.5rem;">
       <h3 id="reset-modal-title" style="margin:0; display:inline-flex; align-items:center; gap:.5rem;">
-        <?= View::icon('warning') ?> Réinitialiser PXE Tools
+        <?= View::icon('warning') ?> Réinitialiser TWT Deploy
       </h3>
       <button type="button" aria-label="Fermer" id="reset-close-x" class="btn-icon-only">&times;</button>
     </header>

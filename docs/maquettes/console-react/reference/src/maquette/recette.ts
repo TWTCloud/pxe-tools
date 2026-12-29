@@ -135,7 +135,7 @@ export function refusRecette(r: Recette, reference?: Appareil): string[] {
 export function refusInstallation(r: Recette): string[] {
   const refus: string[] = [];
   const parts = partitionsDe(r);
-  if (r.grappes.length > 0) refus.push("PXE Tools garde les groupes RAID dans le modèle, mais ne sait pas encore les installer.");
+  if (r.grappes.length > 0) refus.push("TWT Deploy garde les groupes RAID dans le modèle, mais ne sait pas encore les installer.");
   else if (r.disques.length > 1 && (r.groupes.length === 0 || r.disques.slice(1).some((d) => d.partitions.some((p) => p.format !== "lvm-pv")))) refus.push("Avec plusieurs disques, tout ce qui suit le premier doit servir à un volume réuni (LVM).");
   if (parts.some((p) => p.format === "efi") && parts.some((p) => p.format === "biosgrub")) refus.push("Choisissez un seul démarrage : UEFI ou BIOS.");
   if (parts.some((p) => p.format === "efi" && p.reste)) refus.push("La partition de démarrage UEFI demande une taille fixe.");

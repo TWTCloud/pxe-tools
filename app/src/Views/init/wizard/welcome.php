@@ -4,7 +4,7 @@ $title = 'Bienvenue';
 $centerOnPage = true;
 $contentRender = function () { ?>
   <img class="wizard-brand" src="/favicon.svg" alt="" width="56" height="56">
-  <h2 style="margin-top:0;text-align:center;">Bienvenue sur PXE Tools</h2>
+  <h2 style="margin-top:0;text-align:center;">Bienvenue dans TWT Deploy</h2>
 
   <p style="text-align:center;">
     <?= View::e(Term::format('Cet outil installe et gère des systèmes d’exploitation sur vos {many}')) ?>

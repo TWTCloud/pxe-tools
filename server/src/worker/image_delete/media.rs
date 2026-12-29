@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Le retrait d’un média importé. Renommer son dossier est la décision : avant, rien n’a changé ;
 //! après, une reprise n’a plus qu’à finir le nettoyage.
@@ -164,7 +164,7 @@ impl Place<'_> {
         exists(&self.staged())
     }
 
-    /// Le dossier existe et PXE Tools l’a lui-même préparé : tout autre dossier est une erreur.
+    /// Le dossier existe et TWT Deploy l’a lui-même préparé : tout autre dossier est une erreur.
     fn owned(&self, media: &MediaKey) -> io::Result<bool> {
         let folder = self.folder();
         if !exists(&folder)? {
@@ -176,7 +176,7 @@ impl Place<'_> {
                 .is_ok_and(|info| info.is_file() && info.uid() == self.owner)
         });
         if !marked {
-            return Err(storage::invalid("Dossier non préparé par PXE Tools"));
+            return Err(storage::invalid("Dossier non préparé par TWT Deploy"));
         }
         Ok(true)
     }

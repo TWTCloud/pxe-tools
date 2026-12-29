@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Build the experimental RPM of Enterprise Linux 10 and Fedora without publishing it.
 
 The payload is the guided Debian one: only the metadata, the scriptlets and the
@@ -96,7 +96,7 @@ def main():
     if '-' in args.version:
         parser.error('an RPM version cannot contain "-"')
     os.umask(0o022)
-    native.build(args.destination, args.version, package_name='pxe-tools', architecture=args.architecture,
+    native.build(args.destination, args.version, package_name='twt-deploy', architecture=args.architecture,
                  rust_binary=args.rust_binary, rust_guided=True, rust_notices=args.rust_notices,
                  windows_helper=args.windows_helper, pack=rpm_packer(args.version, args.architecture))
     print('Experimental RPM built:', args.destination)

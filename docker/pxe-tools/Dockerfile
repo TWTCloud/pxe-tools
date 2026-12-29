@@ -99,7 +99,7 @@ RUN set -eu; \
     && rm /tmp/s6-overlay-*.tar.xz
 
 # Licences et notices des composants redistribués avec cette image.
-COPY COPYING COPYING.LESSER THIRD-PARTY.md /usr/share/doc/pxe-tools/
+COPY LICENSE LICENSE_ADDITIONAL_TERMS THIRD-PARTY.md /usr/share/doc/pxe-tools/
 COPY third_party/licenses/ /usr/share/doc/pxe-tools/licenses/
 
 # s6-overlay env :
@@ -272,3 +272,6 @@ COPY --from=server-runtime-files /runtime/ /
 EXPOSE 443
 
 FROM guided AS default
+ARG PXE_SOURCE_COMMIT=
+ENV PXE_SOURCE_COMMIT=$PXE_SOURCE_COMMIT
+LABEL org.opencontainers.image.licenses="AGPL-3.0-only"

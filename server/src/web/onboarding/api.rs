@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! What the setup screens of the React console read and write once the first account exists. The
 //! checks and the drafts are those of the wizard pages.
@@ -339,7 +339,7 @@ fn complete(path: &Path, shown: &str) -> Result<Reply, ErrorBox> {
     }
     let refused = |code, message| Ok(error(StatusCode::CONFLICT, code, message, None));
     let Some(plan) = draft(&tx)? else {
-        return refused("network", "Choisissez d’abord comment utiliser PXE Tools.");
+        return refused("network", "Choisissez d’abord comment utiliser TWT Deploy.");
     };
     let options = options::Options::current(&tx)?;
     if shown != revision(&plan, &options)? {

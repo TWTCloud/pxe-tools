@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Explicit, profile-constrained Ansible requests for the existing worker.
 
 Profiles and their playbooks are trusted administrator-provided code. The web

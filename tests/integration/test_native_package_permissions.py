@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Package modes do not inherit writable sources or the builder's umask."""
 import io
 import os
@@ -44,8 +44,10 @@ def main():
                 ('ansible', 'packaging/native/build-local-ansible-package.py', ['--release']),
             ):
                 package = work/f'{name}-{mask:03o}.deb'
+                cutoff = (ROOT / 'packaging/ci/apt-exchange-version.txt').read_text().strip()
+                version = '0.1.0~modefixture' if name == 'base' else cutoff + '+modefixture'
                 subprocess.run(['python3', str(source/script), str(package),
-                                '--version', '0.1.0~modefixture', *options], check=True,
+                                '--version', version, *options], check=True,
                                stdout=subprocess.DEVNULL, umask=mask)
                 if name == 'base':
                     extracted = work/f'extracted-{mask:03o}'

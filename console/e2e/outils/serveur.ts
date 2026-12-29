@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Démarre le vrai serveur Rust, console activée, sur une base jetable remplie par `tools/ui-audit/seed.py`.
  * Tout vit dans un dossier temporaire et n’écoute que sur la boucle locale ; aucun service n’exécute les

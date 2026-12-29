@@ -104,7 +104,7 @@ function FenetreCarte({ c, principale: depart, groupePrincipal, reference, demar
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <Checkbox label="C’est la carte principale, celle qui porte la route par défaut" checked={principale} disabled={depart} onCheckedChange={(x) => setPrincipale(Boolean(x))} />
-          {principale && v.mac && demarrage && v.mac !== demarrage && <p className="m-0 text-sm text-pretty text-kumo-subtle">L’installation passe toujours par la carte de démarrage PXE : ajoutez-la en DHCP si celle-ci ne joint pas PXE Tools.</p>}
+          {principale && v.mac && demarrage && v.mac !== demarrage && <p className="m-0 text-sm text-pretty text-kumo-subtle">L’installation passe toujours par la carte de démarrage PXE : ajoutez-la en DHCP si celle-ci ne joint pas TWT Deploy.</p>}
           {proposees.length > 0
             ? <Select label="Carte" className="w-full" value={v.mac} onValueChange={(x) => changer({ mac: String(x) })} items={{ "": principale ? "Celle qui a démarré par le réseau" : "À choisir", ...Object.fromEntries(proposees) }} {...(erreurMac ? { error: erreurMac } : { description: "Les cartes de l’appareil de référence." })} />
             : <Input label={principale ? "Adresse MAC (facultatif)" : "Adresse MAC"} className="font-mono" placeholder="02:00:00:00:00:01" value={v.mac} onChange={(e) => changer({ mac: e.target.value.trim().toLowerCase() })} spellCheck={false} {...(erreurMac ? { error: erreurMac, "aria-invalid": true } : { description: aideMac })} />}

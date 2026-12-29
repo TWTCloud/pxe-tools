@@ -28,7 +28,7 @@ export function BanniereWindows({ a, affectation: w, maintenant = Date.now() }: 
     );
   }
   if (w.applied)
-    return <Banner className={EMPILEE} icon={<DownloadSimpleIcon size={18} />} title={`${w.label} est copié sur le disque`} description={`Le redémarrage sur le disque est demandé. PXE Tools attend le premier démarrage de Windows. ${reglages}`} />;
+    return <Banner className={EMPILEE} icon={<DownloadSimpleIcon size={18} />} title={`${w.label} est copié sur le disque`} description={`Le redémarrage sur le disque est demandé. TWT Deploy attend le premier démarrage de Windows. ${reglages}`} />;
   if (depasse)
     return (
       <Banner className={EMPILEE} variant="alert" title={`${w.label} n’a pas été installé à temps`}

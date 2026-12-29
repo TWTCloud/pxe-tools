@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Comptes, droits des groupes, jetons et mot de passe pour la nouvelle console. Les règles sont
 //! celles des pages HTML.

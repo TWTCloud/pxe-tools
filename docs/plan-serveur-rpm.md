@@ -1,7 +1,7 @@
-# Serveur PXE Tools sur AlmaLinux, Rocky Linux et Fedora
+# Serveur TWT Deploy sur AlmaLinux, Rocky Linux et Fedora
 
 Plan validé le 25 décembre 2026 sur `main` (`3dc4dcf`). Il s'agit du système qui
-héberge PXE Tools, pas des systèmes installés sur les clients.
+héberge TWT Deploy, pas des systèmes installés sur les clients.
 
 ## Décisions
 
@@ -87,7 +87,7 @@ Hat avec les modules Debian, signé par le MOK, chargé par le shim Debian.
 | --- | --- |
 | `/usr/lib/PXELINUX/`, `/usr/lib/syslinux/modules/bios/` | `/tftpboot/` ; sinon le démarrage BIOS est cassé sans erreur bloquante |
 | `/usr/lib/ipxe/` | `/usr/share/ipxe/` ; `ipxe.lkrn` n'existe que sur Fedora 44 (entrée iPXE facultative) |
-| `/usr/bin/ss` (`pxe-tools setup`), `/usr/bin/ip` (console) | `/usr/sbin/ss` et `/usr/sbin/ip` sur EL10, inchangés sur Fedora |
+| `/usr/bin/ss` (`twt-deploy setup`), `/usr/bin/ip` (console) | `/usr/sbin/ss` et `/usr/sbin/ip` sur EL10, inchangés sur Fedora |
 | `/usr/share/keyrings/debian-archive-keyring.gpg` | inchangé avec `debian-keyring` |
 | `/usr/lib/grub/<arch>-efi` | inchangé |
 | `dpkg --print-architecture`, `dpkg-deb` (Proxmox) | inchangés, `dpkg` devient une dépendance |
@@ -109,7 +109,7 @@ Hat avec les modules Debian, signé par le MOK, chargé par le shim Debian.
 
 `firewalld` est actif par défaut sur une installation serveur. Ports à ouvrir :
 TCP 80 et 443 (ou le port choisi), UDP 67, 69 et 4011. Le paquet livre un service
-`firewalld` « pxe-tools » sans l'activer. `pxe-tools setup` affiche la commande,
+`firewalld` « pxe-tools » sans l'activer. `twt-deploy setup` affiche la commande,
 car sans le port 443 l'assistant reste inaccessible. Le paquet recharge `firewalld`
 à l'installation : sans cela, le service livré lui reste inconnu et la commande
 affichée échoue.
@@ -119,7 +119,7 @@ affichée échoue.
 Actif en mode `enforcing` par défaut, sans équivalent sur Debian. À prévoir :
 
 - `dnsmasq` est confiné et doit lire sa configuration générée et la racine TFTP,
-  puis écrire son journal, tous dans des chemins propres à PXE Tools ;
+  puis écrire son journal, tous dans des chemins propres à TWT Deploy ;
 - le script de suivi DHCP et TFTP est lancé depuis ce domaine ;
 - le binaire Rust sous `/usr/lib/pxe-tools` demande un contexte exécutable ;
 - les fichiers déplacés vers la racine TFTP gardent leur ancien contexte.
@@ -147,7 +147,7 @@ et doivent devenir neutres.
 
 Elle est entièrement écrite pour APT (`apt_updates.rs`, `apt-console-update.py`,
 écrans de mise à jour et de démarrage, liste des paquets système). Première
-version : désactivée sur RPM, la console affiche `sudo dnf upgrade pxe-tools` et ne
+version : désactivée sur RPM, la console affiche `sudo dnf upgrade twt-deploy` et ne
 montre plus la liste APT. Un équivalent DNF est un chantier distinct, d'une taille
 comparable à l'assistant APT actuel (environ 500 lignes).
 
@@ -186,16 +186,17 @@ C'est la part la plus sensible : elle partage la clé et le Worker du dépôt AP
   et signe `repomd.xml`. Il tourne dans AlmaLinux 10, sans réseau.
 - `packaging/ci/rpm_channel.py` vérifie, récupère et assemble les canaux. Le fichier
   `.repo` impose `gpgcheck=1` et `repo_gpgcheck=1`.
-- Un RPM est signé une seule fois, à son entrée dans Test. Stable reprend ces mêmes
-  octets et ne signe que son propre index, qui porte le nom du canal.
+- Test signe ses RPM et son index avec sa propre sous-clé. Stable récupère les RPM
+  authentifiés par l’index Test, les signe à nouveau avec la sous-clé Stable puis
+  signe son index. Le contenu applicatif publié provient du paquet vérifié dans Test.
 - Chaque canal garde ses huit dernières versions, soit environ 160 Mo.
-- Pas de nouvelle infrastructure : même Worker, même clé (RSA 4096).
+- Les deux canaux utilisent le même Worker et les sous-clés des canaux APT correspondants.
 
 | Adresse sous `https://packages.pxetools.com/rpm/` | Contenu |
 | --- | --- |
 | `el10/pxe-tools.repo`, `el10/pxe-tools-test.repo` | Configuration DNF de Stable et de Test |
 | `el10/stable/`, `el10/test/` | Un dépôt par architecture : `x86_64` et `aarch64` |
-| `RPM-GPG-KEY-pxe-tools` | Clé publique au format que `rpm` importe |
+| `RPM-GPG-KEY-twt-deploy-stable`, `RPM-GPG-KEY-twt-deploy-test` | Certificats publics propres à chaque dépôt |
 
 Un déploiement remplace tous les fichiers du Worker. Les publications APT recopient
 donc les canaux DNF déjà publics, après contrôle de leur signature. Tant que rien
@@ -252,8 +253,8 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
   pièces APT, avec le compte `www-data` (`sysusers.d`) et le service `firewalld`.
 - [x] Scriptlets : initialisation d'une instance neuve, instantané avant mise à
   niveau, données conservées à la suppression.
-- [x] `pxe-tools setup` affiche les commandes `firewalld` sans rien ouvrir.
-- [x] Console : `sudo dnf upgrade pxe-tools`, messages sans « dans Debian », `ip`
+- [x] `twt-deploy setup` affiche les commandes `firewalld` sans rien ouvrir.
+- [x] Console : `sudo dnf upgrade twt-deploy`, messages sans « dans Debian », `ip`
   sous `/usr/sbin`.
 - [x] Entrée iPXE du menu BIOS masquée (pas d'`ipxe.lkrn`).
 - [x] CI : construction dans AlmaLinux 10, installation, mise à niveau et
@@ -272,7 +273,7 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 - [x] Client UEFI Secure Boot, clé de l'instance inscrite avec MokManager, Debian 13
   installé jusqu'à la connexion.
 
-Ces deux clients sont des VM Hyper-V, avec PXE Tools comme serveur DHCP. Restent à
+Ces deux clients sont des VM Hyper-V, avec TWT Deploy comme serveur DHCP. Restent à
 essayer : une machine physique, un client derrière le DHCP d'un routeur (mode proxy)
 et la lecture des éditions sur une vraie ISO Windows.
 
@@ -280,7 +281,7 @@ et la lecture des éditions sur une vraie ISO Windows.
 
 - [x] Dépôt signé, amd64 et arm64, avec ses deux fichiers `.repo`.
 - [x] CI dans AlmaLinux 10, sur les deux architectures, avec une clé jetable :
-  installation, mise à niveau, promotion des mêmes octets, refus d'un paquet altéré,
+  installation, mise à niveau, promotion du même contenu applicatif, refus d'un paquet altéré,
   d'un index altéré, d'un index sans signature et d'un paquet non signé
   (`tests/integration/test_el10_repository.sh`).
 - [x] Workflow **Publish DNF channel** (`rpm-channel.yml`), inactif.
@@ -319,7 +320,7 @@ le 25 décembre 2026 dans les métadonnées des paquets.
 - [ ] Téléchargement d'une image par `wget2`, avec sa progression.
 - [ ] Journal de `dnsmasq` 2.92 et 2.93 lu par le suivi.
 - [ ] Clients BIOS et UEFI Secure Boot installés jusqu'à la connexion.
-- [ ] Mise à niveau du système de Fedora 44 vers 45 avec PXE Tools installé.
+- [ ] Mise à niveau du système de Fedora 44 vers 45 avec TWT Deploy installé.
 
 Reste à décider avant une publication : l'adresse du dépôt pour Fedora. Le fichier
 `.repo` actuel se nomme « Enterprise Linux 10 », mais ses paquets conviennent.
@@ -334,14 +335,13 @@ ensuite à la main, par William, sur `main`.
 
 1. **Accord.** L'activation signe avec la clé de production et publie. Elle demande un
    accord explicite, comme la première promotion dans Stable.
-2. **Clé et secrets.** Rien à créer : l'environnement `prod` porte déjà
-   `APT_SIGNING_KEY`, `APT_SIGNING_PASSPHRASE`, `PACKAGES_PXETOOLS_COM` et
-   `CLOUDFLARE_ACCOUNT_ID`. Une clé propre au RPM demanderait deux secrets de plus et
-   de nouvelles empreintes dans `rpm_channel.py` et `rpm-channel.yml`.
+2. **Clés et secrets.** Configurez pour chaque canal les mêmes secrets que pour
+   [APT](../packaging/ci/README.md#clés-de-signature), avec
+   `PACKAGES_PXETOOLS_COM` et `CLOUDFLARE_ACCOUNT_ID`.
 3. **Ouvrir la publication :**
 
    ```bash
-   gh variable set RPM_CHANNEL --body true --repo TWTCloud/pxe-tools
+   gh variable set RPM_CHANNEL --body true --repo TWTCloud/twt-deploy
    ```
 
 4. **Publier dans Test** une version qu'APT Test sert encore (les huit dernières). Le
@@ -349,16 +349,16 @@ ensuite à la main, par William, sur `main`.
    la CI EL10, signe puis déploie :
 
    ```bash
-   gh workflow run rpm-channel.yml --repo TWTCloud/pxe-tools -f channel=test -f version=VERSION
+   gh workflow run rpm-channel.yml --repo TWTCloud/twt-deploy -f channel=test -f version=VERSION
    ```
 
 5. **Essayer** sur une machine AlmaLinux ou Rocky 10 neuve. À l'import de la clé, DNF
-   affiche son empreinte : `17410C3B457E574257281551CFC35C536A61C3CF`.
+   affiche l’empreinte à comparer à celle de la [clé principale Test](../packaging/ci/keys/test/primary.txt).
 
    ```bash
    sudo dnf install epel-release
    sudo curl -fsSLo /etc/yum.repos.d/pxe-tools-test.repo https://packages.pxetools.com/rpm/el10/pxe-tools-test.repo
-   sudo dnf install pxe-tools
+   sudo dnf install twt-deploy
    ```
 
 6. **Promouvoir dans Stable** avec `-f channel=stable`. Stable n'accepte qu'une version

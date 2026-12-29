@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Verify a staged Debian 13 (trixie) netboot set against a trusted InRelease.
 
 This checks local files only. The archive keyring must come from a separately

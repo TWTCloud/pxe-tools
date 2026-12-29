@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Le `test` de cette suite : un serveur par processus, une session ouverte, et une page surveillée. */
 import { test as base, expect, type Page } from "@playwright/test";
 import { CODE, COMPTE, demarrer, type Serveur } from "./serveur.ts";

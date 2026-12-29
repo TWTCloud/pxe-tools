@@ -29,12 +29,12 @@ export function Usage({ configuration, reprise }: { configuration: Configuration
   };
 
   return (
-    <Carte titre="Que voulez-vous faire avec PXE Tools ?">
+    <Carte titre="Que voulez-vous faire avec TWT Deploy ?">
       {echec ? <Banner role="alert" className="mb-5" variant="error" title="Votre choix n’a pas été enregistré" description={echec} />
-        : reprise && <Banner className="mb-5" title="Vous reprenez où vous en étiez" description="Votre compte est créé. Il reste à dire à PXE Tools comment travailler." />}
+        : reprise && <Banner className="mb-5" title="Vous reprenez où vous en étiez" description="Votre compte est créé. Il reste à dire à TWT Deploy comment travailler." />}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         <Choix icone={<NetworkIcon size={18} />} titre="Installer des appareils par le réseau" texte="Ordinateurs et serveurs branchés au même réseau que ce serveur." choisi={role !== undefined && role !== "console"} bloque={envoi} surClic={() => window.location.assign(RESEAU)} />
-        <Choix icone={<EyeIcon size={18} />} titre="Découvrir la console d’abord" texte="PXE Tools ne touche pas au réseau tant que vous ne l’activez pas." choisi={role === "console"} bloque={envoi} surClic={decouvrir} />
+        <Choix icone={<EyeIcon size={18} />} titre="Découvrir la console d’abord" texte="TWT Deploy ne touche pas au réseau tant que vous ne l’activez pas." choisi={role === "console"} bloque={envoi} surClic={decouvrir} />
       </ul>
     </Carte>
   );

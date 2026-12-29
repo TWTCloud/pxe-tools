@@ -18,8 +18,9 @@ test("les_liens_du_menu_mon_compte_le_ferment", () => {
 
 test("la_console_et_les_parcours_d_entree_portent_la_mention", () => {
   const mention = 'href="https://www.twtcloud.com" target="_blank" rel="noopener noreferrer">Propulsé par TWT Cloud</a>';
-  const pied = renderToStaticMarkup(<PiedDePage version="0.1.0 bêta 71" />);
-  expect(pied).toContain("PXE Tools 0.1.0 bêta 71");
+  const pied = renderToStaticMarkup(<PiedDePage version="0.1.0 bêta 71" code="https://example.test/source" />);
+  expect(pied).toContain('href="https://example.test/source" target="_blank" rel="noopener noreferrer">Code source</a>');
+  expect(pied).toContain("TWT Deploy 0.1.0 bêta 71");
   expect(pied).toContain(mention);
   expect(renderToStaticMarkup(<Cadrage titre="Connexion">…</Cadrage>)).toContain(mention);
 });

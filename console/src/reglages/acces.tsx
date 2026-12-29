@@ -49,13 +49,13 @@ export function texteCertificat({ certificate, acme }: CertificatConsole): strin
   const noms = certificate.names.length ? ` Pour ${certificate.names.join(", ")}.` : "";
   const avancement =
     acme.progress === "issuing" ? " Demande de certificat en cours."
-    : acme.progress === "failed" ? " La dernière demande a échoué : vérifiez l’accès à l’autorité et au port 80. PXE Tools réessaiera."
+    : acme.progress === "failed" ? " La dernière demande a échoué : vérifiez l’accès à l’autorité et au port 80. TWT Deploy réessaiera."
     : acme.progress === "waiting" ? " Demande de certificat en attente."
     : "";
   const actif =
     certificate.kind === "imported" ? "Certificat importé. Pensez à le renouveler avant son expiration."
     : certificate.kind === "acme" ? `Renouvelé automatiquement${certificate.expires ? `, expire le ${certificate.expires}` : ""}.`
-    : "Créé par PXE Tools. Le navigateur affiche un avertissement la première fois.";
+    : "Créé par TWT Deploy. Le navigateur affiche un avertissement la première fois.";
   return `${actif}${noms}${avancement}`;
 }
 
@@ -110,11 +110,11 @@ export function Remplacer({ etat, fermer }: { etat: CertificatConsole; fermer: (
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <Radio.Group legend="D’où vient le certificat ?" value={origine} onValueChange={(v) => setOrigine(v as Origine)}>
-            {!acme.managed_by_service && <Radio.Item value="production" label="Let’s Encrypt, gratuit et renouvelé tout seul" />}
+            {!acme.managed_by_service && <Radio.Item value="production" label="Let’s Encrypt, avec renouvellement automatique" />}
             {!acme.managed_by_service && <Radio.Item value="staging" label="Let’s Encrypt, certificat d’essai" />}
             {!acme.managed_by_service && <Radio.Item value="private" label="L’autorité de mon entreprise (ACME)" />}
             <Radio.Item value="file" label="J’ai déjà un certificat" />
-            {!acme.managed_by_service && <Radio.Item value="off" label="Aucune autorité : garder le certificat créé par PXE Tools" />}
+            {!acme.managed_by_service && <Radio.Item value="off" label="Aucune autorité : garder le certificat créé par TWT Deploy" />}
           </Radio.Group>
           {acme.managed_by_service && <p className="m-0 text-sm text-pretty text-kumo-subtle">La demande à une autorité est réglée dans la configuration du service.</p>}
           {origine === "file" && (

@@ -13,7 +13,7 @@ Une instance créée avant l'enregistrement de provenance peut posséder un
 journal Ansible vide (`format: 2`, `directories: {}`, sans `base_phase`). Ce
 journal ne prouve pas la création des répertoires existants. Le désinstallateur
 continue à refuser ce cas par défaut ; `--allow-legacy` propose un aperçu
-distinct, limité à ce journal vide exact et aux chemins PXE Tools connus. Les
+distinct, limité à ce journal vide exact et aux chemins TWT Deploy connus. Les
 journaux incomplets d'autres formes restent refusés.
 
 L'aperçu indique les répertoires proposés, les ressources conservées et une
@@ -22,7 +22,7 @@ empreinte du plan. Après examen et consentement explicite de l'administrateur,
 mêmes identités de répertoires et les mêmes exclusions sont toujours présentes.
 Le lanceur du site transmet cette empreinte après confirmation interactive.
 Ces identités constituent une photographie approuvée, pas une affirmation que
-PXE Tools a créé les répertoires. Le contrôle exige `statx` avec date de
+TWT Deploy a créé les répertoires. Le contrôle exige `statx` avec date de
 création, `openat2`, un système de fichiers approprié et refuse liens,
 montages, chemins modifiés, opérations en cours ou compte Ansible partagé.
 

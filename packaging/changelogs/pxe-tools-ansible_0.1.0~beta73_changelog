@@ -1,0 +1,10 @@
+pxe-tools-ansible (0.1.0~beta73) stable; urgency=high
+
+  * Renforcer la séparation entre le module et le serveur, et étendre
+    l’approbation des sources aux variables supplémentaires.
+  * Transmettre les variables de l’appareil lors de la relance d’un playbook,
+    et limiter la durée d’un playbook lancé après une installation.
+  * Indiquer la commande d’arrêt du worker lorsqu’un retrait du module est
+    refusé.
+
+ -- PXE Tools <security@pxetools.com>  Mon, 28 Dec 2026 12:10:00 +0100

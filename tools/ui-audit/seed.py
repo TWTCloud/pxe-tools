@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
-"""Crée un dossier SQLite jetable pour l’audit de la console PXE Tools."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Crée un dossier SQLite jetable pour l’audit de la console TWT Deploy."""
 
 import argparse
 from contextlib import closing

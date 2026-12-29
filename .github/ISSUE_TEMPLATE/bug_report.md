@@ -3,12 +3,12 @@ name: Bug report / Rapport de bug
 about: Report a reproducible problem / Signaler un problème reproductible
 ---
 
-For a vulnerability, use [private reporting](https://github.com/TWTCloud/pxe-tools/security/advisories/new).
-Pour une vulnérabilité, utilisez le [signalement privé](https://github.com/TWTCloud/pxe-tools/security/advisories/new).
+For a vulnerability, use [private reporting](https://github.com/TWTCloud/twt-deploy/security/advisories/new).
+Pour une vulnérabilité, utilisez le [signalement privé](https://github.com/TWTCloud/twt-deploy/security/advisories/new).
 
 ## Environment / Environnement
 
-- PXE Tools version / Version de PXE Tools
+- TWT Deploy version / Version de TWT Deploy
 - Installation (APT or Docker / APT ou Docker)
 - Server OS and architecture / Système et architecture du serveur
 - Client firmware and architecture, if applicable / Firmware et architecture du client, le cas échéant

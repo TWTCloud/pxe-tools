@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Full BIOS Debian install through the appliance on a closed virtual bridge.
 
 Only a fresh qcow2 disk is attached. A separately connected fixture mirror

@@ -86,7 +86,7 @@ export function MenuDemarrage() {
           <Ligne titre="Chargeur de démarrage UEFI" texte="À reconstruire seulement si des appareils UEFI ne démarrent plus.">
             <Button size="sm" variant="secondary" onClick={() => void executer(source.reconstruireChargeur(), "Demande enregistrée", SUIVI)}>Reconstruire</Button>
           </Ligne>
-          <Ligne titre="Clé Secure Boot" texte="Secure Boot vérifie que le système démarré est de confiance. Cette clé prouve que PXE Tools l’est.">
+          <Ligne titre="Clé Secure Boot" texte="Secure Boot vérifie que le système démarré est de confiance. Cette clé prouve que TWT Deploy l’est.">
             <Button size="sm" variant="secondary-destructive" onClick={() => setCle(true)}>Renouveler…</Button>
           </Ligne>
           <Confirmation ouvert={cle} fermer={() => setCle(false)} danger titre="Renouveler la clé Secure Boot ?" action="Renouveler la clé" surAction={() => source.renouvelerCle().then(() => annoncer("Demande enregistrée", SUIVI))}
@@ -126,11 +126,11 @@ export function Danger() {
       <Ligne titre="Effacer l’inventaire" texte="Oublie tous les appareils et leur historique. Vos comptes, réglages et modèles sont conservés.">
         <Button size="sm" variant="secondary-destructive" onClick={() => ouvrir("inventaire")}>Effacer l’inventaire…</Button>
       </Ligne>
-      <Ligne titre="Réinitialiser PXE Tools" texte="Efface tout : appareils, systèmes, modèles, comptes, réglages et clé Secure Boot.">
+      <Ligne titre="Réinitialiser TWT Deploy" texte="Efface tout : appareils, systèmes, modèles, comptes, réglages et clé Secure Boot.">
         <Button size="sm" variant="secondary-destructive" onClick={() => ouvrir("tout")}>Réinitialiser…</Button>
       </Ligne>
       <Confirmation ouvert={fenetre !== null} fermer={() => setFenetre(null)} danger bloque={saisie !== MOT} surAction={confirmer}
-        titre={tout ? "Réinitialiser PXE Tools ?" : "Effacer l’inventaire ?"} action={tout ? "Tout réinitialiser" : "Effacer l’inventaire"}
+        titre={tout ? "Réinitialiser TWT Deploy ?" : "Effacer l’inventaire ?"} action={tout ? "Tout réinitialiser" : "Effacer l’inventaire"}
         texte={tout ? "Tout sera perdu, y compris votre compte, et le démarrage par le réseau sera coupé. Gardez le code de configuration sous la main : il sert à recréer un compte." : "Les appareils et leur historique seront oubliés. Ils réapparaîtront un par un s’ils démarrent à nouveau par le réseau."}>
         <ChampConfirmation mot={MOT} valeur={saisie} surSaisie={setSaisie} />
       </Confirmation>

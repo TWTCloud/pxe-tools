@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 
 adopt_database() {
     run_as_web /usr/lib/pxe-tools/pxe-tools-server --adopt-existing-sqlite "$DB_CONF" "$DETECTED_DB"

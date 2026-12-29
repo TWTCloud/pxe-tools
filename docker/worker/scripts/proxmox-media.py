@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Prepare verified upstream Proxmox VE media with the vendor's assistant."""
 
 from contextlib import ExitStack

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Extract distribution SBAT matching the installed GRUB modules."""
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import sys
 
 SIGNED_GRUB = Path('/usr/lib/grub/x86_64-efi-signed/grubnetx64.efi.signed')
 BASE_HELPER = Path(__file__).resolve().with_name('host-base.sh')
+NX_COMPAT = 0x0100
 
 
 def grub_distribution(os_release):
@@ -30,13 +31,40 @@ def matching_sbat(rows, distro, module_version):
         len(row) >= 5 and row[0] == vendor and row[4] == module_version for row in rows)
 
 
+def pe_header(data):
+    if not 64 <= len(data) <= 16 * 1024 * 1024 or data[:2] != b'MZ':
+        raise ValueError('invalid GRUB EFI image')
+    pe = struct.unpack_from('<I', data, 0x3c)[0]
+    if pe + 24 > len(data) or data[pe:pe + 4] != b'PE\0\0':
+        raise ValueError('invalid PE header')
+    return pe
+
+
+def dll_characteristics_offset(data):
+    pe = pe_header(data)
+    size = struct.unpack_from('<H', data, pe + 20)[0]
+    optional = pe + 24
+    if size < 72 or optional + size > len(data) or struct.unpack_from('<H', data, optional)[0] != 0x20b:
+        raise ValueError('invalid PE32+ optional header')
+    return optional + 70
+
+
+def match_nx_compat(unsigned_efi, signed_efi):
+    image = bytearray(unsigned_efi.read_bytes())
+    reference = signed_efi.read_bytes()
+    offset = dll_characteristics_offset(image)
+    flags = struct.unpack_from('<H', image, offset)[0]
+    ref_flags = struct.unpack_from('<H', reference, dll_characteristics_offset(reference))[0]
+    # The assembler can advertise NX support that the modules do not have.
+    adjusted = (flags & ~NX_COMPAT) | (ref_flags & NX_COMPAT)
+    if adjusted != flags:
+        struct.pack_into('<H', image, offset, adjusted)
+        unsigned_efi.write_bytes(image)
+
+
 def main(signed_efi: Path | None = None, module_version: str | None = None) -> None:
     data = (signed_efi if signed_efi is not None else SIGNED_GRUB).read_bytes()
-    if len(data) > 16 * 1024 * 1024 or data[:2] != b'MZ':
-        raise ValueError('invalid signed GRUB image')
-    pe = struct.unpack_from('<I', data, 0x3c)[0]
-    if data[pe:pe + 4] != b'PE\0\0':
-        raise ValueError('invalid PE header')
+    pe = pe_header(data)
     count = struct.unpack_from('<H', data, pe + 6)[0]
     table = pe + 24 + struct.unpack_from('<H', data, pe + 20)[0]
     if count > 96 or table + 40 * count > len(data):
@@ -68,11 +96,18 @@ def main(signed_efi: Path | None = None, module_version: str | None = None) -> N
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--signed-efi', type=Path)
-    parser.add_argument('--module-version')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--module-version')
+    mode.add_argument('--match-nx-compat', type=Path, metavar='UNSIGNED_EFI')
     args = parser.parse_args()
-    if (args.signed_efi is None) != (args.module_version is None):
-        parser.error('--signed-efi and --module-version must be supplied together')
+    if bool(args.signed_efi) != bool(args.module_version is not None or args.match_nx_compat):
+        parser.error('--signed-efi requires --module-version or --match-nx-compat')
     try:
-        main(args.signed_efi, args.module_version)
+        if args.match_nx_compat is not None:
+            match_nx_compat(args.match_nx_compat, args.signed_efi)
+        else:
+            main(args.signed_efi, args.module_version)
     except (OSError, ValueError, UnicodeError, struct.error, subprocess.CalledProcessError) as exc:
+        if args.match_nx_compat is not None:
+            raise SystemExit(f'Impossible d’aligner le chargeur GRUB sur le fichier Debian signé : {exc}')
         raise SystemExit(f'Cannot obtain matching distribution GRUB SBAT metadata: {exc}')

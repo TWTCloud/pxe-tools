@@ -24,7 +24,7 @@ export function Cadrage({ titre, sousTitre, etapes, pied, children, fermer, outi
   const nom = (
     <>
       <img src={marque} alt="" className="size-6" />
-      <span className="text-[15px] font-semibold tracking-[-0.01em]">PXE Tools</span>
+      <span className="text-[15px] font-semibold tracking-[-0.01em]">TWT Deploy</span>
     </>
   );
   return (

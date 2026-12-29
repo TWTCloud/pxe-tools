@@ -1,6 +1,6 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
-//! Les serveurs que PXE Tools n’a pas installés et qu’il configure par Ansible.
+//! Les serveurs que TWT Deploy n’a pas installés et qu’il configure par Ansible.
 //!
 //! Chaque opération reçoit son auteur et ne dépend d’aucune interface : la commande locale
 //! (`cli`) et le point HTTPS qui reçoit une empreinte appellent les mêmes fonctions. Le worker

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{access, oidc::SignIn, plain, setup::redirect, single, ui, ErrorBox, Reply};
 use hyper::{
@@ -457,7 +457,7 @@ pub(super) fn login_page(
     let mut form = String::from(if providers {
         "<p>Connectez-vous avec votre fournisseur d’identité.</p>"
     } else {
-        "<p>Utilisez votre compte PXE Tools.</p>"
+        "<p>Utilisez votre compte TWT Deploy.</p>"
     });
     if let Some(warning) = warning {
         form.push_str(if status == StatusCode::OK {

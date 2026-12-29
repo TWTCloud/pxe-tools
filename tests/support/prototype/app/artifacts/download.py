@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Fetch Debian 13 amd64 netboot files privately, then verify and publish them.
 
 This does not activate a boot configuration or start a service. Trust in the

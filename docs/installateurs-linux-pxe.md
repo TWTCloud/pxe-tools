@@ -1,18 +1,18 @@
-# Installateurs Linux dans PXE Tools
+# Installateurs Linux dans TWT Deploy
 
 Dans l’assistant, sélectionnez une image Debian pour la découverte et le
 secours. Ubuntu Server, CentOS Stream, Fedora Server, AlmaLinux et Rocky Linux
 peuvent être préparés en parallèle. Les images supplémentaires apparaissent
 dans le menu **Installateurs Linux** après leur téléchargement.
 
-Ubuntu utilise l’ISO officielle et Autoinstall. PXE Tools vérifie la signature et
+Ubuntu utilise l’ISO officielle et Autoinstall. TWT Deploy vérifie la signature et
 l’empreinte de cette ISO, puis signe le noyau. Les distributions RPM utilisent
-le noyau et l’initrd de l’arbre d’installation officiel. PXE Tools vérifie les
+le noyau et l’initrd de l’arbre d’installation officiel. TWT Deploy vérifie les
 empreintes de ces deux fichiers dans le `.treeinfo` publié en HTTPS par le
 miroir, puis signe le noyau avec la clé Secure Boot du serveur. L’installateur
 récupère le reste depuis ce miroir. L’actualisation du catalogue prépare de
 nouveau les images RPM lorsque le miroir passe à une nouvelle version mineure, et
-celles des anciennes versions de PXE Tools. Après une régénération de la clé
+celles des anciennes versions de TWT Deploy. Après une régénération de la clé
 Secure Boot, relancez vous-même leur téléchargement.
 
 Pour programmer un Autoinstall ou un Kickstart depuis la console, inventoriez
@@ -25,22 +25,22 @@ disque, une autre taille ou un identifiant.
 
 ## Secure Boot
 
-Le menu PXE reconnaît les noyaux signés par Debian ou par ce serveur. PXE Tools
+Le menu PXE reconnaît les noyaux signés par Debian ou par ce serveur. TWT Deploy
 signe donc avec la clé Secure Boot du serveur les noyaux d’installation d’Ubuntu,
 de Proxmox VE, du DVD RHEL et des distributions RPM, après la vérification de leur
 source. L’appareil doit avoir enrôlé cette clé.
 
 Quand l’inventaire indique que Secure Boot est actif, la programmation refuse une
 image dont le noyau n’est pas signé par ce serveur, avant tout effacement. C’est le
-cas des images d’une ancienne version de PXE Tools et de celles préparées avant une
+cas des images d’une ancienne version de TWT Deploy et de celles préparées avant une
 régénération de la clé :
 
 - Ubuntu et distributions RPM : relancez le téléchargement de l’image ;
-- Proxmox VE : le catalogue affiche « Échec ». Sélectionnez de nouveau l’image. PXE Tools
+- Proxmox VE : le catalogue affiche « Échec ». Sélectionnez de nouveau l’image. TWT Deploy
   signe le noyau déjà préparé. Il télécharge de nouveau l’ISO seulement si elle a été
   préparée pour d’autres réglages, ou par une version qui n’enregistrait pas encore
   l’empreinte de l’ISO ;
-- DVD RHEL : le catalogue affiche « Échec ». Sélectionnez de nouveau le DVD. PXE Tools
+- DVD RHEL : le catalogue affiche « Échec ». Sélectionnez de nouveau le DVD. TWT Deploy
   signe le noyau déjà préparé, sans relire le DVD ni utiliser le jeton ou le fichier
   demandé par le formulaire. Si le DVD est hors catalogue, refaites son import ;
 - dépôt RHEL externe : son noyau vient d’un autre serveur et ne peut pas être signé.
@@ -51,14 +51,14 @@ Sans Secure Boot, ces images restent utilisables telles quelles.
 ## DVD RHEL 9 hors catalogue
 
 Dans **Images → Ajouter des images → Red Hat Enterprise Linux**, ouvrez **Importer un
-DVD RHEL 9 hors catalogue** et indiquez le fichier. PXE Tools lit les empreintes SHA-256
+DVD RHEL 9 hors catalogue** et indiquez le fichier. TWT Deploy lit les empreintes SHA-256
 des DVD RHEL 9 sur la [page de téléchargement de Red Hat](https://developers.redhat.com/products/rhel/download),
 sans compte, et les compare à celle du fichier. Le DVD est préparé et signé seulement si
 son empreinte y figure. Le serveur doit pouvoir joindre `developers.redhat.com` en HTTPS.
 
 Si la page est injoignable ou illisible, ou si Red Hat n’y publie pas cette version
 (9.1 ou 9.5, par exemple), l’import échoue. Recommencez-le en saisissant l’empreinte
-affichée sur le portail Red Hat et en confirmant son origine. PXE Tools vérifie alors
+affichée sur le portail Red Hat et en confirmant son origine. TWT Deploy vérifie alors
 seulement que le fichier correspond à cette empreinte, puis signe son noyau : un appareil
 qui a enrôlé la clé du serveur l’acceptera.
 
@@ -96,7 +96,7 @@ l’index est indisponible ou sa signature invalide, les dernières entrées
 vérifiées restent affichées avec un message. Les médias déjà préparés restent
 utilisables.
 
-PXE Tools prend l’ISO et l’assistant sur `download.proxmox.com`, vérifie leurs
+TWT Deploy prend l’ISO et l’assistant sur `download.proxmox.com`, vérifie leurs
 empreintes, puis prépare le noyau, l’initrd et l’ISO avec `prepare-iso --pxe`.
 La page de suivi indique la progression du téléchargement de l’ISO et
 l’étape en cours jusqu’à l’enregistrement du média.
@@ -115,7 +115,7 @@ Saisissez un nom complet (par exemple `pve01.exemple.fr`), un e-mail et le mot
 de passe de `root`. Ce parcours utilise la configuration réseau reçue via
 DHCP, le format ext4 et les paramètres régionaux France.
 
-PXE Tools fournit le fichier de réponse en HTTPS à l’installateur du client
+TWT Deploy fournit le fichier de réponse en HTTPS à l’installateur du client
 sélectionné. L’ISO préparée référence l’empreinte du certificat TLS du serveur.
 Sélectionnez de nouveau l’ISO et cliquez sur **Télécharger la sélection**
 après un changement de certificat, de port HTTPS ou d’adresse PXE. Le suivi distingue la fin de l’installation et

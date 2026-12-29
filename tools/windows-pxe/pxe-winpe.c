@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: LGPL-3.0-only */
+/* SPDX-License-Identifier: AGPL-3.0-only
+   See LICENSE_ADDITIONAL_TERMS for the copies placed on installed machines. */
 /* WinPE operations that do not require PowerShell or any optional WinPE component. */
 
 #define WIN32_LEAN_AND_MEAN
