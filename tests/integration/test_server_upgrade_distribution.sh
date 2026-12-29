@@ -47,18 +47,22 @@ download() {
 
 case "$variant" in
     apt)
-        # Keep the published release used to exercise the monitor migration.
+        released=0.1.0~beta74
+        # Older channel candidates still need a baseline below their version.
         previous=0.1.0~beta70
-        arch=$(dpkg-deb -f "${PXE_GUIDED_DEB:?}" Architecture)
-        case "$arch" in
-            amd64) digest=f4ab11c7c9fab23b86c4bef46025f6d3fc230445f51ca344c6e1f24af316efd6 ;;
-            arm64) digest=f01cc9ab903dcdd63aa164b4740f21eedff8a2c9795de6afe72129c8c7beb425 ;;
-            *) exit 2 ;;
-        esac
-        old_core="pxe-tools_${previous//\~/-}_$arch.deb"
-        old_module="pxe-tools-ansible_${previous//\~/-}_all.deb"
-        download "$old_core" "$digest"
-        download "$old_module" 3b23ebbf0c39bb0ed30a4f1ad60445e2efd495b78e41ed44e214fb5ac86ca28e
+        if dpkg --compare-versions "${PXE_TEST_APT_VERSION:?}" gt "$released"; then
+            previous=$released
+            cp packaging/ci/keys/test/archive.gpg "$work/test-archive.gpg"
+        else
+            arch=$(dpkg-deb -f "${PXE_GUIDED_DEB:?}" Architecture)
+            case "$arch" in
+                amd64) digest=f4ab11c7c9fab23b86c4bef46025f6d3fc230445f51ca344c6e1f24af316efd6 ;;
+                arm64) digest=f01cc9ab903dcdd63aa164b4740f21eedff8a2c9795de6afe72129c8c7beb425 ;;
+                *) exit 2 ;;
+            esac
+            download "pxe-tools_${previous//\~/-}_$arch.deb" "$digest"
+            download "pxe-tools-ansible_${previous//\~/-}_all.deb" 3b23ebbf0c39bb0ed30a4f1ad60445e2efd495b78e41ed44e214fb5ac86ca28e
+        fi
         cp -- "$PXE_GUIDED_DEB" "$work/server.deb"
         cp -- "${PXE_ARCHIVE_KEYRING_DEB:?}" "$work/keyring.deb"
         cp -- "${PXE_GUIDED_ANSIBLE_DEB:?}" "$work/server-ansible.deb"
@@ -73,10 +77,37 @@ case "$variant" in
             if docker exec "$name" systemctl list-units --no-legend >/dev/null 2>&1; then break; fi
             sleep 1
         done
-        docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "$old_core" "$old_module" "$previous" <<'APT_LEGACY'
+        docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "$previous" "$PXE_TEST_APT_VERSION" <<'APT_LEGACY'
+            fixture=/mnt/pxe-fixture
+            if [[ -f "$fixture/test-archive.gpg" ]]; then
+                printf 'deb [signed-by=%s] https://packages.pxetools.com/apt/ test main\n' \
+                    "$fixture/test-archive.gpg" > /etc/apt/sources.list.d/baseline.list
+            fi
             apt-get update -qq
-            apt-get install -y --no-install-recommends "/mnt/pxe-fixture/$1" "/mnt/pxe-fixture/$2"
-            test "$(dpkg-query -W -f='${Version}' pxe-tools)" = "$3"
+            if [[ -f "$fixture/test-archive.gpg" ]]; then
+                baseline=
+                while read -r version; do
+                    if [[ "$version" =~ ^0\.1\.0~beta[0-9]+$ ]] &&
+                        dpkg --compare-versions "$version" ge "$1" &&
+                        dpkg --compare-versions "$version" lt "$2" &&
+                        dpkg --compare-versions "$version" gt "$baseline"; then
+                        baseline=$version
+                    fi
+                done < <(apt-cache madison twt-deploy | awk '{print $3}')
+                test -n "$baseline"
+                # Keep the published .deb for the interrupted Ubuntu upgrade.
+                cd /var/tmp
+                apt-get download "twt-deploy=$baseline"
+                mv twt-deploy_*.deb baseline.deb
+                apt-get install -y --no-install-recommends ./baseline.deb \
+                    "twt-deploy-archive-keyring=$baseline" "twt-deploy-ansible=$baseline"
+                rm /etc/apt/sources.list.d/baseline.list
+                test "$(dpkg-query -W -f='${Version}' twt-deploy)" = "$baseline"
+                systemctl enable --now pxe-tools-monitor.service
+            else
+                apt-get install -y --no-install-recommends "$fixture"/pxe-tools_*.deb "$fixture"/pxe-tools-ansible_*.deb
+                test "$(dpkg-query -W -f='${Version}' pxe-tools)" = "$1"
+            fi
             systemctl stop pxe-tools-worker.service
             # The direct HTTP release did not ship this unit. Simulate an active
             # monitor and a surviving activation link from an earlier install.
@@ -108,6 +139,9 @@ case "$variant" in
             fi
             systemctl is-failed --quiet "$unit"
 APT_LEGACY
+        if [[ -f "$work/test-archive.gpg" ]]; then
+            previous=$(docker exec "$name" dpkg-query -W -f='${Version}' twt-deploy)
+        fi
         schema=/usr/lib/pxe-tools/app/db/schema.sqlite.sql
         cert=/var/lib/pxe-tools-native/tls/cert.pem
         ;;
@@ -173,19 +207,72 @@ key=$(docker exec "$name" sha256sum /etc/pxe-tools/master.key | cut -d ' ' -f 1)
 fingerprint=$(docker exec "$name" openssl x509 -in "$cert" -noout -fingerprint -sha256)
 
 if [ "$variant" = apt ]; then
-    docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "${PXE_TEST_APT_VERSION:?}" <<'APT_UPGRADE'
+    docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "${PXE_TEST_APT_VERSION:?}" "$previous" <<'APT_UPGRADE'
         set -o pipefail
-        # Pull requests can build the same version string as the released package.
-        # Reinstall so this fixture always runs the candidate binary.
-        apt-get install -y --no-remove --no-install-recommends /mnt/pxe-fixture/keyring.deb /mnt/pxe-fixture/{server,server-ansible,core-transition,module-transition}.deb
+        source /etc/os-release
+        legacy=pxe-tools-rust-monitor.service
+        orphan="/etc/systemd/system/multi-user.target.wants/$legacy"
+        test -L "$orphan"
+        test ! -e "$orphan"
+        home=/var/lib/pxe-tools-native/upgrade
+        backup=
+        options=()
+        if [[ -f /var/tmp/baseline.deb ]]; then
+            systemctl start dbus.socket pxe-tools-worker.service
+            ready=false
+            for _ in {1..60}; do
+                busy=$(sqlite3 -readonly /var/lib/pxe-tools/pxe-tools.sqlite \
+                    "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE status IN ('pending','running'));")
+                if [[ "$busy" == 0 ]] && systemctl is-active --quiet pxe-tools-worker.service; then
+                    ready=true
+                    break
+                fi
+                sleep 1
+            done
+            test "$ready" = true
+            # A reinstallation runs the published preinst and postinst with
+            # an already configured instance, reproducing the half-configured state.
+            if [[ "$ID" = ubuntu && "$1" = '0.1.0~beta75' ]]; then
+                if dpkg -i /var/tmp/baseline.deb > /var/tmp/baseline.log 2>&1; then
+                    exit 1
+                fi
+                cat /var/tmp/baseline.log
+                grep -Fq "could not disable $legacy" /var/tmp/baseline.log
+                test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' twt-deploy)" = "half-configured $2"
+                if systemctl is-active --quiet pxe-tools-worker.service; then exit 1; fi
+                backup=$(python3 - "$home/state.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as source:
+    state = json.load(source)
+assert state['phase'] == 'configuring'
+print('/' + state['snapshot'])
+PY
+                )
+                sha256sum "$backup/manifest.json" "$backup/database.sqlite" > /var/tmp/snapshot.sha256
+                if [[ ! -L "$orphan" ]]; then ln -s "/usr/lib/systemd/system/$legacy" "$orphan"; fi
+                if [[ "$VERSION_ID" = 24.04 ]]; then options+=(--fix-broken); fi
+            fi
+        fi
+        apt-get install -y --no-remove --no-install-recommends "${options[@]}" \
+            /mnt/pxe-fixture/{keyring,server,server-ansible,core-transition,module-transition}.deb
         for package in pxe-tools pxe-tools-ansible twt-deploy twt-deploy-ansible; do
-            test "$(dpkg-query -W -f='${Version}' "$package")" = "$1"
+            test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package")" = "installed $1"
         done
+        test -z "$(dpkg --audit)"
+        if [[ -n "$backup" ]]; then
+            sha256sum -c /var/tmp/snapshot.sha256
+            test -s "$backup/result.json"
+            test ! -e "$home/state.json"
+        fi
+        if [[ -f /var/tmp/baseline.deb ]]; then
+            systemctl is-active --quiet pxe-tools-admin.target
+            systemctl is-active --quiet pxe-tools-worker.service
+        fi
         candidate_sha=$(dpkg-deb --fsys-tarfile /mnt/pxe-fixture/server.deb \
             | tar -xOf - ./usr/lib/pxe-tools/pxe-tools-server | sha256sum)
         installed_sha=$(sha256sum /usr/lib/pxe-tools/pxe-tools-server)
         test "${candidate_sha%% *}" = "${installed_sha%% *}"
-        legacy=pxe-tools-rust-monitor.service
         if systemctl is-active --quiet "$legacy" || systemctl is-enabled --quiet "$legacy"; then exit 1; fi
         systemctl is-enabled --quiet pxe-tools-monitor.service
         systemctl is-active --quiet pxe-tools-monitor.service
@@ -198,7 +285,7 @@ if [ "$variant" = apt ]; then
         socket=/run/pxe-tools-monitor/http.sock
         curl --retry 10 --retry-connrefused --retry-delay 1 --max-time 20 -fsS --unix-socket "$socket" \
             -H 'X-Pxe-Client-Ip: 127.0.0.1' http://localhost/api/monitoring/installs >/dev/null
-        printf 'APT beta70: previous monitor inactive and disabled. Replacement enabled, socket responsive, compatibility symlink present.\n'
+        printf 'APT %s: previous monitor inactive and disabled. Replacement enabled, socket responsive, compatibility symlink present.\n' "$2"
         systemctl start pxe-tools-admin.target
         systemctl is-active --quiet pxe-tools-worker.service
         for unit in pxe-tools-php.service pxe-tools-nginx.service pxe-tools-dnsmasq.service; do

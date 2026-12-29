@@ -77,15 +77,21 @@ MONITOR_MAINTENANCE = '''legacy_monitor=pxe-tools-rust-monitor.service
 monitor=pxe-tools-monitor.service
 
 disable_monitor() {
-    # Offline unit-file operations also remove dangling activation links after unpack.
-    if ! systemctl --root="${DPKG_ROOT:-/}" --quiet disable "$1" 2>/dev/null; then
-        echo "PXE Tools: could not disable $1 or remove its activation links." >&2
-        return 1
+    if systemctl --root="${DPKG_ROOT:-/}" --quiet disable "$1" 2>/dev/null; then
+        return 0
     fi
+    # Ubuntu fails disable for an absent unit, and list-unit-files fails when its
+    # pattern matches nothing: list every unit so that a failure stays a failure.
+    if files=$(systemctl --root="${DPKG_ROOT:-/}" --no-legend --no-pager list-unit-files 2>/dev/null) &&
+       ! printf '%s\\n' "$files" | grep -q "^$1[[:space:]]"; then
+        return 0
+    fi
+    echo "TWT Deploy : impossible de désactiver $1. Vérifiez ce service, puis relancez l’opération." >&2
+    return 1
 }
 
 prune_activation_links() {
-    # systemctl disable can skip dangling links while an uninstaller mask exists.
+    # systemctl disable can leave dangling links for missing or masked units.
     python3 - "${DPKG_ROOT:-/}" "$@" <<'PXE_ACTIVATION_LINKS'
 from contextlib import ExitStack
 import os
@@ -130,7 +136,13 @@ for scope in ('etc', 'run'):
                                 destination = posixpath.normpath(posixpath.join(prefix, name, target))
                                 if destination in (f'/usr/lib/systemd/system/{unit}', f'/lib/systemd/system/{unit}'):
                                     if not os.path.lexists(root / destination.lstrip('/')):
-                                        os.unlink(unit, dir_fd=directory)
+                                        try:
+                                            os.unlink(unit, dir_fd=directory)
+                                        except FileNotFoundError:
+                                            pass
+                                        except OSError as error:
+                                            sys.exit(f'TWT Deploy : impossible de retirer le lien '
+                                                     f'{prefix}/{name}/{unit} : {error}')
                             except FileNotFoundError:
                                 pass
                 except OSError as error:

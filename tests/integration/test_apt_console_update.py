@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Exercise the web updater and actual APT upgrade in the disposable Debian guest."""
+"""Exercise the web updater and actual APT upgrade in the disposable Linux guest."""
 
 import base64
 from hashlib import sha256
@@ -8,6 +8,7 @@ from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
+from platform import freedesktop_os_release
 import runpy
 import sqlite3
 import ssl
@@ -390,7 +391,11 @@ def main():
     code, response = request(ROUTE, {'action': 'auto'})
     assert code == 200 and json.loads(response)['phase'] == 'unavailable'
     system = json.loads(response)['system']
-    assert system['name'].startswith('Debian ')
+    release = freedesktop_os_release()
+    expected_name = release['PRETTY_NAME']
+    if release['ID'] == 'debian':
+        expected_name = 'Debian ' + Path('/etc/debian_version').read_text().strip()
+    assert system['name'] == expected_name
     assert isinstance(system['packages'], list)
     assert all(row['name'].split(':')[0] not in ('pxe-tools', 'pxe-tools-ansible', 'twt-deploy', 'twt-deploy-ansible') for row in system['packages'])
     command('systemctl', 'is-active', '--quiet', 'dbus.socket')
