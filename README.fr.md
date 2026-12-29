@@ -139,9 +139,11 @@ configuration. Après l’installation du socle, vous pouvez ajouter le
 [module Ansible facultatif](modules/ansible/NATIVE.md) avec
 `sudo apt install --no-install-recommends twt-deploy-ansible`.
 
-Sur un serveur déjà installé avec l’ancien trousseau, relancez
-`curl -fsSL https://www.pxetools.com/install.sh | bash`. Pour Test, conservez
-l’option `bash -s -- --test`.
+La clé de signature change avec la bêta 74. Sur un serveur déjà installé,
+relancez une fois `curl -fsSL https://www.pxetools.com/install.sh | bash`, puis
+mettez à jour. Sans cette étape, APT refuse les nouvelles versions. Pour Test,
+conservez l’option `bash -s -- --test`. Sur ARM64, remplacez le trousseau et la
+source avec les commandes ci-dessus.
 
 ### Canal APT Test
 
