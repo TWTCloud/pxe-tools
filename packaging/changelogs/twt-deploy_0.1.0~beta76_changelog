@@ -1,0 +1,10 @@
+twt-deploy (0.1.0~beta76) stable; urgency=medium
+
+  * Choisissez Nextcloud, Dolibarr ou DocuSeal lors de l’installation d’un
+    système compatible.
+  * Installez Oracle Linux, Proxmox Backup Server 4, Red Hat Enterprise Linux
+    10, openSUSE Leap 16, SUSE Linux Enterprise Server 16 ou XCP-ng 8.3.
+  * Personnalisez les paramètres d’installation de Red Hat et Fedora.
+  * Consultez les variables Ansible avant de les approuver.
+
+ -- TWT Deploy <security@pxetools.com>  Tue, 29 Dec 2026 13:42:43 +0100

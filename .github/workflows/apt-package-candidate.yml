@@ -153,24 +153,6 @@ jobs:
           core_transition="$RUNNER_TEMP/package/pxe-tools_${asset_version}_$ARCH.deb"
           python3 packaging/native/build-apt-transition.py "$core_transition" \
             --package pxe-tools --architecture "$ARCH" --version "$version"
-          {
-            echo "PXE_GUIDED_DEB=$package"
-            echo "PXE_ARCHIVE_KEYRING_DEB=$RUNNER_TEMP/module/twt-deploy-archive-keyring_${asset_version}_all.deb"
-            echo "PXE_GUIDED_ANSIBLE_DEB=$RUNNER_TEMP/module/twt-deploy-ansible_${asset_version}_all.deb"
-            echo "PXE_CORE_TRANSITION_DEB=$core_transition"
-            echo "PXE_ANSIBLE_TRANSITION_DEB=$RUNNER_TEMP/module/pxe-tools-ansible_${asset_version}_all.deb"
-            echo "PXE_TEST_APT_VERSION=$version"
-            echo "PXE_FRESH_APT_IMAGE=pxe-apt-release:local"
-          } >> "$GITHUB_ENV"
-      - name: Exercise the native Rust package
-        run: |
-          docker build --tag "$PXE_FRESH_APT_IMAGE" - <<'DOCKERFILE'
-          FROM debian:13-slim
-          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates systemd systemd-sysv && rm -rf /var/lib/apt/lists/*
-          DOCKERFILE
-          bash tests/integration/test_server_fresh_distribution.sh apt
-          bash tests/integration/test_server_upgrade_distribution.sh apt
-          bash tests/integration/test_apt_package_exchange.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pxe-apt-core-${{ matrix.architecture }}
@@ -178,8 +160,76 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  package:
+  exercise:
     needs: core
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [amd64, arm64]
+        distribution: ['debian:13-slim', 'ubuntu:24.04', 'ubuntu:26.04']
+        include:
+          - { architecture: amd64, runner: ubuntu-24.04 }
+          - { architecture: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      SOURCE: ${{ inputs.channel_source || github.event.pull_request.head.sha || github.sha }}
+      CHANNEL_VERSION: ${{ inputs.channel_version }}
+      ARCH: ${{ matrix.architecture }}
+      DISTRIBUTION: ${{ matrix.distribution }}
+      PXE_CAPTURE_ONBOARDING: ${{ matrix.distribution == 'debian:13-slim' && '1' || '0' }}
+      PXE_FRESH_APT_IMAGE: pxe-apt-release:local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pxe-apt-core-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pxe-apt-module
+          path: ${{ runner.temp }}/module
+      - name: Exercise the native Rust package
+        run: |
+          set -euo pipefail
+          bash packaging/ci/verify-clean-checkout.sh "$SOURCE"
+          version=${CHANNEL_VERSION:-$(cat packaging/ci/release-version.txt)}
+          asset_version=${version//\~/-}
+          export PXE_TEST_APT_VERSION="$version"
+          export PXE_GUIDED_DEB="$RUNNER_TEMP/package/twt-deploy_${asset_version}_$ARCH.deb"
+          export PXE_ARCHIVE_KEYRING_DEB="$RUNNER_TEMP/module/twt-deploy-archive-keyring_${asset_version}_all.deb"
+          export PXE_GUIDED_ANSIBLE_DEB="$RUNNER_TEMP/module/twt-deploy-ansible_${asset_version}_all.deb"
+          export PXE_CORE_TRANSITION_DEB="$RUNNER_TEMP/package/pxe-tools_${asset_version}_$ARCH.deb"
+          export PXE_ANSIBLE_TRANSITION_DEB="$RUNNER_TEMP/module/pxe-tools-ansible_${asset_version}_all.deb"
+          docker build --build-arg "BASE=$DISTRIBUTION" --tag "$PXE_FRESH_APT_IMAGE" - <<'DOCKERFILE'
+          ARG BASE
+          FROM ${BASE}
+          RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates systemd systemd-sysv && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          bash tests/integration/test_server_fresh_distribution.sh apt &
+          fresh=$!
+          bash tests/integration/test_server_upgrade_distribution.sh apt &
+          upgrade=$!
+          bash tests/integration/test_apt_package_exchange.sh &
+          exchange=$!
+          status=0
+          for test in "$fresh" "$upgrade" "$exchange"; do
+            wait "$test" || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.architecture == 'amd64' && matrix.distribution == 'debian:13-slim'
+        with:
+          name: pxe-onboarding-screenshots
+          path: ${{ runner.temp }}/package/onboarding-screenshots
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    needs: exercise
     if: inputs.channel_source == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -195,6 +245,10 @@ jobs:
           pattern: pxe-apt-*
           path: ${{ runner.temp }}/package
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pxe-onboarding-screenshots
+          path: ${{ runner.temp }}/package/onboarding-screenshots
       - name: Verify pull request candidate
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
         run: |

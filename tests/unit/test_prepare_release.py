@@ -127,12 +127,12 @@ class PrepareReleaseTest(unittest.TestCase):
         self.assertFalse((self.root / CORE).exists())
 
     def test_numbered_twt_release_prepares_the_product_and_exchange_notes(self):
-        self.put(TRACKED_VERSION, '0.1.0~beta74\n')
+        self.put(TRACKED_VERSION, '0.1.0~beta75\n')
         self.commit('Prepare renamed release')
-        self.git('tag', 'v0.1.0-beta74')
+        self.git('tag', 'v0.1.0-beta75')
         output = self.cli().stdout
         for name in ('twt-deploy', 'twt-deploy-ansible', 'pxe-tools', 'pxe-tools-ansible'):
-            self.assertIn(f'{name}_0.1.0~beta75_changelog\n{name} (0.1.0~beta75)', output)
+            self.assertIn(f'{name}_0.1.0~beta76_changelog\n{name} (0.1.0~beta76)', output)
 
     def test_existing_changelog_is_untouched(self):
         self.put(MODULE, 'Keep these edits\n')

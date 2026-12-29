@@ -14,6 +14,7 @@ import hashlib
 import fcntl
 import os
 from pathlib import Path
+import platform
 import re
 import secrets
 import stat
@@ -55,14 +56,18 @@ def run(args, *, cwd=None, env=None, output=False):
 
 
 def matching_grub_version(version):
-    """Downloaded GRUB modules must match the assembler installed on this host."""
+    """Check that the host assembler can use the Debian GRUB modules."""
     try:
-        return version == run(['dpkg-query', '-W', '-f=${Version}', 'grub-common'],
-                              output=True).decode().strip()
+        native = run(['dpkg-query', '-W', '-f=${Version}', 'grub-common'], output=True).decode().strip()
     except subprocess.CalledProcessError:
         # RPM hosts assemble with grub2-tools: only the upstream release can be compared.
         native = run(['rpm', '-q', '--qf', '%{VERSION}', 'grub2-tools'], output=True).decode().strip()
         return version.split('-')[0] == native
+    if platform.freedesktop_os_release().get('ID') == 'ubuntu':
+        tool, modules = (value.split(':', 1)[-1].rsplit('-', 1)[0] for value in (native, version))
+        return subprocess.run(['dpkg', '--compare-versions', tool, 'ge', modules],
+                              timeout=180).returncode == 0
+    return version == native
 
 
 def fetch(path, limit):
@@ -329,7 +334,7 @@ def acquire(destination, keyring, *, with_grub=False, architecture='amd64'):
                 modules_deb, signed_deb = (downloaded_package(work, name, architecture) for name in packages[2:])
                 version = run(['dpkg-deb', '-f', str(modules_deb), 'Version'], output=True).decode().strip()
                 if not matching_grub_version(version):
-                    raise ValueError('Debian GRUB modules must match the installed GRUB version')
+                    raise ValueError('Les modules GRUB de Debian sont incompatibles avec la version de GRUB installée.')
                 extract_grub_modules(modules_deb, destination / platform)
                 (destination / 'grub.version').write_text(version + '\n', encoding='ascii')
                 filename = f'grubnet{suffix}.efi.signed'

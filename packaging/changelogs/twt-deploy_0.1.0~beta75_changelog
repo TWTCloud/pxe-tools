@@ -1,17 +1,11 @@
 twt-deploy (0.1.0~beta75) stable; urgency=medium
 
-  * Choisir Nextcloud, Dolibarr ou DocuSeal lors de l’installation d’un
-    système compatible.
-  * Ajouter Oracle Linux, Proxmox Backup Server 4, Red Hat Enterprise Linux
-    10, openSUSE Leap 16, SUSE Linux Enterprise Server 16 et XCP-ng 8.3.
-  * Ajouter des réglages d’installation pour Red Hat et Fedora, et permettre
-    de relire les variables Ansible avant de les approuver.
-  * Ces nouveautés restent à essayer sur de vraies machines.
-  * Choose Nextcloud, Dolibarr or DocuSeal when installing a supported system.
-  * Add Oracle Linux, Proxmox Backup Server 4, Red Hat Enterprise Linux 10,
-    openSUSE Leap 16, SUSE Linux Enterprise Server 16 and XCP-ng 8.3.
-  * Add installation settings for Red Hat and Fedora and let you review
-    Ansible variables before approving them.
-  * These changes still need to be tested on real machines.
+  * Donner une clé de signature à chaque canal (#544)
+  * La mise à jour aboutit de nouveau sur Ubuntu. Si votre serveur est bloqué,
+    lancez sudo apt update puis
+    sudo apt-get --fix-broken install twt-deploy pxe-tools.
+    Avec le module Ansible, ajoutez twt-deploy-ansible pxe-tools-ansible.
+  * Ubuntu ARM64 prépare les chargeurs de démarrage réseau signés.
+  * La purge APT retire les liens orphelins vers les unités de TWT Deploy.
 
- -- PXE Tools <security@pxetools.com>  Tue, 29 Dec 2026 05:43:51 +0100
+ -- PXE Tools <security@pxetools.com>  Tue, 29 Dec 2026 07:01:16 +0100

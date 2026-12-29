@@ -272,9 +272,10 @@ docker exec "$container" bash -ec '
     test "$(curl -kfsS --max-time 5 -o /dev/null -w "%{redirect_url}" https://127.0.0.1/admin/)" = "https://127.0.0.1/init/welcome"
     curl -kfsS --max-time 5 https://127.0.0.1/init/welcome >/dev/null
     test -s /run/pxe-tools-guided/setup-code
-    for executable in php php-fpm8.4 nginx ansible; do
+    for executable in php nginx ansible; do
         if command -v "$executable"; then exit 1; fi
     done
+    if compgen -G "/usr/sbin/php-fpm*" >/dev/null; then exit 1; fi
     test -z "$(ss -Hlun "( sport = :67 or sport = :4011 )")"
 '
 address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container")
@@ -282,7 +283,8 @@ test -n "$address"
 docker exec "$container" curl -fsS --max-time 5 --cacert /run/pxe-tools-guided/cert.pem \
     "https://$address/init/welcome" >/dev/null
 capture_views=0
-if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 ]]; then
+if [[ "$variant" == apt && "${GITHUB_ACTIONS:-}" == true && "$(uname -m)" == x86_64 &&
+      "${PXE_CAPTURE_ONBOARDING:-1}" == 1 ]]; then
     capture_views=1
 fi
 if [[ "$variant" == apt ]]; then
@@ -677,7 +679,7 @@ if [[ "$variant" == apt ]]; then
         # Reset the queue for the independent package installation test below.
         "${db[@]}" "DELETE FROM settings WHERE key='apt_console_update'"
 ANSIBLE_ONBOARDING
-    # Exercise the web updater with a signed package that pulls a new Debian dependency.
+    # Exercise the web updater with a signed package that pulls a new system dependency.
     docker exec -e DEBIAN_FRONTEND=noninteractive "$container" \
         apt-get install -y --no-install-recommends apt-utils gnupg
     if [[ -n "${PXE_GUIDED_ANSIBLE_DEB:-}" ]]; then
@@ -686,8 +688,11 @@ ANSIBLE_ONBOARDING
     docker cp tests/integration/test_apt_console_update.py "$container:/var/tmp/test_apt_console_update.py"
     docker exec "$container" python3 /var/tmp/test_apt_console_update.py "${PXE_TEST_APT_VERSION:-0.1.0~guided1}"
     docker exec "$container" bash -ec '
+        source /etc/os-release
+        system_name="$PRETTY_NAME"
+        if [[ "$ID" == debian ]]; then system_name="Debian $(cat /etc/debian_version)"; fi
         page=$(curl -kfsS --max-time 8 --user setup-fixture:fixture-only-password https://127.0.0.1/settings/updates)
-        [[ "$page" == *"Système du serveur"* && "$page" == *"Debian "* ]]
+        [[ "$page" == *"Système du serveur"* && "$page" == *"data-update-system-name>$system_name<"* ]]
         [[ "$page" == *"data-update-system-packages"* && "$page" == *"data-update-system-name"* ]]
     '
     docker cp tests/integration/fixtures/dhcp_client.py "$container:/var/tmp/pxe-dhcp-client.py"
@@ -1147,6 +1152,8 @@ if [[ "$variant" == apt ]]; then
         for unit in pxe-tools.target pxe-tools-admin.target; do
             test -L "$wants/$unit"
         done
+        legacy=pxe-tools-rust-monitor.service
+        ln -s "/usr/lib/systemd/system/$legacy" "$wants/$legacy"
         ln -s /var/tmp/other-test.service "$wants/other-test.service"
         packages=(twt-deploy)
         if [[ -f /var/tmp/pxe-tools-ansible.deb ]]; then
@@ -1154,7 +1161,13 @@ if [[ "$variant" == apt ]]; then
         fi
         # The optional module requires the worker to be stopped before dpkg removes it.
         systemctl stop pxe-tools-worker.service
+        DEBIAN_FRONTEND=noninteractive apt-get remove -y "${packages[@]}"
+        test "$(dpkg-query -W -f='${db:Status-Status}' twt-deploy)" = config-files
+        test ! -L "$wants/$legacy"
+        ln -s "/usr/lib/systemd/system/$legacy" "$wants/$legacy"
         DEBIAN_FRONTEND=noninteractive apt-get purge -y "${packages[@]}"
+        test -z "$(dpkg --audit)"
+        test ! -L "$wants/$legacy"
         for unit in pxe-tools.target pxe-tools-admin.target; do
             test ! -L "$wants/$unit"
         done

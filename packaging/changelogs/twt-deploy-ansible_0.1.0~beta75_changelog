@@ -1,12 +1,5 @@
 twt-deploy-ansible (0.1.0~beta75) stable; urgency=medium
 
-  * Fournir le catalogue et les playbooks Nextcloud, Dolibarr et DocuSeal pour
-    installer ces applications avec le système.
-  * Relire les variables Ansible avant de les approuver.
-  * Ces nouveautés restent à essayer sur de vraies machines.
-  * Ship the catalogue and playbooks for installing Nextcloud, Dolibarr and
-    DocuSeal with the system.
-  * Review Ansible variables before approving them.
-  * These changes still need to be tested on real machines.
+  * Donner une clé de signature à chaque canal (#544)
 
- -- PXE Tools <security@pxetools.com>  Tue, 29 Dec 2026 05:43:51 +0100
+ -- PXE Tools <security@pxetools.com>  Tue, 29 Dec 2026 07:01:16 +0100

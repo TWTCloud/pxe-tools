@@ -648,6 +648,25 @@ class Lifecycle:
         if marker.exists() or marker.is_symlink():
             raise RuntimeError('an interrupted PXE Tools uninstall requires inspection before upgrade or configuration')
 
+    def check_configure_version(self, prior, version):
+        if prior['phase'] != 'configuring' or prior['version'] == version:
+            return
+        # Beta 74 marked configuration as started before disabling the old
+        # monitor. Later versions can continue the same migrations on Ubuntu.
+        if prior['version'] == '0.1.0~beta74':
+            os_release = self.path('/etc/os-release')
+            if (prior.get('snapshot') and (self.home / prior['id'] / 'manifest.json').is_file()
+                    and os_release.is_file()
+                    and re.search(r"""^ID=(?:ubuntu|"ubuntu"|'ubuntu')$""", os_release.read_text(), re.MULTILINE)):
+                return
+        previous = prior.get('package', 'twt-deploy' if 'unpack_paths' in prior else 'pxe-tools')
+        exact = (shlex.join(['sudo', 'dnf', 'reinstall', f'{previous}-{prior["version"]}']) if RPM else
+                 shlex.join(['sudo', 'apt-get', 'install', f'{previous}={prior["version"]}']))
+        raise RuntimeError(f'La configuration de la version {prior["version"]} a commencé. Exécutez {RETRY}. '
+                           f'Si le paquet doit être redéballé, exécutez {exact}. '
+                           f'/ Configuration of version {prior["version"]} has started. Run {RETRY_EN}. '
+                           f'If the package must be unpacked again, run {exact}.')
+
     def prepare(self, version, *, exchange=False, package=None, unpack_paths=None):
         self.refuse_unfinished_uninstall()
         prior = self.load()
@@ -663,14 +682,7 @@ class Lifecycle:
             self.sync_directory(self.home)
             prior = None
         if prior is not None:
-            if prior['version'] != version and prior['phase'] == 'configuring':
-                previous = prior.get('package', 'twt-deploy' if 'unpack_paths' in prior else 'pxe-tools')
-                exact = (shlex.join(['sudo', 'dnf', 'reinstall', f'{previous}-{prior["version"]}']) if RPM else
-                         shlex.join(['sudo', 'apt-get', 'install', f'{previous}={prior["version"]}']))
-                raise RuntimeError(f'La configuration de la version {prior["version"]} a commencé. Exécutez {RETRY}. '
-                                   f'Si le paquet doit être redéballé, exécutez {exact}. '
-                                   f'/ Configuration of version {prior["version"]} has started. Run {RETRY_EN}. '
-                                   f'If the package must be unpacked again, run {exact}.')
+            self.check_configure_version(prior, version)
             if prior['phase'] in ('prepared', 'configuring'):
                 # A configure retry may have started services before failing.
                 # Do not overwrite the pre-migration snapshot with changed DB.
@@ -681,6 +693,8 @@ class Lifecycle:
                     print('PXE Tools: retry preparation failed; some previous roles may remain stopped. Original snapshot and journal were kept; correct the service/configuration error and retry the package operation.', file=sys.stderr)
                     raise
                 prior['version'] = version
+                if package is not None:
+                    prior['package'] = package
                 if unpack_paths is not None:
                     prior['unpack_paths'] = unpack_paths
                 self.save(prior)
@@ -938,8 +952,8 @@ def main(payload=None):
         install = package != 'twt-deploy-ansible'
         root = Path(os.environ.get('DPKG_ROOT') or '/')
         prior = lifecycle.load() if install else None
-        if prior and prior['phase'] == 'configuring' and prior['version'] != version:
-            lifecycle.prepare(version)
+        if prior is not None:
+            lifecycle.check_configure_version(prior, version)
         retry_paths = lifecycle.unpack_evidence(version) if install else {}
         exchange, unpack_paths = check_package(root, package, legacy, version, json.loads(payload), retry_paths)
         if not install:

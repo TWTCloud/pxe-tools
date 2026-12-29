@@ -10,8 +10,10 @@ import json
 import os
 import signal
 from pathlib import Path
+import runpy
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,7 +23,119 @@ spec = importlib.util.spec_from_file_location('native_upgrade', ROOT / 'packagin
 lifecycle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lifecycle)
 EXCHANGE_VERSION = (ROOT / 'packaging/ci/apt-exchange-version.txt').read_text().strip()
+RELEASE_VERSION = (ROOT / 'packaging/ci/release-version.txt').read_text().strip()
 INSTALLED_UNITS = set(lifecycle.UNITS) - {lifecycle.LEGACY_MONITOR_UNIT}
+
+
+class MaintainerScripts(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.scripts = runpy.run_path(str(ROOT / 'packaging/native/build-local-package.py'))
+
+    def run_script(self, action, disable_status, *, dangling=False, unit_present=False, list_status=0,
+                   fail_unlink=False, empty_list=False):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            wants = root / 'etc/systemd/system/multi-user.target.wants'
+            wants.mkdir(parents=True)
+            unit = lifecycle.LEGACY_MONITOR_UNIT
+            link = wants / unit
+            if dangling:
+                link.symlink_to('../../../../lib/systemd/system/' + unit)
+            unrelated = wants / 'local.service'
+            unrelated.symlink_to('/usr/lib/systemd/system/local.service')
+            admin = wants / 'pxe-tools-admin.target'
+            admin.symlink_to('/etc/systemd/system/custom-admin.target')
+            pxe = wants / 'pxe-tools.target'
+            pxe.symlink_to('../../../../lib/systemd/system/pxe-tools.target')
+            if fail_unlink:
+                (root / 'sitecustomize.py').write_text('''import os
+unlink = os.unlink
+
+def refuse_link_removal(path, *, dir_fd=None):
+    if dir_fd is not None:
+        raise PermissionError(path)
+    unlink(path)
+
+os.unlink = refuse_link_removal
+''')
+            fake = root / 'systemctl'
+            fake.write_text('''#!/bin/sh
+set -eu
+[ "$1" = "--root=$DPKG_ROOT" ]
+case "$2 $3" in
+    '--quiet disable')
+        if [ "$DISABLE_STATUS" = 0 ]; then
+            rm -f "$DPKG_ROOT/etc/systemd/system/multi-user.target.wants/$4"
+        fi
+        exit "$DISABLE_STATUS"
+        ;;
+    '--no-legend --no-pager')
+        [ "$4" = list-unit-files ]
+        # The real command fails when a pattern matches no unit file.
+        [ "$#" = 4 ] || exit 1
+        if [ "$EMPTY_LIST" = 1 ]; then exit 1; fi
+        printf 'local.service enabled enabled\n'
+        if [ "$UNIT_PRESENT" = 1 ]; then printf '%s enabled enabled\n' "$UNIT"; fi
+        exit "$LIST_STATUS"
+        ;;
+esac
+exit 2
+''')
+            fake.chmod(0o755)
+            sysusers = root / 'systemd-sysusers'
+            sysusers.write_text('#!/bin/sh\nexit 0\n')
+            sysusers.chmod(0o755)
+            script = self.scripts['POSTINST' if action == 'configure' else 'POSTRM']
+            script = script.replace('[ -d /run/systemd/system ]', '[ -d "$DPKG_ROOT/run/systemd/system" ]')
+            script = script.replace('info.st_uid != 0', 'info.st_uid != os.geteuid()')
+            script = '''python3() {
+    if [ "$1" = /usr/lib/pxe-tools/native/upgrade-lifecycle.py ]; then return 0; fi
+    command python3 -B "$@"
+}
+''' + script
+            result = subprocess.run(
+                ['/bin/sh', '-c', script, 'maintainer-script', action, EXCHANGE_VERSION],
+                env=dict(os.environ, PATH=f'{root}:{Path(sys.executable).parent}:{os.environ["PATH"]}',
+                         PYTHONPATH=str(root), DPKG_ROOT=str(root), DISABLE_STATUS=str(disable_status),
+                         UNIT=unit, UNIT_PRESENT=str(int(unit_present)), LIST_STATUS=str(list_status),
+                         EMPTY_LIST=str(int(empty_list))),
+                capture_output=True, text=True,
+            )
+            self.assertTrue(unrelated.is_symlink())
+            self.assertEqual(os.readlink(admin), '/etc/systemd/system/custom-admin.target')
+            if action == 'purge' and result.returncode == 0:
+                self.assertFalse(pxe.is_symlink())
+            return result, link.is_symlink()
+
+    def test_absent_units_and_orphan_links_on_configure_remove_and_purge(self):
+        for action in ('configure', 'remove', 'purge'):
+            for status in (0, 1):
+                for dangling in (False, True):
+                    with self.subTest(action=action, status=status, dangling=dangling):
+                        result, link_exists = self.run_script(action, status, dangling=dangling)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertFalse(link_exists)
+
+    def test_purge_removes_legacy_link_when_systemd_255_lists_no_units(self):
+        result, link_exists = self.run_script('purge', 1, dangling=True, empty_list=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(link_exists)
+
+    def test_disable_failure_with_a_present_unit_or_failed_lookup_stops_operation(self):
+        for unit_present, list_status in ((True, 0), (False, 1)):
+            with self.subTest(unit_present=unit_present, list_status=list_status):
+                result, link_exists = self.run_script('configure', 1, dangling=True,
+                                                      unit_present=unit_present, list_status=list_status)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('impossible de désactiver ' + lifecycle.LEGACY_MONITOR_UNIT, result.stderr)
+                self.assertTrue(link_exists)
+
+    def test_orphan_link_removal_failure_stops_operation(self):
+        result, link_exists = self.run_script('configure', 1, dangling=True, fail_unlink=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('impossible de retirer le lien', result.stderr)
+        self.assertTrue(link_exists)
 
 
 class PackageOwnership(unittest.TestCase):
@@ -51,7 +165,7 @@ class PackageOwnership(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for suffix in ('', '-ansible'):
-                for version in ('0.1.0~beta71', '0.1.0~beta72'):
+                for version in ('0.1.0~beta71', '0.1.0~beta72', '0.1.0~beta73'):
                     package, legacy = 'twt-deploy' + suffix, 'pxe-tools' + suffix
                     with self.subTest(package=legacy, version=version), \
                             patch.object(lifecycle.subprocess, 'check_output', side_effect=[
@@ -70,7 +184,6 @@ class PackageOwnership(unittest.TestCase):
         module = ROOT / builder.APPLICATIONS
         manifest = (module / 'files.sha256').read_text().splitlines()
         expected = {name: digest for digest, name in (line.split('  ', 1) for line in manifest)}
-        version = (ROOT / 'packaging/ci/release-version.txt').read_text().strip()
         run = subprocess.run
 
         def pack(command, **options):
@@ -96,7 +209,7 @@ class PackageOwnership(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, patch.object(builder.subprocess, 'run', side_effect=pack):
             root = Path(temporary)
             for package in ('twt-deploy-ansible', 'pxe-tools-ansible'):
-                builder.build(root / f'{package}.deb', version, package_name=package)
+                builder.build(root / f'{package}.deb', RELEASE_VERSION, package_name=package)
             modified = root / 'applications.yml'
             modified.write_text('# ancienne version\n')
             checked_file = builder.source_inventory.checked_file
@@ -106,7 +219,7 @@ class PackageOwnership(unittest.TestCase):
 
             with patch.object(builder.source_inventory, 'checked_file', side_effect=input_file):
                 with self.assertRaisesRegex(ValueError, 'Application package input changed'):
-                    builder.build(root / 'invalid.deb', version, package_name='twt-deploy-ansible')
+                    builder.build(root / 'invalid.deb', RELEASE_VERSION, package_name='twt-deploy-ansible')
 
 
 @contextmanager
@@ -540,6 +653,44 @@ class NativeUpgrade(unittest.TestCase):
             self.subject.prepare(EXCHANGE_VERSION + '+newer', package='twt-deploy')
         self.assertIn(command, str(error.exception))
         self.assertEqual(self.subject.load(), original)
+
+    def test_candidate_preinst_resumes_blocked_ubuntu_upgrade_without_replacing_the_snapshot(self):
+        os_release = self.root / 'etc/os-release'
+        for version, option in (('0.1.0~beta73', 'install'), ('0.1.0~beta74', 'upgrade')):
+            with self.subTest(version=version):
+                self.subject.prepare(version, package='twt-deploy' if option == 'upgrade' else None)
+                if option == 'upgrade':
+                    self.subject.configure(begin=True)
+                    os_release.write_text('ID=debian\n')
+                    with self.assertRaisesRegex(RuntimeError, 'La configuration .* a commencé'):
+                        self.subject.prepare(RELEASE_VERSION)
+                os_release.write_text('ID=ubuntu\n')
+                original = self.subject.load()
+                snapshot = self.snapshot()
+                backup = {file: file.read_bytes() for file in
+                          (snapshot / 'manifest.json', snapshot / 'database.sqlite')}
+                self.assertFalse(self.systemd.active)
+                self.row("UPDATE settings SET value='live-data' WHERE key='fixture'")
+                args = ['-', 'check-package', 'twt-deploy', 'pxe-tools', RELEASE_VERSION, option]
+                is_dir = Path.is_dir
+                with patch.object(lifecycle, 'Lifecycle', return_value=self.subject), \
+                        patch.object(lifecycle.sys, 'argv', args), \
+                        patch.object(lifecycle, 'check_package', return_value=(option == 'install', {})), \
+                        patch.object(lifecycle.os, 'umask'), \
+                        patch.object(Path, 'is_dir', lambda path: path == Path('/run/systemd/system') or is_dir(path)):
+                    lifecycle.main('[]')
+                self.assertEqual(self.snapshot(), snapshot)
+                self.assertEqual(self.subject.load()['units'], original['units'])
+                self.subject.configure()
+                self.assertEqual(self.systemd.active, INSTALLED_UNITS)
+                self.assertIsNone(self.subject.load())
+                completion = json.loads((snapshot / 'result.json').read_text())
+                self.assertEqual(completion['version'], RELEASE_VERSION)
+                self.assertEqual(completion['phase'], 'complete')
+                self.assertEqual({file: file.read_bytes() for file in backup}, backup)
+                with database_connection(self.db) as connection:
+                    self.assertEqual(connection.execute("SELECT value FROM settings WHERE key='fixture'").fetchone(),
+                                     ('live-data',))
 
     def test_retry_preinst_busy_does_not_leave_previous_worker_frozen(self):
         self.subject.prepare('1')
