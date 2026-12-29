@@ -10,6 +10,8 @@ STEPWISE = True
 
 
 def validate(values):
+    if values['admin_login'].casefold() in {'consumer', 'anonymoususer'}:
+        raise Refusal('Choisissez un identifiant différent des comptes techniques de Paperless-ngx.')
     if len(values['admin_name']) > 150 or len(values['admin_email']) > 254:
         raise Refusal('Raccourcissez le nom ou l’adresse e-mail du compte Paperless-ngx.')
 
@@ -26,6 +28,7 @@ def services(app):
         'web': service(images['web'], [*volumes, './support:/var/pxe-tools-support:ro'], {
             'PAPERLESS_ACCOUNT_ALLOW_SIGNUPS': 'false',
             'PAPERLESS_SOCIALACCOUNT_ALLOW_SIGNUPS': 'false',
+            'PAPERLESS_COOKIE_SECURE': 'true',
             'PAPERLESS_DBPASS': app.state['db_password'],
             'PAPERLESS_DBENGINE': 'postgresql',
             'PAPERLESS_DBHOST': 'db',
