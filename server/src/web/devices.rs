@@ -1083,6 +1083,24 @@ fn unreadable(form: &[u8]) -> Refusal {
 const CONSENT: &str = "Cochez la case pour confirmer l’effacement des données.";
 const HOSTNAME_RULE: &str = "Utilisez uniquement des lettres sans accent, des chiffres et des tirets, 63 caractères au plus. Le nom ne peut pas commencer ni finir par un tiret.";
 
+fn debian_application_refusal(db: &Connection, version: &str) -> Result<Option<Refusal>, ErrorBox> {
+    if let Some(reason) = crate::applications::unavailable("debian", version) {
+        return Ok(Some(Refusal::invalid("applications", reason)));
+    }
+    // L’enregistrement de l’application signalera le module désactivé.
+    if setting(db, "ansible_enabled")? != "on" {
+        return Ok(None);
+    }
+    match preseed::AnsibleAccess::read(db) {
+        Ok(Some(_)) => Ok(None),
+        Ok(None) | Err(preseed::ProfileError::Invalid(_)) => Ok(Some(Refusal::invalid(
+            "applications",
+            "Dans les réglages Ansible, renseignez la clé publique SSH qui correspond à la clé privée du service et vérifiez le compte technique.",
+        ))),
+        Err(preseed::ProfileError::Db(error)) => Err(error.into()),
+    }
+}
+
 fn plan_installation(
     tx: &Transaction<'_>,
     id: i64,
@@ -1136,8 +1154,8 @@ fn plan_installation(
         return Ok(Err(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image.")));
     };
     if applications {
-        if let Some(reason) = crate::applications::unavailable("debian", &version) {
-            return Ok(Err(Refusal::invalid("applications", reason)));
+        if let Some(refusal) = debian_application_refusal(tx, &version)? {
+            return Ok(Err(refusal));
         }
     }
     let replace = selection.replace_image == "yes";

@@ -701,6 +701,42 @@ async fn le_reseau_se_regle_carte_par_carte() {
 }
 
 #[tokio::test]
+async fn la_cle_ansible_manquante_bloque_l_application_jointe_a_debian() {
+    let bench = bench();
+    bench
+        .database
+        .open()
+        .execute_batch(
+            "INSERT INTO settings(key,value) VALUES ('ansible_enabled','on')
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+        )
+        .unwrap();
+    let route = "/devices/7/install/debian";
+    let body = with(
+        debian(),
+        "applications",
+        json!([{
+            "application":"docuseal", "facade":{"mode":"behind"},
+            "settings":{"hostname":"signature.exemple.test","admin_name":"Compte exemple",
+                        "admin_email":"exemple@exemple.test","company":"Société exemple"}
+        }]),
+    );
+    let before = scheduled(&bench);
+    let reply = call(&bench, ROOT, "POST", route, &body).await;
+    assert_error(&reply, 422, "invalid_request");
+    let error: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(error["field"], "applications");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("clé publique SSH"));
+    assert!(action_types(&bench).is_empty());
+    assert_eq!(scheduled(&bench), before);
+
+    accepted(&bench, "POST", route, debian(), 201).await;
+}
+
+#[tokio::test]
 async fn le_partitionnement_manuel_se_verifie_puis_se_confirme() {
     let bench = manual_bench();
 
@@ -729,6 +765,22 @@ async fn le_partitionnement_manuel_se_verifie_puis_se_confirme() {
         "settings":{"hostname":"signature.exemple.test","admin_name":"Compte exemple",
                     "admin_email":"exemple@exemple.test","company":"Société exemple"}
     }]));
+    let reply = call(&bench, ROOT, "POST", "/devices/7/install/partition", &confirmed).await;
+    assert_error(&reply, 422, "invalid_request");
+    let error: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(error["field"], "applications");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .contains("clé publique SSH"));
+    assert!(action_types(&bench).is_empty());
+
+    db.execute_batch(
+        "INSERT INTO settings(key,value)
+         VALUES ('ansible_ssh_pubkey','ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif')
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+    )
+    .unwrap();
     let done = accepted(&bench, "POST", "/devices/7/install/partition", confirmed, 201).await;
     assert_same_keys(&done, include_str!("../../../../../console/contract/device-operation.json"));
     assert_eq!(action_types(&bench), ["reinstall"]);

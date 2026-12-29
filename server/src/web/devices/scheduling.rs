@@ -4,8 +4,9 @@
 //! que les pages, avec une phrase là où la page montre ses blocages.
 
 use super::{
-    active_disk_diagnostic, advanced, install_blockers, inventory, manual, model, network,
-    overrides, plan_installation, Device, ErrorBox, Refusal, Saved, DEBIAN_IMAGES,
+    active_disk_diagnostic, advanced, debian_application_refusal, install_blockers, inventory,
+    manual, model, network, overrides, plan_installation, Device, ErrorBox, Refusal, Saved,
+    DEBIAN_IMAGES,
 };
 use crate::{connect, dhcp_server, setting, web::presets::GUIDED};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
@@ -145,8 +146,8 @@ pub(in crate::web) fn partition(
         return Ok(Err(refusal));
     }
     if applications {
-        if let Some(reason) = crate::applications::unavailable("debian", &examined.version) {
-            return Ok(Err(Refusal::invalid("applications", reason)));
+        if let Some(refusal) = debian_application_refusal(&tx, &examined.version)? {
+            return Ok(Err(refusal));
         }
     }
     let outcome = advanced::record(&tx, id, &device, username, &examined)?;
