@@ -45,24 +45,25 @@ RAID 1 puis RAID 1 + LVM, deux disques. Faits le 25 décembre 2026, Debian 13.8 
 - [x] démarrage avec les deux disques, sans le premier, sans le second ;
 - [x] réinstallation de `grub-efi-amd64-signed` : les deux témoins suivent (RAID 1) ;
 - [x] disque revenu en retard : écarté de la grappe, puis rajouté (RAID 1) ;
-- [ ] mise à jour de GRUB pendant qu’un disque manque, puis retour du disque : non rejouée, faute de version plus récente hors ligne ;
 - [x] remplacement par un disque vierge selon `docs/operations.md`, puis démarrage sur lui seul (RAID 1).
 
 Sans le premier disque, le micrologiciel passe par `EFI/BOOT/BOOTX64.EFI` de l’autre : le choix 7 tient sur Hyper-V.
 
-L’essai installe Debian avec une réponse reprenant les directives du générateur et le vrai script, depuis l’ISO et sans miroir. Le parcours complet depuis un serveur TWT Deploy reste à faire.
+Les premiers essais ont utilisé l’ISO sans miroir avec une réponse reprenant les directives du générateur et le vrai script. Le parcours complet a ensuite été validé depuis un serveur TWT Deploy sur Hyper-V AMD64, en RAID 1 et en RAID 1 + LVM avec Secure Boot. Il a couvert Discovery, la confirmation dans la console, la réponse preseed servie par le serveur, le miroir Debian signé et le premier démarrage avec contrôle de l’empreinte SSH. [Recette #435](https://github.com/TWTCloud/twt-deploy/pull/435#issuecomment-8067222581)
+
+- [x] Mise à jour de GRUB en RAID 1 + LVM avec le second membre absent, de `2.12-9+deb13u2` à `2.12-9+deb13u4`. Une fois le disque revenu, son ESP portait encore u2. Après réintégration par WWID et synchronisation, les deux ESP portaient u4. Le disque revenu a démarré seul avec Secure Boot. [Recette #435](https://github.com/TWTCloud/twt-deploy/pull/435#issuecomment-8067222581)
 
 ## Limites
 
 - Un micrologiciel qui ignore le chargeur de repli d’un disque fixe n’est pas couvert.
 - Les autres niveaux de grappe suivent la même règle, sans essai prévu.
-- arm64 en UEFI : même code, aucun essai.
+- En UEFI ARM64, GRUB a démarré depuis un disque sur le Mac mini, sans Secure Boot. La découverte depuis le micrologiciel PXE, l’installation RAID et le démarrage dégradé restent à vérifier sur matériel physique. [Essai ARM64 #435](https://github.com/TWTCloud/twt-deploy/pull/435#issuecomment-8067394143)
 
 ## État
 
 - [x] Lecture des sources Debian et plan.
 - [x] Code et tests.
 - [x] Essais sur machine (Hyper-V).
-- [ ] Parcours complet depuis un serveur TWT Deploy.
-- [ ] Trois disques dont un témoin, renommés par le noyau, en UEFI et en BIOS (Hyper-V, par WWID).
+- [x] Parcours complet depuis un serveur TWT Deploy en RAID 1 et RAID 1 + LVM. [Recette #435](https://github.com/TWTCloud/twt-deploy/pull/435#issuecomment-8067222581)
+- [x] Trois disques dont un témoin, avec renommage en UEFI et en BIOS sur Hyper-V. La garde a retrouvé les membres par WWID, GRUB a démarré sur chacun seul et le témoin a gardé son empreinte. Quand un WWID manquait, l’installateur a refusé la grappe et les deux disques présents sont restés intacts. [Recette #468](https://github.com/TWTCloud/twt-deploy/pull/468#issuecomment-8092940058)
 - [ ] Même essai par numéro de série : essai réel à faire sur machine physique.
