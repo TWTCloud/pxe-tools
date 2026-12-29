@@ -2,8 +2,11 @@
 import importlib.util
 import contextlib
 import io
+import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,6 +18,32 @@ spec.loader.exec_module(extract)
 
 
 class SbatDistributionTests(unittest.TestCase):
+    def test_staged_grub_matches_reference_nx_bit_before_signing(self):
+        def image(machine, flags):
+            data = bytearray(512)
+            data[:2] = b'MZ'
+            struct.pack_into('<I', data, 0x3c, 128)
+            struct.pack_into('<4sH14xH2xH', data, 128, b'PE\0\0', machine, 240, 0x20b)
+            struct.pack_into('<H', data, 128 + 24 + 70, flags)
+            return data
+
+        with tempfile.TemporaryDirectory() as directory:
+            for suffix, machine in (('x64', 0x8664), ('aa64', 0xaa64)):
+                for flags, ref_flags, expected in ((0x0140, 0, 0x0040), (0x0040, 0, 0x0040),
+                                                   (0x0040, 0x0100, 0x0140), (0x0140, 0x0100, 0x0140)):
+                    with self.subTest(suffix=suffix, flags=flags, reference=ref_flags):
+                        unsigned = Path(directory) / f'grub{suffix}.efi.unsigned'
+                        reference = Path(directory) / f'grubnet{suffix}.efi.signed'
+                        unsigned.write_bytes(image(machine, flags))
+                        os.utime(unsigned, (1, 1))
+                        reference.write_bytes(image(machine, ref_flags))
+                        subprocess.run([sys.executable, '-B', str(path), '--signed-efi', str(reference),
+                                        '--match-nx-compat', str(unsigned)], check=True, capture_output=True)
+                        self.assertEqual(unsigned.read_bytes(), image(machine, expected))
+                        self.assertEqual(reference.read_bytes(), image(machine, ref_flags))
+                        if flags == expected:
+                            self.assertEqual(unsigned.stat().st_mtime, 1)
+
     def test_distribution_uses_the_supported_bootstrap_base(self):
         cases = [
             ({'ID': 'debian', 'VERSION_ID': '12', 'VERSION_CODENAME': 'bookworm'}, 'debian'),

@@ -130,6 +130,14 @@ paquet de transition seul préserve le serveur et son module renommé. Le socle
 livre `/etc/apt/apt.conf.d/01twt-deploy`, qui protège les deux paquets renommés
 du retrait automatique. Une désinstallation complète efface aussi les sauvegardes de
 `/var/lib/pxe-tools-native/upgrade/` après votre accord.
+La purge APT retire les liens d’activation orphelins qui pointent vers les unités de TWT Deploy.
+
+Sur Ubuntu, la désactivation de l’ancien service peut bloquer une mise à jour
+depuis la bêta 74 ou une version plus ancienne. Exécutez `sudo apt update`,
+puis `sudo apt-get --fix-broken install twt-deploy pxe-tools`, en nommant les
+deux paquets. Si le module Ansible est installé, ajoutez
+`twt-deploy-ansible pxe-tools-ansible` à la fin de cette commande. La mise à
+jour reprend avec les données et la sauvegarde existantes.
 
 ### Retour à la bêta 71
 

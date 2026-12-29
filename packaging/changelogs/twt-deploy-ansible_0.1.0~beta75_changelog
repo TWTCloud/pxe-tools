@@ -1,0 +1,5 @@
+twt-deploy-ansible (0.1.0~beta75) stable; urgency=medium
+
+  * Donner une clé de signature à chaque canal (#544)
+
+ -- PXE Tools <security@pxetools.com>  Tue, 29 Dec 2026 07:01:16 +0100
