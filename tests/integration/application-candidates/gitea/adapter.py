@@ -10,6 +10,8 @@ PORT = 3000
 LOGIN_PATH = '/user/login'
 DENY = '(?i)^/+install([/.;]|$)'
 STEPWISE = False
+RESET_PREFIX = 'twt-deploy-reset-'
+RESET_SCOPE = 'write:admin'
 
 
 def validate(values):
@@ -65,6 +67,8 @@ def start(app, first_password, upgrade):
         result = json.loads(api(app, '/api/v1/user', user=f'{app.login}:{first_password}'))
         if not result.get('is_admin') or result.get('login') != app.login:
             raise Refusal('Le compte Gitea ne peut pas se connecter avant l’ouverture de la façade.')
+    else:
+        revoke_reset_tokens(app)
 
 
 def api(app, path, **options):
@@ -76,14 +80,27 @@ def api(app, path, **options):
                    '--max-time', '20', '--fail', '--silent', '--show-error', data=config)
 
 
+def revoke_reset_tokens(app, name=None):
+    specific = f"AND name = '{name}'" if name else ''
+    app.cli('db', 'psql', '-X', '-U', 'app', '-d', 'app', '-q', '-v', 'ON_ERROR_STOP=1', data=f"""
+DELETE FROM access_token
+WHERE uid = (SELECT id FROM "user" WHERE lower_name = '{app.login}')
+  AND scope = '{RESET_SCOPE}'
+  AND name ~ '^{RESET_PREFIX}[0-9a-f]{{32}}$'
+  {specific};
+""")
+
+
 def reset(app, password):
-    name = 'twt-deploy-reset-' + secrets.token_hex(16)
+    # A previous process may have stopped after minting its access token.
+    revoke_reset_tokens(app)
+    name = RESET_PREFIX + secrets.token_hex(16)
     try:
         # Keep the temporary credential on the local container interface and out
         # of command lines. The API applies Gitea's usual password-change logic.
         output = app.command('exec', '-T', 'web', 'gitea', 'admin', 'user', 'generate-access-token',
                              '--username', app.login, '--token-name', name,
-                             '--scopes', 'write:admin', '--raw', check=False)
+                             '--scopes', RESET_SCOPE, '--raw', check=False)
         token = output.stdout.strip().splitlines()[-1] if output.stdout.strip() else ''
         if output.returncode or not re.fullmatch(r'[0-9a-f]{40}', token):
             raise Refusal('Impossible d’autoriser la réinitialisation Gitea.')
@@ -93,6 +110,4 @@ def reset(app, password):
     finally:
         # The token-management API requires the user's password and may require
         # their second factor. Revoke the single token by its unique name.
-        app.cli('db', 'psql', '-X', '-U', 'app', '-d', 'app', '-q', '-v', 'ON_ERROR_STOP=1',
-                data=f"DELETE FROM access_token WHERE name = '{name}' "
-                     f"AND uid = (SELECT id FROM \"user\" WHERE lower_name = '{app.login}');\n")
+        revoke_reset_tokens(app, name)

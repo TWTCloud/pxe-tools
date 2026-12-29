@@ -32,10 +32,15 @@ candidats. Les index officiels ont été vérifiés le 29 décembre 2026 pour
   dans la configuration et l’administrateur local est créé avant l’ouverture
   de la façade. En 28.5.0, l’outil de création applique un mot de passe aléatoire
   temporaire via sa sortie privée. Le mot de passe remis passe ensuite par
-  l’API locale avec un jeton d’administration à usage ponctuel. La version
-  29.0.0 reçoit le secret initial directement sur l’entrée standard. Les
+  l’API locale avec un jeton d’administration révoqué après la demande. La
+  reprise par TWT Deploy révoque aussi un jeton orphelin du compte géré avant
+  la prochaine remise en service ou réinitialisation. Lors d’un redémarrage
+  autonome de Docker, cette révocation attend la prochaine action de reprise
+  de TWT Deploy. La version 29.0.0 reçoit le secret initial directement sur
+  l’entrée standard. Les
   dépôts Git sont servis en HTTPS. Le scénario vérifie la connexion et la
-  restauration d’un dépôt avec une révision. [Image rootless](https://docs.gitea.com/installation/install-with-docker-rootless/) ·
+  restauration d’un dépôt avec une révision ainsi que la révocation sélective
+  d’un jeton orphelin. [Image rootless](https://docs.gitea.com/installation/install-with-docker-rootless/) ·
   [Création en 28.5.0](https://github.com/go-gitea/gitea/blob/v28.5.0/cmd/admin_user_create.go) ·
   [Création en 29.0.0](https://github.com/go-gitea/gitea/blob/v29.0.0/cmd/admin_user_create.go)
 

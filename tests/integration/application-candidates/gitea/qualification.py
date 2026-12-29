@@ -42,6 +42,28 @@ def fixture(case):
         }, timeout=20)
         assert result.status_code == 201, 'La création de la révision Git de recette a échoué.'
     (case.instance / repo_path(case) / MARKER).write_text(CONTENT)
+    check_reset_recovery(case, access['login'])
+
+
+def check_reset_recovery(case, login):
+    orphan = 'twt-deploy-reset-' + '0' * 32
+    other_scope = 'twt-deploy-reset-' + '1' * 32
+    other_name = 'twt-deploy-reset-' + 'a' * 31 + 'z'
+    tokens = {orphan: 'write:admin', other_scope: 'read:user', other_name: 'write:admin'}
+    names = ', '.join(f"'{name}'" for name in tokens)
+    query = f"""FROM access_token WHERE name IN ({names})
+                AND uid = (SELECT id FROM "user" WHERE lower_name = '{login}')"""
+    try:
+        for name, scope in tokens.items():
+            case.compose('exec', '-T', 'web', 'gitea', 'admin', 'user', 'generate-access-token',
+                         '--username', login, '--token-name', name, '--scopes', scope, '--raw')
+        assert case.sql(f'SELECT count(*) {query};') == '3', 'Les jetons de recette manquent.'
+        repeated = case.operation('install')
+        assert not repeated['changed'] and 'access' not in repeated
+        remaining = case.sql(f'SELECT name {query} ORDER BY name;').splitlines()
+        assert remaining == [other_scope, other_name], 'La reprise a conservé le jeton orphelin ou révoqué un témoin.'
+    finally:
+        case.sql(f'DELETE {query};')
 
 
 def repo_path(case):
