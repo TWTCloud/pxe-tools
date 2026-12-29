@@ -42,8 +42,8 @@ installation complète n’est consignée.
   le journal d’installation si Anaconda a pu l’envoyer.
 - Pour XCP-ng, téléchargez l’ISO complète vérifiée depuis le catalogue.
   Renseignez le mot de passe de root et choisissez un disque par numéro de série
-  ou WWID. Utilisez un réseau PXE sans VLAN marqué et désactivez Secure Boot.
-  Les démarrages PXE et sur disque avec Secure Boot restent à essayer.
+  ou WWID. Utilisez un réseau PXE sans VLAN marqué. Si Secure Boot est actif,
+  XCP-ng ne démarre pas et l’installation n’est pas lancée.
 - Pour Secure Boot avec Debian ou Oracle Linux, enrôlez d’abord la clé de votre
   serveur sur le client. Le serveur doit fournir une chaîne PXE signée pour
   l’architecture du client. Consultez le guide des installateurs Linux.

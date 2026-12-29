@@ -99,7 +99,7 @@ fn unbootable(device: &Device, entry: &Entry) -> Option<String> {
     let hardware = &device.inventory["inventory"];
     if entry.unsigned && hardware["secure_boot"] == true {
         if entry.source == Source::XcpNg {
-            return Some("Secure Boot est actif. Désactivez-le pour installer XCP-ng, puis refaites l’inventaire.".into());
+            return Some("Secure Boot est actif. XCP-ng ne démarre pas dans ce cas. L’installation n’est pas lancée.".into());
         }
         if matches!(entry.source, Source::Agama { .. }) {
             return Some("Secure Boot est actif. Le démarrage de cet installateur Agama avec Secure Boot reste à vérifier.".into());
@@ -1625,7 +1625,7 @@ mod tests {
             "/dev/sda:DEMO-01",
         );
         assert_eq!(status, StatusCode::CONFLICT);
-        assert!(page.contains("Secure Boot est actif"), "{page}");
+        assert!(page.contains("Secure Boot est actif. XCP-ng ne démarre pas dans ce cas. L’installation n’est pas lancée."), "{page}");
         let (status, page) = install(
             r#"UPDATE machines SET inventory_json=json_set(inventory_json,'$.disks',json('[{"name":"sda","size_bytes":137438953472}]'));"#,
             "/dev/sda:137438953472",

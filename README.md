@@ -42,8 +42,8 @@ installation is recorded.
   Anaconda can send it.
 - For XCP-ng, download the verified full ISO from the catalog. Set the root
   password and select a disk by serial number or WWID. Use an untagged PXE
-  network and disable Secure Boot. PXE and disk boot with Secure Boot remain
-  to be tested.
+  network. If Secure Boot is active, XCP-ng cannot boot and TWT Deploy does not
+  start the installation.
 - For Secure Boot with Debian or Oracle Linux, first enroll your server’s key
   on the client. The server must provide a signed PXE chain for the client’s
   architecture. See the Linux installer guide.
@@ -92,6 +92,9 @@ Start on an isolated test network. Use a Linux host with an interface and a
 subnet that reach the PXE clients. Confirm the network and existing DHCP setup
 before enabling the PXE service or DHCP proxy. With Docker, the appliance uses
 the host network. [Network setup guide](docs/network-onboarding.md)
+
+Restrict the installation network to machines you intend to install and people
+you trust, because network boot traffic is unencrypted.
 
 ### APT on Debian 13
 

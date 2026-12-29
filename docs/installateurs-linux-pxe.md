@@ -5,6 +5,9 @@ secours. Ubuntu Server, CentOS Stream, Fedora Server, AlmaLinux et Rocky Linux
 peuvent être préparés en parallèle. Les images supplémentaires apparaissent
 dans le menu **Installateurs Linux** après leur téléchargement.
 
+Réservez le réseau d’installation aux machines à installer et aux personnes de
+confiance, car le démarrage par le réseau ne chiffre pas ses échanges.
+
 Ubuntu utilise l’ISO officielle et Autoinstall. TWT Deploy vérifie la signature et
 l’empreinte de cette ISO, puis signe le noyau. Les distributions RPM utilisent
 le noyau et l’initrd de l’arbre d’installation officiel. TWT Deploy vérifie les
@@ -167,7 +170,8 @@ publié dans le relevé signé de XCP-ng. Prévoyez de la place pour l’ISO et
 le dépôt extrait pendant la préparation.
 
 Inventoriez l’appareil en UEFI sur un réseau PXE sans VLAN marqué.
-Laissez Secure Boot désactivé. Depuis la fiche de l’appareil dans la
+Si Secure Boot est actif, XCP-ng ne démarre pas et l’installation n’est pas
+lancée. Depuis la fiche de l’appareil dans la
 nouvelle console, programmez l’installation avec le mot de passe de
 `root` et un disque entier identifié par son numéro de série ou son WWID.
 Le générateur du fichier de réponses s’arrête si cet identifiant
@@ -184,8 +188,7 @@ Le suivi distingue la fin de l’installation et la confirmation du
 premier démarrage depuis le disque.
 
 Sur Hyper-V, les essais du chargement Xen, de l’installation et du retour
-par le chargeur `EFI/xenserver` restent à faire. Les démarrages PXE et sur
-disque avec Secure Boot restent à vérifier.
+par le chargeur `EFI/xenserver` restent à faire.
 [Documentation XCP-ng](https://docs.xcp-ng.org/installation/install/)
 
 ## Proxmox VE

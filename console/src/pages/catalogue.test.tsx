@@ -33,5 +33,6 @@ test("XCP-ng 8.3 a une ligne de téléchargement et une icône générique", () 
   const page = renderToStaticMarkup(<Catalogue />);
   expect(page).toContain('aria-label="Télécharger XCP-ng 8.3"');
   expect(famille("xcp-ng").nom).toBe("XCP-ng");
+  expect(famille("xcp-ng").usage).toBe("Hyperviseur Xen. XCP-ng ne démarre pas avec Secure Boot actif.");
   expect(famille("xcp-ng").logo).toBeUndefined();
 });
