@@ -273,9 +273,10 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 - [x] Client UEFI Secure Boot, clé de l'instance inscrite avec MokManager, Debian 13
   installé jusqu'à la connexion.
 
-Ces deux clients sont des VM Hyper-V, avec TWT Deploy comme serveur DHCP. Restent à
-essayer : une machine physique, un client derrière le DHCP d'un routeur (mode proxy)
-et la lecture des éditions sur une vraie ISO Windows.
+Ces deux clients sont des VM Hyper-V, avec TWT Deploy comme serveur DHCP. La
+recette SELinux vérifie aussi le mode proxy avec un DHCP indépendant sur le
+réseau isolé du banc. Restent l’amorçage d’une machine physique derrière le DHCP
+d’un routeur et la lecture des éditions sur une ISO Windows autorisée.
 
 ### Lot 4
 
@@ -295,7 +296,7 @@ celles de Fedora (2.43 et 2.44). Une construction par version de Fedora n'apport
 rien et serait à refaire tous les six mois. Chemins, `gnupg2-verify` compris, relevés
 le 25 décembre 2026 dans les métadonnées des paquets.
 
-Écrit, sans aucun essai :
+Intégration :
 
 - [x] `host-base.sh` reconnaît `rpm:fedora44` et `rpm:fedora45`. Les autres versions et
   les dérivées restent inconnues.
@@ -310,17 +311,21 @@ le 25 décembre 2026 dans les métadonnées des paquets.
 - [x] CI des PR : chaîne de chargeurs, installation, mise à niveau et suppression du RPM
   EL10 dans Fedora 44 et 45, x86_64 et arm64. La publication DNF n'en dépend pas.
 
-À essayer :
+Réception sur Fedora :
 
-- [ ] Cette CI Fedora.
-- [ ] RPM 6 et DNF 5 : scriptlets, `sysusers.d`, installation d'un fichier non signé.
-- [ ] Module SELinux avec la politique de Fedora, en `enforcing`, `firewalld` actif
-  (`tests/integration/test_el10_selinux.sh`, ARM64 et x86_64).
-- [ ] Scripts sous Python 3.15 et certificats créés avec OpenSSL 4.0 (Fedora 45).
-- [ ] Téléchargement d'une image par `wget2`, avec sa progression.
-- [ ] Journal de `dnsmasq` 2.92 et 2.93 lu par le suivi.
-- [ ] Clients BIOS et UEFI Secure Boot installés jusqu'à la connexion.
-- [ ] Mise à niveau du système de Fedora 44 vers 45 avec TWT Deploy installé.
+- [x] [CI Fedora 44 et 45](https://github.com/TWTCloud/twt-deploy/actions/runs/51780970095)
+  en conteneur sur les deux architectures.
+- [x] [Fedora 44 et 45 AMD64 sur Hyper-V](https://github.com/TWTCloud/twt-deploy/pull/463#issuecomment-8065927941) :
+  RPM 6, DNF 5, SELinux `enforcing`, `firewalld`, passage de Fedora 44 à 45
+  avec le RPM installé. Sur Fedora 45, Python 3.15, OpenSSL 4.0 et `wget2`,
+  image Debian 13 vérifiée et deux clients installés, BIOS et UEFI Secure Boot.
+- [x] Fedora 45 ARM64 sur Mac mini (Apple Virtualization, noyau invité) : installation
+  des [RPM de recette `ci1` puis `ci2`](https://github.com/TWTCloud/twt-deploy/actions/runs/52483905648)
+  du commit `2d8bed26`, sous RPM 6.1, DNF 5.4, Python 3.15 et OpenSSL 4.0.
+  Pare-feu fermé puis ouvert, DHCP intégré, proxy DHCP avec serveur de baux
+  indépendant, annonces et transferts TFTP UEFI x64 et ARM64, suivi des annonces
+  `dnsmasq` 2.93 dans la base et menu HTTP. La mise à niveau reprend les services
+  configurés. Aucun refus SELinux avec `enforcing`.
 
 Reste à décider avant une publication : l'adresse du dépôt pour Fedora. Le fichier
 `.repo` actuel se nomme « Enterprise Linux 10 », mais ses paquets conviennent.
@@ -378,15 +383,26 @@ Jamais d'émulation.
 | --- | --- |
 | CI en conteneur | Construction, installation, services, dépôt signé. Ni SELinux ni démarrage PXE |
 | VM AMD64 sous Hyper-V | SELinux et `firewalld` actifs, proxy DHCP et TFTP, clients BIOS et UEFI Secure Boot jusqu'à la connexion |
-| VM ARM64 en virtualisation native sur Apple silicon | Installation, services, SELinux, construction des chargeurs |
+| VM ARM64 en virtualisation native sur Apple silicon | Installation, services, SELinux, construction et transfert des chargeurs BIOS et UEFI |
 
-La VM ARM64 doit avoir son propre noyau : une machine légère qui partage le noyau
-de son hôte ne valide pas SELinux. Le démarrage d'un client x86 depuis un serveur
-RPM ARM64 reste un essai réel à faire.
+Sur une VM neuve avec SELinux `enforcing`, `firewalld` et `auditd` actifs, copier
+les deux RPM de l’artefact CI de la bonne architecture et lancer la
+[recette](../tests/integration/test_el10_selinux.sh) avec la
+[sonde DHCP](../tests/integration/fixtures/dhcp_client.py) :
+
+```bash
+sudo bash test_el10_selinux.sh 'twt-deploy-0.0.1~ci1.aarch64.rpm' dhcp_client.py 'twt-deploy-0.0.1~ci2.aarch64.rpm'
+```
+
+La sonde vérifie que le bail vient du DHCP indépendant et que le proxy ne
+propose pas d’adresse. Une requête PXE sur UDP 4011 donne le chargeur attendu
+pour chaque architecture, puis TFTP le livre. Le journal de `dnsmasq` doit faire
+apparaître le client comme détecté par DHCP proxy dans la base. Le démarrage
+d’un vrai client x86 depuis un serveur RPM ARM64 reste un essai réel à faire.
 
 ## Reprise
 
-Lots 1 à 3 fusionnés dans `main` le 25 décembre 2026 (PR 439, 441 et 445). Lot 4 codé
-et essayé avec une clé jetable. Lot 5 (Fedora) écrit, sans essai. Aucun RPM n'est publié
-et aucune prise en charge n'est annoncée. Ensuite : les essais du lot 5, et l'activation
-ci-dessus sur accord explicite.
+Lots 1 à 3 fusionnés dans `main` le 25 décembre 2026 (PR 439, 441 et 445). Lot 4
+essayé avec une clé jetable. Lot 5 fusionné dans la PR 463 et reçu en VM Fedora.
+L’activation DNF attend un accord explicite. Pour les systèmes installés sur les
+appareils, voir les [preuves de réception par système](recette-systemes-serveurs.md).
