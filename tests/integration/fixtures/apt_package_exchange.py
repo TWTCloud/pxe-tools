@@ -470,8 +470,10 @@ def recover(scenario, version):
     if configured.returncode:
         assert scenario != 'download' and output('dpkg', '--audit')
     # On Ubuntu the old package cannot be configured again, so the documented
-    # repair upgrades it together with the new package.
-    apt_exchange('--fix-broken', 'install', *([CORE, OLD] if UBUNTU else []))
+    # repair upgrades it together with the new package, and with both names of the
+    # Ansible add-on where it is installed.
+    names = [CORE, OLD, *([CORE+'-ansible', OLD+'-ansible'] if MODULE else [])] if UBUNTU else []
+    apt_exchange('--fix-broken', 'install', *names)
     apt_exchange('full-upgrade')
     if scenario == 'transition':
         assert invocations == [output('systemctl', 'show', '-p', 'InvocationID', '--value', unit)
