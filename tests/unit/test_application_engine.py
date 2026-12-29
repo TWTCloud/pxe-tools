@@ -21,10 +21,6 @@ import crypto
 import remote_hosts
 import worker
 
-spec = importlib.util.spec_from_file_location('application_package', NATIVE / 'build-local-applications-package.py')
-package = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(package)
-
 
 class Engine(unittest.TestCase):
     def setUp(self):
@@ -309,54 +305,6 @@ class Engine(unittest.TestCase):
             self.assertEqual(upgrade_lifecycle.Lifecycle.blockers(db), [])
             db.execute("UPDATE application_installs SET status='running'")
             self.assertEqual(upgrade_lifecycle.Lifecycle.blockers(db), [{'source': 'application_installs', 'id': 1}])
-
-
-class Package(unittest.TestCase):
-    def test_checked_sources_and_control(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / 'candidate.deb'
-            staged = {}
-
-            def inspect(command, *, check):
-                self.assertEqual(command[:3], ['dpkg-deb', '--build', '--root-owner-group'])
-                root, archive = command[3:]
-                control = (root / 'DEBIAN/control').read_text()
-                self.assertIn('Package: pxe-tools-applications\n', control)
-                self.assertIn('Architecture: all\n', control)
-                self.assertIn('Depends: pxe-tools-ansible, twt-deploy (>= 0.1.0~beta74)\n', control)
-                self.assertEqual(sorted(path.name for path in (root / 'DEBIAN').iterdir()), ['control'])
-                staged.update((path.relative_to(root / package.PAYLOAD).as_posix(), path.read_bytes())
-                              for path in (root / package.PAYLOAD).rglob('*') if path.is_file())
-                archive.write_bytes(b'fixture')
-
-            files = package.sources()
-            with patch.object(package, 'subprocess', subprocess):
-                original = subprocess.run
-                with patch.object(subprocess, 'run', side_effect=lambda command, **kwargs:
-                                  inspect(command, **kwargs) if command[0] == 'dpkg-deb' else original(command, **kwargs)):
-                    package.build(output, '0.1.0~beta74')
-            self.assertEqual(staged, files)
-            self.assertIn('catalogue/docuseal/application.json', staged)
-            with self.assertRaises(FileExistsError):
-                package.build(output, '0.1.0~beta74')
-            altered = self.enterContext(tempfile.TemporaryDirectory())
-            copy = Path(altered)
-            shutil.copytree(package.MODULE, copy, dirs_exist_ok=True)
-            (copy / 'applications.yml').write_text('# fichier modifié\n')
-            with patch.object(package, 'MODULE', copy), \
-                    patch.object(package, 'checked_file', side_effect=lambda _, path, __: path):
-                with self.assertRaisesRegex(ValueError, 'input changed'):
-                    package.sources()
-
-    @unittest.skipUnless(shutil.which('dpkg-deb'), 'dpkg-deb indisponible')
-    def test_real_debian_package(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / 'applications.deb'
-            package.build(output, '0.1.0~beta74')
-            self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', output, 'Package'], text=True).strip(),
-                             package.PACKAGE)
-            for line in subprocess.check_output(['dpkg-deb', '-c', output], text=True).splitlines():
-                self.assertEqual(line.split()[1], 'root/root')
 
 
 if __name__ == '__main__':

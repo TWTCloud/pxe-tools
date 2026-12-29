@@ -220,17 +220,31 @@ impl Route {
 }
 
 pub(super) fn catalogue(db: &Connection) -> Result<Value, ErrorBox> {
-    let available = setting(db, "ansible_enabled")? == "on" && Path::new(CATALOGUE).try_exists()?;
-    let items = if available {
-        applications::catalogue(Path::new(CATALOGUE))?
-    } else {
-        vec![]
+    Ok(catalogue_at(
+        Path::new(CATALOGUE),
+        setting(db, "ansible_enabled")? == "on",
+        crate::apt_updates::module_installed(),
+    ))
+}
+
+fn catalogue_at(root: &Path, enabled: bool, module_installed: bool) -> Value {
+    let items = match applications::catalogue(root) {
+        Ok(items) if enabled => items,
+        Ok(_) => return json!({"items":[]}),
+        Err(_) => {
+            let message = if !module_installed && matches!(root.try_exists(), Ok(false)) {
+                "Installez le module Ansible depuis les réglages de TWT Deploy."
+            } else {
+                "Mettez à jour le module Ansible ou, avec Docker, l’image de TWT Deploy."
+            };
+            return json!({"items":[], "unavailable":message});
+        }
     };
-    Ok(json!({"items":items.iter().map(|app| json!({
+    json!({"items":items.iter().map(|app| json!({
         "id":app["id"], "name":app["name"], "version":app["version"],
         "description":app["description"], "recommended":app["recommended"],
         "field_groups":app["field_groups"], "fields":app["fields"],
-    })).collect::<Vec<_>>()}))
+    })).collect::<Vec<_>>()})
 }
 
 fn writable(path: &Path) -> rusqlite::Result<Connection> {

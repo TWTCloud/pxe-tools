@@ -1,0 +1,6 @@
+pxe-tools-ansible (0.1.0~beta75) stable; urgency=medium
+
+  * Assurer l’échange vers le paquet twt-deploy-ansible.
+  * Transition to the twt-deploy-ansible package.
+
+ -- PXE Tools <security@pxetools.com>  Tue, 29 Dec 2026 05:43:51 +0100

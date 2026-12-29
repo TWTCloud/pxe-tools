@@ -59,14 +59,14 @@ Chaque ligne a une clé `etape` (`machine`, `base`, `application`,
 à la fin et retire le dossier temporaire de la cible. La fiche de l’application
 affiche le chemin du journal technique si l’opération échoue.
 
-## Paquet facultatif
+## Livraison
 
-Sur Debian 13, construisez le paquet de la même version que TWT Deploy avec
-`python3 packaging/native/build-local-applications-package.py /chemin/pxe-tools-applications.deb --version VERSION`.
-Il dépend de `pxe-tools-ansible` et fournit le catalogue et les playbooks sous
-`/usr/share/pxe-tools/applications`. Le serveur vérifie leur empreinte avant
-de transmettre une copie au worker. Si vous modifiez le module dans les sources,
-actualisez `files.sha256` et reconstruisez le serveur avec le paquet.
+Sur Debian 13, installez le module Ansible depuis les réglages de TWT Deploy.
+Le paquet `twt-deploy-ansible` et l’image Docker fournissent le catalogue et
+les playbooks sous `/usr/share/pxe-tools/applications`. Le serveur vérifie leur
+empreinte avant de transmettre une copie au worker. Si vous modifiez ces
+fichiers dans les sources, actualisez `files.sha256` et reconstruisez ensemble
+le serveur et son paquet Ansible ou son image Docker.
 
 ## Choisir la façade
 

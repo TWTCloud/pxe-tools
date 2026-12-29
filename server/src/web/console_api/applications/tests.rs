@@ -12,6 +12,30 @@ use serde_json::{json, Value};
 
 const REMOTE: &str = "/admin/api/remote-hosts/9/applications";
 
+#[test]
+fn le_catalogue_indique_s_il_faut_installer_ou_mettre_a_jour_le_module() {
+    let root = std::env::temp_dir().join(crate::random_hex::<16>().unwrap());
+    let catalogue = |installed| super::catalogue_at(&root, false, installed);
+    assert_eq!(
+        catalogue(false),
+        json!({"items":[], "unavailable":"Installez le module Ansible depuis les réglages de TWT Deploy."})
+    );
+    let a_mettre_a_jour = json!({"items":[],
+        "unavailable":"Mettez à jour le module Ansible ou, avec Docker, l’image de TWT Deploy."});
+    assert_eq!(catalogue(true), a_mettre_a_jour);
+    for (name, contents) in
+        crate::applications::bundle(std::path::Path::new(super::CATALOGUE)).unwrap()
+    {
+        let file = root.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, contents).unwrap();
+    }
+    assert_eq!(catalogue(true), json!({"items":[]}));
+    std::fs::write(root.join("applications.yml"), "# ancienne version").unwrap();
+    assert_eq!(super::catalogue_at(&root, true, true), a_mettre_a_jour);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 fn bench() -> Bench {
     crate::web::testing::master_key();
     let bench = Bench::new();

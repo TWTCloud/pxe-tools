@@ -11,6 +11,7 @@ on:
       - packaging/ci/collect-rust-notices.py
       - packaging/changelogs/**
       - packaging/native/**
+      - modules/applications/**
       - server/src/apt_updates.rs
       - server/src/web/updates.rs
       - tools/windows-pxe/**

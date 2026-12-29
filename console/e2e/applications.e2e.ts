@@ -86,6 +86,23 @@ test("l’assistant propose une étape facultative et transmet les champs de l�
   ] });
 });
 
+test("l’assistant indique quel module installer et permet de continuer", async ({ page, serveur }) => {
+  const { id } = await preparer(serveur);
+  const message = "Installez le module Ansible depuis les réglages de TWT Deploy.";
+  await modifierReponse<OptionsInstallation>(page, `/admin/api/devices/${id}/install-options`, (options) => ({
+    ...options, applications: [], applications_error: message,
+  }));
+  await ouvrir(page, `/appareils/${id}/installer`, "Installer un système");
+  await page.getByRole("button", { name: /^Debian 13\.7\.0/ }).click();
+  await page.getByRole("button", { name: /nvme0n1/ }).click();
+  await page.getByRole("combobox", { name: "Modèle d’installation" }).click();
+  await page.getByRole("option", { name: /^Debian 13 · Standard/ }).click();
+  await page.getByRole("button", { name: "Continuer" }).click();
+  await expect(page.getByText(message)).toBeVisible();
+  await page.getByRole("button", { name: "Vérifier avant d’installer" }).click();
+  await expect(page.getByRole("heading", { name: "Installer Debian 13.7.0 ?" })).toBeVisible();
+});
+
 test("l’étape Applications suit la compatibilité serveur pour toutes les familles", async ({ page, serveur }) => {
   const { id } = await preparer(serveur);
   const compatibles = new Set(["debian", "ubuntu", "fedora"]);
@@ -220,6 +237,15 @@ test("l’encadré d’accès disparaît à l’heure prévue", async ({ page })
   await page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Nextcloud" }) })
     .getByRole("button", { name: "Actions", exact: true }).press("Enter");
   await expect(page.getByRole("menuitem", { name: "Réinitialiser l’accès" })).toBeVisible();
+});
+
+test("l’ajout d’une application indique comment mettre à jour le catalogue", async ({ page }) => {
+  const message = "Mettez à jour le module Ansible ou, avec Docker, l’image de TWT Deploy.";
+  await jouer(page, "GET", "/admin/api/devices/6/applications", { items: [], ready: true });
+  await jouer(page, "GET", "/admin/api/applications", { items: [], unavailable: message });
+  await ouvrir(page, "/appareils/6", "atelier-06");
+  await page.getByRole("region", { name: "Applications" }).getByRole("button", { name: "Ajouter" }).click();
+  await expect(page.getByText(message)).toBeVisible();
 });
 
 test("la fiche d’un serveur existant propose la maintenance et confirme par saisie", async ({ page, browserName }) => {

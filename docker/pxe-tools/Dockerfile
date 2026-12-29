@@ -214,15 +214,17 @@ ENTRYPOINT ["/init"]
 
 # The built interface is the same for every architecture.
 FROM --platform=$BUILDPLATFORM node:26-trixie-slim AS console-build
-WORKDIR /source
+WORKDIR /source/console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci
 COPY console/ ./
+COPY modules/applications/catalogue/ /source/modules/applications/catalogue/
 RUN npm run build
 
 FROM rust:1.96.0-trixie AS rust-build
 WORKDIR /source
 COPY server/ server/
+COPY modules/applications/ modules/applications/
 COPY tools/windows-pxe/start.cmd tools/windows-pxe/bootstrap.cmd tools/windows-pxe/winpeshl.ini tools/windows-pxe/unattend.xml tools/windows-pxe/pxe-tools-ssh.ps1 tools/windows-pxe/
 COPY app/db/schema.sqlite.sql app/db/schema.sqlite.sql
 COPY app/public/favicon.svg app/public/favicon.svg
@@ -233,7 +235,7 @@ COPY docker/pxe-tools/keyrings/pxe-proxmox-release.gpg docker/pxe-tools/keyrings
 COPY packaging/ci/collect-rust-notices.py /source/collect-rust-notices.py
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 RUN rustup component add rust-docs
-COPY --from=console-build /source/dist/ console/dist/
+COPY --from=console-build /source/console/dist/ console/dist/
 RUN PXE_TOOLS_REQUIRE_CONSOLE=1 cargo build --locked --release --manifest-path server/Cargo.toml \
     && strip server/target/release/pxe-tools-server \
     && python3 /source/collect-rust-notices.py /source/rust-notices
@@ -269,6 +271,8 @@ COPY --from=windows-pxe-build --chmod=0644 /pxe-winpe.exe /srv/http/static-bin/p
 COPY --from=rust-build /source/rust-notices/ /usr/share/doc/pxe-tools/rust/
 COPY --chmod=0755 server/packaging/start-guided.sh /usr/lib/pxe-tools/start-guided.sh
 COPY --from=server-runtime-files /runtime/ /
+COPY --from=rust-build /source/modules/applications/ /usr/share/pxe-tools/applications/
+RUN cd /usr/share/pxe-tools/applications && sha256sum --strict -c files.sha256 && chmod -R a-w .
 EXPOSE 443
 
 FROM guided AS default

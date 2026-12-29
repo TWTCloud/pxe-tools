@@ -19,6 +19,8 @@ if _inventory_spec is None or _inventory_spec.loader is None:
 source_inventory = importlib.util.module_from_spec(_inventory_spec)
 _inventory_spec.loader.exec_module(source_inventory)
 DROP_IN = '/usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf'
+APPLICATIONS = 'modules/applications'
+APPLICATIONS_PAYLOAD = 'usr/share/pxe-tools/applications'
 CONTROL = '''Package: {package_name}
 Version: {version}
 Architecture: all
@@ -73,6 +75,25 @@ if [ "$1" = purge ]; then echo 'Ansible workspace, home and account were kept.' 
 '''
 
 
+def stage_applications(root: Path, tracked: set[str]) -> None:
+    manifest = f'{APPLICATIONS}/files.sha256'
+    expected = {name for name in tracked if name.startswith(f'{APPLICATIONS}/') and name != manifest}
+    for line in source_inventory.checked_file(ROOT, ROOT / manifest, tracked).read_text().splitlines():
+        digest, name = line.split('  ', 1)
+        source = f'{APPLICATIONS}/{name}'
+        if source not in expected:
+            raise ValueError(f'Unexpected application package input: {name}')
+        expected.remove(source)
+        contents = source_inventory.checked_file(ROOT, ROOT / source, tracked).read_bytes()
+        if hashlib.sha256(contents).hexdigest() != digest:
+            raise ValueError(f'Application package input changed: {name}')
+        target = root / APPLICATIONS_PAYLOAD / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(contents)
+    if expected or not (root / APPLICATIONS_PAYLOAD / 'applications.yml').is_file():
+        raise ValueError('Application package inputs differ from the tracked file list')
+
+
 def build(destination: Path, version: str = '0.0.1~local1', *, package_name: str = 'pxe-tools-ansible-local-test') -> None:
     if package_name not in ('pxe-tools-ansible-local-test', 'pxe-tools-ansible', 'twt-deploy-ansible'):
         raise ValueError('Unsupported package name')
@@ -100,6 +121,10 @@ def build(destination: Path, version: str = '0.0.1~local1', *, package_name: str
     with tempfile.TemporaryDirectory(prefix='pxe-native-ansible-package-') as temporary:
         root=Path(temporary)/'root'; control=root/'DEBIAN'; control.mkdir(parents=True)
         (control/'control').write_text(CONTROL.format(version=version, package_name=package_name, maintainer=maintainer, base_package=base_package, minimum_base=minimum_base, maximum_base=maximum_base))
+        if package_name != 'pxe-tools-ansible':
+            stage_applications(root, tracked)
+            with (control/'control').open('a') as fields:
+                fields.write('Conflicts: pxe-tools-applications\n')
         preinst = PREINST
         if exchange:
             with (control/'control').open('a') as fields:

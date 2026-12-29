@@ -62,6 +62,52 @@ class PackageOwnership(unittest.TestCase):
                                          (True, {}))
                         run.assert_called_once_with(['dpkg', '--compare-versions', version, 'lt', EXCHANGE_VERSION])
 
+    def test_application_files_are_checked_and_owned_by_the_ansible_module(self):
+        spec = importlib.util.spec_from_file_location(
+            'ansible_package', ROOT / 'packaging/native/build-local-ansible-package.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        module = ROOT / builder.APPLICATIONS
+        manifest = (module / 'files.sha256').read_text().splitlines()
+        expected = {name: digest for digest, name in (line.split('  ', 1) for line in manifest)}
+        version = (ROOT / 'packaging/ci/release-version.txt').read_text().strip()
+        run = subprocess.run
+
+        def pack(command, **options):
+            if command[0] == 'dpkg':
+                return
+            if command[0] != 'dpkg-deb':
+                return run(command, **options)
+            staged, archive = map(Path, command[-2:])
+            control = (staged / 'DEBIAN/control').read_text()
+            payload = staged / builder.APPLICATIONS_PAYLOAD
+            if control.startswith('Package: twt-deploy-ansible\n'):
+                actual = {file.relative_to(payload).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+                          for file in payload.rglob('*') if file.is_file()}
+                self.assertEqual(actual, expected)
+                self.assertIn('Conflicts: pxe-tools-applications\n', control)
+                preinst = (staged / 'DEBIAN/preinst').read_text()
+                for name, digest in expected.items():
+                    self.assertIn(json.dumps([f'/{builder.APPLICATIONS_PAYLOAD}/{name}', digest]), preinst)
+            else:
+                self.assertFalse(payload.exists())
+            archive.touch()
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(builder.subprocess, 'run', side_effect=pack):
+            root = Path(temporary)
+            for package in ('twt-deploy-ansible', 'pxe-tools-ansible'):
+                builder.build(root / f'{package}.deb', version, package_name=package)
+            modified = root / 'applications.yml'
+            modified.write_text('# ancienne version\n')
+            checked_file = builder.source_inventory.checked_file
+
+            def input_file(root, path, tracked):
+                return modified if path == module / 'applications.yml' else checked_file(root, path, tracked)
+
+            with patch.object(builder.source_inventory, 'checked_file', side_effect=input_file):
+                with self.assertRaisesRegex(ValueError, 'Application package input changed'):
+                    builder.build(root / 'invalid.deb', version, package_name='twt-deploy-ansible')
+
 
 @contextmanager
 def database_connection(*args, **kwargs):

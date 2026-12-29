@@ -102,12 +102,12 @@ DocuSeal garde sa mention d'origine à l'écran : sa licence l'exige.
 
 ### Où vit le code
 
-Dans ce dépôt, sous `modules/applications/`, livré par un paquet facultatif `pxe-tools-applications` qui dépend de
-`pxe-tools-ansible`. L’utilisateur n'a aucun dépôt Git à créer.
+Dans ce dépôt, sous `modules/applications/`. Le paquet facultatif `twt-deploy-ansible` et l’image Docker
+installent ces fichiers dans `/usr/share/pxe-tools/applications`. L’utilisateur n’a aucun dépôt Git à créer.
 
-Ces fichiers sont signés avec le reste du logiciel. Ils n'ont donc pas à passer par l'approbation des sources, qui
-reste entière pour les playbooks de l'utilisateur. Un playbook personnel et des applications fournies peuvent se
-suivre sur la même machine : le playbook personnel passe en premier.
+Le serveur vérifie ces fichiers avec les empreintes intégrées au binaire. Ils sont dispensés d’approbation des
+sources. Un playbook personnel reste soumis à cette approbation et passe en premier lorsque les deux sont prévus
+sur la même machine.
 
 ## Par l'API
 

@@ -190,6 +190,7 @@ function AjouterApplication({ cible, id, exclues, fermer, inventaire }: {
   const [saisies, setSaisies] = useState<SaisieApplication[]>([]);
   const [envoi, setEnvoi] = useState(false);
   if (!donnees) return <Attente erreur={erreur} />;
+  if (donnees.unavailable) return <Banner variant="alert" title="Applications indisponibles" description={donnees.unavailable} />;
   const catalogue = donnees.items.filter((app) => !exclues.includes(app.id) || saisies.some((s) => s.application === app.id));
   if (!catalogue.length) return <p className="m-0 text-sm text-kumo-subtle">Aucune application disponible.</p>;
   return (

@@ -175,12 +175,17 @@ fingerprint=$(docker exec "$name" openssl x509 -in "$cert" -noout -fingerprint -
 if [ "$variant" = apt ]; then
     docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "${PXE_TEST_APT_VERSION:?}" <<'APT_UPGRADE'
         set -o pipefail
+        apps=/usr/share/pxe-tools/applications
+        test ! -e "$apps"
         # Pull requests can build the same version string as the released package.
         # Reinstall so this fixture always runs the candidate binary.
         apt-get install -y --no-remove --no-install-recommends /mnt/pxe-fixture/keyring.deb /mnt/pxe-fixture/{server,server-ansible,core-transition,module-transition}.deb
         for package in pxe-tools pxe-tools-ansible twt-deploy twt-deploy-ansible; do
             test "$(dpkg-query -W -f='${Version}' "$package")" = "$1"
         done
+        test -f "$apps/applications.yml"
+        find "$apps" -type f -print0 | xargs -0 dpkg-query -S |
+            awk '!/^twt-deploy-ansible: / { exit 1 }'
         candidate_sha=$(dpkg-deb --fsys-tarfile /mnt/pxe-fixture/server.deb \
             | tar -xOf - ./usr/lib/pxe-tools/pxe-tools-server | sha256sum)
         installed_sha=$(sha256sum /usr/lib/pxe-tools/pxe-tools-server)
@@ -305,7 +310,7 @@ if [[ "$variant" == apt ]]; then
         for package in pxe-tools pxe-tools-ansible twt-deploy twt-deploy-ansible; do
             if dpkg-query -W "$package" >/dev/null 2>&1; then exit 1; fi
         done
-        for path in /etc/pxe-tools /var/lib/pxe-tools /var/lib/pxe-tools-native /opt/pxe-tools; do
+        for path in /etc/pxe-tools /var/lib/pxe-tools /var/lib/pxe-tools-native /opt/pxe-tools /usr/share/pxe-tools/applications; do
             test ! -e "$path"
         done
         test ! -L /etc/systemd/system/pxe-tools-apt-update.service

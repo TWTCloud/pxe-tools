@@ -221,13 +221,17 @@ impl Route {
                         windows::options(db, &library.editions, client, *id, &device)?
                             .unwrap_or_default();
                     options["ansible"] = ansible(db, can_ansible)?;
-                    if account.allows(Permission::ApplicationsRead) && account.allows(Permission::ApplicationsWrite) {
-                        match applications::catalogue(db) {
-                            Ok(mut catalogue) if catalogue["items"].as_array().is_some_and(|items| !items.is_empty()) => {
-                                options["applications"] = catalogue["items"].take();
-                            }
-                            Err(_) => options["applications_error"] = json!("Le catalogue des applications est indisponible."),
-                            _ => (),
+                    if account.allows(Permission::ApplicationsRead)
+                        && account.allows(Permission::ApplicationsWrite)
+                    {
+                        let mut catalogue = applications::catalogue(db)?;
+                        if let Some(reason) = catalogue.get_mut("unavailable") {
+                            options["applications_error"] = reason.take();
+                        } else if catalogue["items"]
+                            .as_array()
+                            .is_some_and(|items| !items.is_empty())
+                        {
+                            options["applications"] = catalogue["items"].take();
                         }
                     }
                     json_reply(StatusCode::OK, options)

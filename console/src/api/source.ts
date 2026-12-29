@@ -48,7 +48,7 @@ export interface Source {
   annulerTest(id: string): Promise<void>;
   effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
   /** Les images, modèles et disques proposés à cet appareil. */
-  catalogueApplications(): Promise<{ items: ApplicationCatalogue[] }>;
+  catalogueApplications(): Promise<{ items: ApplicationCatalogue[]; unavailable?: string }>;
   applications(cible: CibleApplication, id: string): Promise<ApplicationsCible>;
   installerApplication(cible: CibleApplication, id: string, saisie: SaisieApplication): Promise<unknown>;
   commanderApplication(id: number, commande: CommandeApplication, confirm?: string): Promise<unknown>;
