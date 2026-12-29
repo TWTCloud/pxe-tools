@@ -67,6 +67,8 @@ const JOBS: &[(&str, &str, Option<&str>)] = &[
     (AUTO_CATALOG, "bootstrap-refresh-catalog-v2.sh", None),
     (crate::alpine::JOB, "bootstrap-prepare-alpine.sh", None),
     (iso_share::JOB, "bootstrap-apply-iso-share.sh", None),
+    (iso_share::IMPORT, "bootstrap-shared-iso.sh", None),
+    (iso_share::REMOVE, "bootstrap-shared-iso.sh", Some("PXE_REMOVE_SHARED_ISO")),
 ];
 
 pub(super) fn supports(kind: &str) -> bool {
@@ -246,6 +248,15 @@ fn finish(
         tx.execute("INSERT INTO settings(key,value) VALUES('catalog_auto_refresh_last_at',?1)
                     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
                    [crate::now().to_string()])?;
+    }
+    if updated == 1 && ok && iso_share::enabled(&tx)? {
+        let changes_share = tx.query_row(
+            "SELECT job_type IN (?2,?3) FROM init_jobs WHERE id=?1",
+            params![id, iso_share::IMPORT, iso_share::REMOVE], |row| row.get::<_, bool>(0),
+        )?;
+        if changes_share {
+            iso_share::queue(&tx, "Mise à jour des images du partage NFS")?;
+        }
     }
     if updated == 1 && !ok && alpine.waiting() {
         tx.execute(

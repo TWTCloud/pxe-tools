@@ -12,6 +12,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::{env, path::Path};
 
+mod imports;
+pub(super) use imports::serve as images;
+
 #[cfg(test)]
 mod tests;
 
@@ -106,7 +109,7 @@ fn save(path: &Path, form: &[u8], unavailable: Option<&str>) -> Result<Reply, Er
     let mut db = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Without a change while off, there is nothing to stop.
-    let apply = enabled || iso_share::enabled(&tx)?;
+    let apply = enabled || iso_share::enabled(&tx)? || state(&tx, unavailable)?["job"]["status"] == "failed";
     store(&tx, iso_share::ENABLED, if enabled { "on" } else { "off" })?;
     store(&tx, iso_share::CLIENTS, &serde_json::to_string(&clients)?)?;
     if apply {

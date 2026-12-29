@@ -12,8 +12,8 @@ stockage. Chaque ISO n'est stockée qu'une fois.
 - Le serveur NFS du système : `nfs-kernel-server` sur Debian et Ubuntu, `nfs-utils` sur Red Hat. Le paquet de
   TWT Deploy le suggère sans l'installer. Sur Debian et Ubuntu, son installation démarre aussi le serveur NFS du
   système, sans rien exporter.
-- Au moins une ISO Debian ou Ubuntu téléchargée et conservée. Celle de Proxmox VE n'est pas partagée : elle est
-  préparée pour ce serveur et installe sans rien demander.
+- Au moins une ISO Debian ou Ubuntu téléchargée et conservée, ou une image ajoutée par URL.
+  L’image PXE préparée pour l’installation automatique de Proxmox VE reste réservée à cet usage.
 
 ## Régler le partage
 
@@ -45,6 +45,22 @@ Il n'y a pas encore d'écran (lot 11 du [plan](plan-images-et-sans-pxe.md)). Le 
 Règles de la liste : IPv4 seulement, 32 entrées au plus, sous-réseau écrit par son adresse de réseau
 (`192.0.2.0/24`, pas `192.0.2.7/24`), jamais plus large que `/8`. Une liste vide ne partage rien et empêche
 l'activation.
+
+## Ajouter une ISO par URL
+
+Préparez le nom du fichier, l’adresse HTTPS de téléchargement et l’empreinte SHA-256 publiée par son éditeur.
+L’ajout utilise les routes d’administration suivantes, avec la même session que le réglage du partage.
+
+| Route | Paramètres et résultat |
+|---|---|
+| `GET /settings/iso-share/images` | `images` donne les imports, leur progression et une éventuelle erreur. `published` donne les noms disponibles dans `template/iso`. |
+| `POST /settings/iso-share/images` | Formulaire `name`, `url`, `sha256`. Réponse 202 avec l’`id` de la tâche. |
+| `POST /settings/iso-share/images/remove` | Formulaire `id`, identifiant de l’import à retirer. Réponse 202 avec l’`id` de la tâche de retrait. |
+
+La source et ses redirections utilisent HTTPS sur le port 443 et pointent vers des adresses publiques. Le serveur
+distant doit annoncer la taille de l’image, limitée à 64 Gio. TWT Deploy vérifie l’espace libre avant le transfert,
+puis l’empreinte complète. Une ISO vérifiée est disponible sous `iso-<id>-<nom>.iso` dès la mise à jour du partage.
+L’import utilise le disque local des images PXE. On peut préparer l’ISO lorsque le partage est désactivé.
 
 ## Déclarer le stockage dans Proxmox VE
 

@@ -28,8 +28,9 @@ pub fn recover(path: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
     let deletions = tx.execute(
         "UPDATE init_jobs SET status='pending', updated_at=CURRENT_TIMESTAMP
          WHERE status='running' AND (job_type GLOB 'image:delete:*'
-           OR job_type IN (?1,?2,?3,?4,'bootstrap:render_templates'))",
-        [factory_reset::JOB, crate::media::JOB, crate::alpine::JOB, crate::alpine::REMOVE],
+           OR job_type IN (?1,?2,?3,?4,?5,?6,'bootstrap:render_templates'))",
+        [factory_reset::JOB, crate::media::JOB, crate::alpine::JOB, crate::alpine::REMOVE,
+         bootstrap::iso_share::IMPORT, bootstrap::iso_share::REMOVE],
     )?;
     let failed = tx.execute(
         "UPDATE init_jobs SET status='failed', ended_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP,
