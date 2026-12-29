@@ -157,7 +157,18 @@ Le serveur n'utilise `wimlib` que pour une commande : `wimlib-imagex info
 --extract-xml`, qui donne la liste des éditions. Ce bloc XML n'est pas compressé et
 son emplacement figure dans l'en-tête du fichier. `windows-netboot.py` le lit
 lui-même quand `wimlib-imagex` est absent ; Debian garde `wimlib`. La CI compare les
-deux lectures sur un WIM et un ESD ; une vraie ISO Windows reste à essayer.
+deux lectures sur un WIM et un ESD.
+
+Sur AlmaLinux 10.3 x86_64 sous Hyper-V, SELinux `enforcing` et sans
+`wimlib-imagex`, `windows-netboot.py` du
+[RPM `ci2` de `2d8bed26`](https://github.com/TWTCloud/twt-deploy/actions/runs/52483905648)
+a lu `sources/install.wim` sur une ISO d’évaluation Windows Server 2025 x64
+en-US montée en lecture seule. La commande `editions` a rendu les index 1
+Standard Core, 2 Standard Desktop Experience, 3 Datacenter Core et 4 Datacenter
+Desktop Experience. Le script est identique à celui du
+[RPM de `c8ff7369`](https://github.com/TWTCloud/twt-deploy/actions/runs/52617436148).
+L’installation PXE de Windows depuis ce serveur RPM reste à essayer.
+[Média officiel](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025)
 
 ### Construction
 
@@ -279,8 +290,8 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 
 Ces deux clients sont des VM Hyper-V, avec TWT Deploy comme serveur DHCP. La
 recette SELinux vérifie aussi le mode proxy avec un DHCP indépendant sur le
-réseau isolé du banc. Restent l’amorçage d’une machine physique derrière le DHCP
-d’un routeur et la lecture des éditions sur une ISO Windows autorisée.
+réseau isolé du banc. L’amorçage d’une machine physique derrière le DHCP d’un
+routeur reste à essayer.
 
 ### Lot 4
 
