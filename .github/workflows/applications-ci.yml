@@ -29,14 +29,47 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    name: Préparer les recettes
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Lister les applications et les cibles
+        id: matrix
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import itertools
+          import json
+          from pathlib import Path
+
+          runners = ('ubuntu-24.04', 'ubuntu-24.04-arm')
+          systems = ('debian:13', 'ubuntu:24.04', 'ubuntu:26.04', 'fedora:43', 'fedora:44', 'fedora:45')
+          catalogue = Path('modules/applications/catalogue')
+          candidates = Path('tests/integration/application-candidates')
+          apps = sorted(path.parent.name for path in catalogue.glob('*/application.json'))
+          include = [
+              dict(application=app, runner=runner, system=system, candidate=False)
+              for app, runner, system in itertools.product(apps, runners, systems)
+          ]
+          for path in sorted(candidates.glob('*/application.json')):
+              app = path.parent.name
+              # Only the published TWT Cast images are limited to AMD64.
+              supported_runners = runners[:1] if app == 'twt-cast' else runners
+              include.extend(dict(application=app, runner=runner, system='debian:13', candidate=True)
+                             for runner in supported_runners)
+          print('matrix=' + json.dumps({'include': include}, separators=(',', ':')))
+          PY
+
   applications:
     name: ${{ matrix.system }} · ${{ matrix.application }} · ${{ matrix.runner }}
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        system: ['debian:13', 'ubuntu:24.04', 'ubuntu:26.04', 'fedora:43', 'fedora:44', 'fedora:45']
-        application: [nextcloud, dolibarr, docuseal]
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -60,8 +93,13 @@ jobs:
       - name: Essayer le cycle complet et restaurer sur un système neuf
         env:
           APPLICATION: ${{ matrix.application }}
+          CANDIDATE: ${{ matrix.candidate }}
         run: |
           set -euo pipefail
+          candidate_args=()
+          if [[ "$CANDIDATE" == true ]]; then
+            candidate_args+=(--candidate)
+          fi
           start_machine() {
             docker run --detach --rm --name "$1" --privileged --cgroupns=private \
               --tmpfs /run --tmpfs /run/lock --tmpfs /tmp --volume /var/lib/docker --volume /var/lib/containerd \
@@ -78,10 +116,10 @@ jobs:
           }
           trap 'docker rm --force pxe-sauvegarde pxe-restauration >/dev/null 2>&1 || true' EXIT
           start_machine pxe-sauvegarde
-          docker exec pxe-sauvegarde python3 -B /source/tests/integration/test_applications_lifecycle.py lifecycle "$APPLICATION"
+          docker exec pxe-sauvegarde python3 -B /source/tests/integration/test_applications_lifecycle.py lifecycle "$APPLICATION" "${candidate_args[@]}"
           start_machine pxe-restauration
           docker exec pxe-restauration mkdir -p /var/tmp/pxe-tools-applications-ci
           docker cp pxe-sauvegarde:/var/tmp/pxe-tools-applications-ci/export - \
             | docker cp - pxe-restauration:/var/tmp/pxe-tools-applications-ci
           docker rm --force pxe-sauvegarde
-          docker exec pxe-restauration python3 -B /source/tests/integration/test_applications_lifecycle.py restore "$APPLICATION"
+          docker exec pxe-restauration python3 -B /source/tests/integration/test_applications_lifecycle.py restore "$APPLICATION" "${candidate_args[@]}"
