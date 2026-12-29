@@ -4,8 +4,8 @@ Inventaire du 22 décembre 2026, établi en lisant `server/src/web/` et la maque
 bascule ([`PLAN.md`](PLAN.md), B2) attend que chaque ligne soit reprise, ou abandonnée avec accord.
 
 Une ligne est cochée quand elle est **dessinée (M2) et codée**, vérifiée le 25 décembre 2026 en lisant les écrans
-de `console/src/` face à l'ancienne page et à l'API. L'essai sur une vraie machine se compte à part : aucune ligne
-n'a été rejouée, voir « À rejouer avant la bascule ». Entre parenthèses : fichier de l'ancienne console sous
+de `console/src/` face à l'ancienne page et à l'API. Les essais navigateur et sur machine réelle sont suivis
+ci-dessous. Entre parenthèses figure le fichier de l'ancienne console sous
 `server/src/web/`, puis droit requis. Une ligne non cochée dit ce qui lui manque. Le titre de chaque partie donne sa
 tranche du plan.
 
@@ -182,9 +182,22 @@ Administrateur sauf mention.
 
 À ne pas retirer malgré les apparences : `/api/init-retry-job` et la réponse JSON de l'installation groupée.
 
+## Vérifications B1 de la console
+
+| Parcours | Essai dans les navigateurs | Recette sur machine réelle |
+|---|---|---|
+| Navigation au clavier et droits | [Menu, focus et recherche](../../../console/e2e/coquille.e2e.ts), [compte en lecture seule et refus 403](../../../console/e2e/comptes.e2e.ts) | Comparer aussi les droits hérités d’un annuaire en fonctionnement. |
+| Premier démarrage et DHCP | [Choix des trois modes et envoi du formulaire au clavier](../../../console/e2e/entree-reseau.e2e.ts), avec des prises simulées pour les trois choix | Sur un réseau de recette isolé, vérifier le bail, l’annonce d’amorçage et le démarrage du client pour chaque mode. En proxy, le DHCP du banc donne le bail et TWT Deploy annonce le démarrage. En externe, le DHCP du banc fournit aussi le serveur et le fichier de démarrage. En mode serveur, TWT Deploy fournit le bail et l’annonce sur une prise à adresse fixe. |
+| Mise à jour APT avant de créer le compte | [Envoi de la version proposée, coupure, reprise et nouveau code](../../../console/e2e/entree-mise-a-jour.e2e.ts), avec réponses de mise à jour simulées | Installer un paquet sur une VM neuve, proposer une version ultérieure via APT signé, l’installer depuis l’assistant, vérifier la version installée et reprendre avec le nouveau code. |
+| Changement de port de la console | [Essai depuis Réglages, confirmation au clavier et fermeture de l’ancien port](../../../console/e2e/nouveau-port.e2e.ts), avec les deux écoutes HTTPS du vrai serveur | Depuis un autre poste, vérifier que le pare-feu bloque le port d’essai et que l’ancien répond après annulation. Autoriser ensuite le nouveau port, recommencer l’essai et confirmer depuis ce port. Vérifier la fermeture de l’ancien port et la persistance du nouveau après redémarrage du service. |
+
+Sur un paquet natif de recette, définir `PXE_TOOLS_CONSOLE_APP=1` dans l’environnement de
+`pxe-tools-pxe-http.service` et redémarrer ce service. Ouvrir `/init/code` avant la configuration, puis
+`/app/#/reglages/acces` pour le port. Le [plan du premier démarrage](PLAN-PREMIER-DEMARRAGE.md) détaille les étapes.
+
 ## À rejouer avant la bascule
 
-Rien n'a été essayé sur une vraie machine. ARM64 : Mac mini ; AMD64 : Hyper-V. Jamais d'émulation.
+Les essais ARM64 se font sur le Mac mini, les essais AMD64 sur Hyper-V, sans émulation.
 
 - Actions d'un appareil : redémarrage, arrêt, inventaire, récupération, réservation DHCP retirée.
 - Disques : test en lecture, test en écriture sur plusieurs disques, réparation d'un disque noté D, effacement.
@@ -193,6 +206,6 @@ Rien n'a été essayé sur une vraie machine. ARM64 : Mac mini ; AMD64 : Hyper-V
 
 ## Non vérifié
 
-Les droits sont déduits du code, pas essayés. Les messages de validation n'ont pas été comparés un à un.
-L'usage des routes abandonnées et la présence de données héritées sur une vraie installation sont
-inconnus.
+La comparaison de toutes les captures avec la maquette et la relecture de chaque message de validation
+restent à terminer. L'usage des routes abandonnées et la présence de données héritées sur une vraie
+installation restent à vérifier.

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 /** Le nouveau port de la console, essayé puis gardé sur le vrai serveur : chaque essai ouvre un second port. */
 import { createServer, type AddressInfo } from "node:net";
-import { expect, testNeuf, type Page } from "./outils/essai.ts";
-import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";
+import { expect, surveiller, testNeuf, type Page } from "./outils/essai.ts";
+import { ouvrir, ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";
 import { choisirReseau, creerCompte, IDENTIFIANT, MOT_DE_PASSE, terminer } from "./outils/premier-demarrage.ts";
 
 const ROUTE = "/settings/console";
@@ -34,16 +34,36 @@ test("s’ouvre sur téléphone, en clair et en sombre", async ({ essai: { page,
   await verifierOuverture(page, adresse, `Garder le port ${port} ?`, ouvrirEntree);
 });
 
-test("le port gardé remplace l’ancien", async ({ essai: { page, port, adresse }, neuf }) => {
-  await ouvrirEntree(page, adresse, `Garder le port ${port} ?`);
-  await expect(page.getByText(neuf.origine, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: `Garder le port ${port}` }).click();
-  await expect(page.getByRole("heading", { level: 2 })).toHaveText(`La console utilise maintenant le port ${port}`);
+test("des réglages à la confirmation, le port gardé au clavier remplace l’ancien", async ({ page, neuf }) => {
+  await creerCompte(page);
+  await choisirReseau(page, { role: "console" });
+  await terminer(page);
+  await ouvrir(page, "/reglages/acces", "Réglages");
+  const port = await portLibre();
+  await page.getByRole("textbox", { name: "Port de la console" }).fill(String(port));
+  await parcourirAuClavier(page, ["Essayer"]);
+  await page.keyboard.press("Enter");
+  const ouvrirPort = page.getByRole("link", { name: `Ouvrir le port ${port}` });
+  await expect(ouvrirPort).toBeFocused();
+  const [nouveau] = await Promise.all([page.waitForEvent("popup"), page.keyboard.press("Enter")]);
+  const origine = `https://127.0.0.1:${port}`;
+  const erreurs = surveiller(nouveau, origine);
+  await expect(nouveau).toHaveURL(`${origine}${ROUTE}`);
+  const titre = nouveau.getByRole("heading", { level: 2 });
+  await expect(titre).toHaveText(`Garder le port ${port} ?`);
+  await expect(titre).toBeFocused();
+  await expect(nouveau.getByText(neuf.origine, { exact: true })).toBeVisible();
+  await parcourirAuClavier(nouveau, [`Garder le port ${port}`]);
+  await nouveau.keyboard.press("Enter");
+  await expect(titre).toHaveText(`La console utilise maintenant le port ${port}`);
+  await expect(titre).toBeFocused();
   // Une connexion restée ouverte reçoit encore un refus ; les nouvelles n’aboutissent plus.
   expect([410, "fermé"]).toContain(await page.request.get(`${neuf.origine}/healthz`).then((r) => r.status(), () => "fermé"));
-  await page.getByRole("link", { name: "Ouvrir la console" }).click();
-  await expect(page).toHaveURL(`https://127.0.0.1:${port}/app/`);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("La console est à vous");
+  await parcourirAuClavier(nouveau, ["Ouvrir la console"]);
+  await nouveau.keyboard.press("Enter");
+  await expect(nouveau).toHaveURL(`${origine}/app/`);
+  await expect(nouveau.getByRole("heading", { level: 1 })).toHaveText("La console est à vous");
+  expect(erreurs()).toEqual([]);
 });
 
 test("un essai annulé se dit, et ramène à l’ancien port", async ({ essai: { page, port, adresse }, neuf, surveillance }) => {
