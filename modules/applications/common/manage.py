@@ -209,6 +209,8 @@ class App:
         default_data_service = 'db' if 'db' in self.state['images'] else 'web'
         data_service = getattr(self.adapter, 'DATA_SERVICE', default_data_service)
         data_container = self.command('ps', '-aq', data_service).stdout.strip()
+        if self.state['active'] and not data_container:
+            raise Refusal('Le service qui héberge la base est introuvable.')
         try:
             self.command('stop', '--timeout', '60', 'web', timeout=75)
             self.command('stop', '--timeout', '60', timeout=150)
