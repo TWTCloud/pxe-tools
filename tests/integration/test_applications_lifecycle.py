@@ -44,8 +44,8 @@ class Forms(HTMLParser):
             self.forms[-1][1][attributes['name']] = attributes.get('value') or ''
 
 
-def shell(*args, data=None, check=True):
-    return subprocess.run(args, input=data or '', text=True, capture_output=True, check=check)
+def shell(*args, data=None, check=True, timeout=None):
+    return subprocess.run(args, input=data or '', text=True, capture_output=True, check=check, timeout=timeout)
 
 
 def json_write(path, data):
@@ -218,7 +218,7 @@ class Lifecycle:
 
     def compose(self, *args, data=None, check=True):
         return shell(*self.compose_command, '-p', self.project, '-f', str(self.instance / 'compose.json'),
-                     *args, data=data, check=check).stdout
+                     *args, data=data, check=check, timeout=30).stdout
 
     def sql(self, sql):
         command = ('sh', '-ec', 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -N app') if self.app == 'dolibarr' else (
