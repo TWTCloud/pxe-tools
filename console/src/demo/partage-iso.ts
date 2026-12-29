@@ -21,9 +21,10 @@ export const partageIsoDemo = {
   },
   ajouter: async (image: AjoutIso) => {
     const id = String(prochainId++);
+    const nom = new URL(image.url).pathname.split("/").at(-1);
     images.unshift({
       id, status: "success", progress: 100, error: null, removal: null,
-      filename: `iso-${id}-${image.name}`, sha256: image.sha256,
+      filename: `iso-${id}-${image.name || (nom?.endsWith(".iso") ? nom : "image.iso")}`, sha256: image.sha256,
     });
     return { id };
   },

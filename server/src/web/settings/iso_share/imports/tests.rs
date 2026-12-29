@@ -61,7 +61,7 @@ fn validate_source_fields_and_reserve_one_import_per_digest() {
     }
 
     let body = form(
-        "image.iso",
+        "",
         "https://mirror.example/image.iso?temporary=private",
         &sha256,
     );

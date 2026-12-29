@@ -114,14 +114,12 @@ fn valid_name(name: &str) -> bool {
     })
 }
 
-fn valid_url(url: &str) -> bool {
+fn address(url: &str) -> Option<http::Uri> {
     if url.len() > 4096 || url.contains(['#', '\\']) || !url.starts_with("https://") {
-        return false;
+        return None;
     }
-    let Ok(url) = url.parse::<http::Uri>() else {
-        return false;
-    };
-    url.authority().is_some_and(|host| {
+    let url = url.parse::<http::Uri>().ok()?;
+    let valid = url.authority().is_some_and(|host| {
         let plain_host = !host.host().is_empty()
             && host
                 .host()
@@ -130,7 +128,8 @@ fn valid_url(url: &str) -> bool {
         plain_host
             && !host.as_str().contains('@')
             && (host.as_str() == host.host() || host.port_u16() == Some(443))
-    })
+    });
+    valid.then_some(url)
 }
 
 fn invalid(field: Option<&str>, message: &str) -> Result<Reply, ErrorBox> {
@@ -155,22 +154,36 @@ fn import(path: &Path, body: &[u8], unavailable: Option<&str>) -> Result<Reply, 
             return invalid(None, "Un champ est répété dans la demande.");
         }
     }
-    let Some(name) = name
+    let Some((url, uri)) = url
         .as_deref()
         .map(str::trim)
-        .filter(|name| valid_name(name))
+        .and_then(|url| address(url).map(|uri| (url, uri)))
     else {
-        return invalid(
-            Some("name"),
-            "Indiquez un nom de fichier .iso sans espace, par exemple alpine-virt.iso.",
-        );
-    };
-    let Some(url) = url.as_deref().map(str::trim).filter(|url| valid_url(url)) else {
         return invalid(
             Some("url"),
             "Indiquez une adresse HTTPS publique sans identifiants.",
         );
     };
+    let filename = uri.path().rsplit('/').next().unwrap_or_default();
+    let default_name = percent_encoding::percent_decode_str(filename)
+        .decode_utf8()
+        .ok();
+    let name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            default_name
+                .as_deref()
+                .filter(|name| valid_name(name))
+                .unwrap_or("image.iso")
+        });
+    if !valid_name(name) {
+        return invalid(
+            Some("name"),
+            "Indiquez un nom de fichier .iso sans espace, par exemple alpine-virt.iso.",
+        );
+    }
     let Some(sha256) = sha256
         .as_deref()
         .map(str::trim)

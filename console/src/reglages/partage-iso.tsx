@@ -107,7 +107,7 @@ function AjouterIso() {
       setEnvoi(true);
       void demande.then((ok) => { if (ok) formulaire.reset(); }).finally(() => setEnvoi(false));
     }}>
-      <Input name="name" label="Nom du fichier ISO" placeholder="alpine-virt.iso" maxLength={100} required />
+      <Input name="name" label="Nom du fichier ISO (facultatif)" placeholder="alpine-virt.iso" maxLength={100} />
       <Input name="url" type="url" label="Adresse HTTPS de l’ISO" maxLength={4096} required />
       <Input name="sha256" label="Empreinte SHA-256" description="Copiez l’empreinte publiée par l’éditeur de l’image." maxLength={64} pattern="[0-9A-Fa-f]{64}" className="font-mono" required />
       <div className="flex justify-end"><Button type="submit" variant="secondary" disabled={envoi}>Télécharger l’ISO</Button></div>

@@ -52,14 +52,14 @@ l'activation.
 
 ## Ajouter une ISO par URL
 
-Dans **ISO ajoutées par URL**, indiquez le nom du fichier, l’adresse HTTPS de téléchargement et l’empreinte
-SHA-256 publiée par son éditeur.
+Dans **ISO ajoutées par URL**, indiquez l’adresse HTTPS de téléchargement et l’empreinte SHA-256 publiée par
+son éditeur. Un nom de fichier peut être indiqué à la place du nom extrait de l’adresse.
 L’ajout utilise les routes d’administration suivantes, avec la même session que le réglage du partage.
 
 | Route | Paramètres et résultat |
 |---|---|
 | `GET /settings/iso-share/images` | `share` donne les réglages, `images` donne les imports et leur progression. `published` donne les noms disponibles dans `template/iso`. |
-| `POST /settings/iso-share/images` | Formulaire `name`, `url`, `sha256`. Réponse 202 avec l’`id` de la tâche. |
+| `POST /settings/iso-share/images` | Formulaire `url`, `sha256` et `name` facultatif. Réponse 202 avec l’`id` de la tâche. |
 | `POST /settings/iso-share/images/remove` | Formulaire `id`, identifiant de l’import à retirer. Réponse 202 avec l’`id` de la tâche de retrait. |
 
 La source et ses redirections utilisent HTTPS sur le port 443 et pointent vers des adresses publiques. Le serveur
