@@ -97,6 +97,10 @@ Cette réception confirme la distribution publique des octets reçus sur Zorin ;
 
 ## Échange des paquets
 
+La clé de signature change avec la bêta 74. Sur un serveur déjà installé, relancez d’abord une fois
+`curl -fsSL https://www.pxetools.com/install.sh | bash`. La commande remplace la clé et garde les données
+et les réglages. Sans elle, APT refuse les nouvelles versions.
+
 Sur Debian 13, vous pouvez passer d’une version distribuée sous l’ancien nom,
 dont les bêtas 71 et 72, aux nouveaux paquets depuis la console. Si votre
 ancienne source APT tient sur une ligne et que la console la refuse, exécutez

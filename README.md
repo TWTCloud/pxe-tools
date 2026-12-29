@@ -100,9 +100,11 @@ Open the HTTPS link shown by `setup` and enter the setup code. After
 installing the appliance, you can add the [optional Ansible module](modules/ansible/NATIVE.md)
 with `sudo apt install --no-install-recommends twt-deploy-ansible`.
 
-If the server already uses the old keyring, rerun
-`curl -fsSL https://www.pxetools.com/install.sh | bash`. Keep the
-`bash -s -- --test` option for Test.
+The signing key changes with beta 74. On a server that is already installed,
+run `curl -fsSL https://www.pxetools.com/install.sh | bash` once more, then
+update. Without this step, APT refuses the new versions. Keep the
+`bash -s -- --test` option for Test. On ARM64, replace the keyring and the
+source with the commands above.
 
 ### APT Test channel
 

@@ -1,15 +1,23 @@
 twt-deploy-ansible (0.1.0~beta74) stable; urgency=medium
 
-  * L’échange des paquets conserve les données du serveur. Utilisez le bouton
-    de mise à jour ou exécutez sudo apt update && sudo apt full-upgrade dans
-    un terminal si la console refuse votre ancienne source APT en une ligne.
+  * La clé qui signe les mises à jour change. Sur un serveur déjà installé,
+    relancez une fois la commande d’installation :
+    curl -fsSL https://www.pxetools.com/install.sh | bash
+    Mettez ensuite à jour depuis la console, ou avec sudo apt update &&
+    sudo apt full-upgrade. Sans cette étape, le serveur ne reçoit plus de
+    mises à jour.
+  * L’échange des paquets conserve les données et les réglages du serveur.
     En cas d’échec, relancez la commande affichée dans le journal après avoir
     corrigé l’erreur. La sauvegarde reste dans /var/lib/pxe-tools-native/upgrade/.
     Un paquet gelé peut rester en place. Une installation directe de twt-deploy
     peut conserver pxe-tools-ansible.
-  * The package exchange preserves server data. Use the update button or run
-    sudo apt update && sudo apt full-upgrade in a terminal if the console rejects
-    your older one-line APT source. If the exchange fails, correct the error and
-    run the command shown in the log. The backup remains in
+  * The key that signs updates has changed. On a server that is already
+    installed, run the installation command once more:
+    curl -fsSL https://www.pxetools.com/install.sh | bash
+    Then update from the console, or with sudo apt update &&
+    sudo apt full-upgrade. Without this step, the server no longer receives
+    updates.
+  * The package exchange preserves server data and settings. If it fails,
+    correct the error and run the command shown in the log. The backup remains in
     /var/lib/pxe-tools-native/upgrade/. Held packages may stay installed.
     Installing twt-deploy directly may keep pxe-tools-ansible.
