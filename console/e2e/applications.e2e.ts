@@ -168,8 +168,9 @@ test("Ubuntu propose le catalogue et Rocky Linux explique son indisponibilité",
   await page.getByRole("button", { name: /nvme0n1/ }).click();
   await expect(page.getByText(raison)).toBeVisible();
   await expect(page.getByRole("button", { name: "Vérifier avant d’installer" })).toBeVisible();
-  await page.getByText("Avancé : configuration Ansible").click();
-  await page.getByRole("button", { name: "Avancé : configuration Ansible" }).click();
+  const avance = page.getByRole("button", { name: "Avancé : configuration Ansible" });
+  await avance.click();
+  await expect(avance).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByRole("radio", { name: "Choisir le playbook et les variables" })).toBeVisible();
 
   // La même adresse ne recharge pas la page dans Chromium et Firefox.
