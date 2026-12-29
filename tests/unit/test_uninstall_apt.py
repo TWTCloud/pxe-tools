@@ -163,7 +163,9 @@ class ScopedRemovalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'identity changed'):
             uninstall.remove_tree(self.root, '/var/lib/pxe-tools', **options)
         options['generation_matches'] = uninstall.recorded_generation_matches
-        with patch('ctypes.CDLL', return_value=SimpleNamespace(statx=statx)), \
+        # Linux opens each directory through the real syscall.
+        libc = SimpleNamespace(statx=statx, syscall=ctypes.CDLL(None, use_errno=True).syscall)
+        with patch('ctypes.CDLL', return_value=libc), \
                 patch('os.getxattr', return_value=bytes.fromhex(proof['nonce']), create=True) as xattr:
             uninstall.remove_tree(self.root, '/var/lib/pxe-tools', **options)
             for major, minor, marker in ((os.major(info.st_dev), os.minor(info.st_dev), b'other'),
