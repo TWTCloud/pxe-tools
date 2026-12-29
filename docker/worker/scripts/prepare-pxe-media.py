@@ -60,6 +60,10 @@ RHEL_BOOT = ("images/install.img", RHEL_KERNEL, "images/pxeboot/initrd.img")
 class MediaError(Exception):
     """A failure that can be displayed without leaking paths or URLs."""
 
+
+class TransferInterrupted(MediaError):
+    pass
+
 @contextmanager
 def windows_step(label, hint):
     try:
@@ -115,7 +119,7 @@ def copy_bounded(source, destination, limit, report=None, *, host=None):
         except (OSError, HTTPException):
             if host is None:
                 raise
-            raise MediaError(f"Le téléchargement depuis {host} a été interrompu.") from None
+            raise TransferInterrupted(f"Le téléchargement depuis {host} a été interrompu.") from None
         if not chunk:
             break
         written += len(chunk)
@@ -127,11 +131,13 @@ def copy_bounded(source, destination, limit, report=None, *, host=None):
     return written
 
 
-def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url=None, final_hosts=None, transfer=None):
+@contextmanager
+def media_response(url, hosts, *, method="GET", headers=None, timeout=30, validate_url=None, final_hosts=None):
     for _ in range(6):
         parsed = urlsplit(url)
         if (len(url) > 4096 or parsed.scheme != "https" or not parsed.hostname
-                or parsed.hostname not in hosts or not re.fullmatch(r"[a-z0-9.-]+", parsed.hostname)
+                or hosts is not None and parsed.hostname not in hosts
+                or not re.fullmatch(r"[a-z0-9.-]+", parsed.hostname)
                 or parsed.username is not None or parsed.password is not None
                 or parsed.port not in (None, 443) or parsed.fragment or "\\" in url
                 or validate_url is not None and not validate_url(parsed)):
@@ -139,60 +145,107 @@ def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url
         resource = parsed.path or "/"
         if parsed.query:
             resource += "?" + parsed.query
-        with closing(PublicHttpsConnection(parsed.hostname, timeout=30)) as connection:
+        with closing(PublicHttpsConnection(parsed.hostname, timeout=timeout)) as connection:
             try:
-                connection.request("GET", resource)
+                connection.request(method, resource, **({"headers": headers} if headers else {}))
                 response = connection.getresponse()
             except (OSError, HTTPException):
-                raise MediaError(f"Le serveur de téléchargement {parsed.hostname} ne répond pas.") from None
+                raise TransferInterrupted(f"Le serveur de téléchargement {parsed.hostname} ne répond pas.") from None
             if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
                 url = urljoin(url, response.getheader("Location"))
                 continue
             # Redirectors may lead to the file but never serve it themselves.
             if final_hosts is not None and parsed.hostname not in final_hosts:
                 raise MediaError("L’hôte HTTPS de la source ou de sa redirection est refusé.")
-            if response.status != 200:
-                raise MediaError(f"Le serveur {parsed.hostname} ne fournit pas le média demandé.")
-            length = response.getheader("Content-Length")
-            if length is not None and (not length.isdecimal() or int(length) > limit):
-                raise MediaError("La taille annoncée du média dépasse la limite de préparation.")
-            length = int(length) if length is not None else None
-            if length and length > shutil.disk_usage(target.parent).free:
-                raise MediaError("Espace insuffisant pour télécharger le média.")
-            report = None
-            if progress is not None and length:
-                last = 15
-
-                def report(written):
-                    nonlocal last
-                    percent = min(80, 15 + 5 * (13 * written // length))
-                    if percent > last:
-                        last = percent
-                        progress(percent)
-
-            if transfer is not None:
-                report_phase = report
-                last_transfer = monotonic()
-                transfer(0, length)
-
-                def report(written):
-                    nonlocal last_transfer
-                    if report_phase is not None:
-                        report_phase(written)
-                    now = monotonic()
-                    if now - last_transfer >= 1:
-                        last_transfer = now
-                        transfer(written, length)
-
-            with target.open("xb") as destination:
-                size = copy_bounded(response, destination, limit, report, host=parsed.hostname)
-            if not size or length is not None and size != length:
-                raise MediaError("Le téléchargement du média est incomplet.")
-            if transfer is not None:
-                transfer(size, length)
-            return target
+            yield response, parsed.hostname
+            return
     raise MediaError("La source HTTPS a fourni trop de redirections.")
 
+
+def download(url, target, hosts, progress=None, *, limit=MAX_MEDIA, validate_url=None, final_hosts=None, transfer=None,
+             resume=False):
+    offset = target.stat().st_size if resume and target.exists() else 0
+    headers = {"Range": f"bytes={offset}-"} if offset else None
+    with media_response(url, hosts, headers=headers, validate_url=validate_url, final_hosts=final_hosts) as (response, host):
+        if resume and response.status in (408, 429, 500, 502, 503, 504, 522, 524):
+            raise TransferInterrupted(f"Le serveur de téléchargement {host} ne répond pas.")
+        if response.status != 200 and not (response.status == 206 and offset):
+            raise MediaError(f"Le serveur {host} ne fournit pas le média demandé.")
+        length = response.getheader("Content-Length")
+        if length is not None and (not length.isdecimal() or int(length) > limit):
+            raise MediaError("La taille annoncée du média dépasse la limite de préparation.")
+        length = int(length) if length is not None else None
+        space = shutil.disk_usage(target.parent).free if offset or length else 0
+        if response.status == 206 and offset:
+            part = re.fullmatch(r"bytes ([0-9]+)-([0-9]+)/([0-9]+)", response.getheader("Content-Range") or "")
+            if not part:
+                raise MediaError("La reprise du téléchargement du média est indisponible.")
+            start, end, total = map(int, part.groups())
+            if start != offset or end < start or end + 1 != total or length not in (None, total - offset):
+                raise MediaError("La reprise du téléchargement du média est indisponible.")
+            length = total
+        else:
+            space += offset
+            offset = 0
+        if length and length > limit:
+            raise MediaError("La taille annoncée du média dépasse la limite de préparation.")
+        if length and length - offset > space:
+            raise MediaError("Espace insuffisant pour télécharger le média.")
+        report = None
+        if progress is not None and length:
+            last = 15
+
+            def report(written):
+                nonlocal last
+                percent = min(80, 15 + 5 * (13 * written // length))
+                if percent > last:
+                    last = percent
+                    progress(percent)
+
+        if transfer is not None:
+            report_phase = report
+            last_transfer = monotonic()
+            transfer(0, length)
+
+            def report(written):
+                nonlocal last_transfer
+                if report_phase is not None:
+                    report_phase(written)
+                now = monotonic()
+                if now - last_transfer >= 1:
+                    last_transfer = now
+                    transfer(written, length)
+
+        mode = "ab" if offset else ("wb" if resume else "xb")
+        with target.open(mode) as destination:
+            size = offset + copy_bounded(response, destination, limit - offset, report, host=host)
+        if size == offset or length is not None and size != length:
+            raise TransferInterrupted("Le téléchargement du média est incomplet.")
+        if transfer is not None:
+            transfer(size, length)
+        return target
+
+
+def probe_iso(url):
+    try:
+        with media_response(url, None, method="HEAD", timeout=10) as (response, _):
+            length = response.getheader("Content-Length") or ""
+            if response.status == 200 and re.fullmatch(r"[1-9][0-9]{0,14}", length):
+                return int(length)
+    except TransferInterrupted:
+        pass
+    with media_response(url, None, headers={"Range": "bytes=0-0"}, timeout=10) as (response, _):
+        part = re.fullmatch(r"bytes 0-0/([1-9][0-9]{0,14})", response.getheader("Content-Range") or "")
+        return int(part[1]) if response.status == 206 and part else 0
+
+
+def download_iso(url, target, limit):
+    for attempt in range(4):
+        try:
+            return download(url, target, None, limit=limit, resume=True)
+        except TransferInterrupted:
+            if attempt == 3:
+                raise
 
 
 def redhat_json(host, method, resource, *, body=None, headers=None, denied):
@@ -822,6 +875,12 @@ def prepare(request, root, progress, iso_storage=None, uploads=None, transfer=No
 
 if __name__ == "__main__":
     try:
+        if len(sys.argv) == 3 and sys.argv[1] == "--probe-iso":
+            print(probe_iso(sys.argv[2]))
+            sys.exit(0)
+        if len(sys.argv) == 5 and sys.argv[1] == "--download-iso":
+            download_iso(sys.argv[2], Path(sys.argv[3]), int(sys.argv[4]))
+            sys.exit(0)
         if os.geteuid() != 0:
             raise MediaError("La préparation doit être exécutée par le worker TWT Deploy.")
         if len(sys.argv) == 7 and sys.argv[1] == "--oracle":

@@ -3,6 +3,7 @@
 """An image comes from a web address, within the size and the time planned for it."""
 import hashlib
 import importlib.util
+from io import BytesIO
 import os
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'docker/worker/scripts'
 TRANSFER = '#!/bin/bash\n[[ "$*" == *" -o "* || "$*" == *" -O "* ]] || exit 0\nulimit -f > "$RECORD/size"\nexit 1\n'
@@ -391,7 +392,8 @@ class ImageDownloadLimits(unittest.TestCase):
 
     def test_announced_iso_size_is_a_plain_number(self):
         text = (SCRIPTS / 'bootstrap-download-image-iso.sh').read_text(encoding='utf-8')
-        block = re.search(r'^iso_size=\$\(curl.*?(?=^echo )', text, re.M | re.S).group(0)
+        block = re.search(r'^publish "\$label · préparation du téléchargement…" 1\n(.*?)(?=^echo )',
+                          text, re.M | re.S)[1]
         self.tool('curl', '#!/bin/sh\nprintf "Content-Length: %s\\r\\n" "$ANNOUNCED"\n')
         for announced, expected in (('12345678', '12345678'), ('12abc', '0'), ('1+1', '0'), ('-5', '0'), ('9' * 30, '0')):
             with self.subTest(announced=announced):
@@ -441,21 +443,28 @@ class ImageDownloadLimits(unittest.TestCase):
         self.tool('curl', '''#!/bin/bash
 set -eu
 while [ "$#" -gt 0 ] && [ "$1" != -o ]; do shift; done
-if [ "$#" = 0 ]; then
-    printf 'Content-Length: 5\\r\\n'
-    exit 0
-fi
+[[ "$#" = 3 && "$3" = "$ORACLE_CHECKSUM_URL" ]] || exit 1
 printf media > "$2"
-if [[ "$3" = "$CANCEL_URL" ]]; then
-    [ "$(sqlite3 "$PXE_DB_PATH" 'SELECT status FROM os_images WHERE id=1')" = downloading ]
-    sqlite3 "$PXE_DB_PATH" "UPDATE os_images SET status='cancelling' WHERE id=1"
-    touch "$RECORD/cancelled"
-fi
 ''')
         self.tool('stat', '#!/bin/sh\necho 524288\n')
         self.tool('gpgv', '#!/bin/bash\nprintf "%s  dvd.iso\\n%s  boot.iso\\n" "$SHA256" "$SHA256" > "$6"\n')
         self.tool('python3', '''#!/bin/bash
 if [[ "$1" = */prepare-pxe-media.py ]]; then
+    if [[ "$2" = --probe-iso ]]; then
+        printf '%s\\n' "$3" >> "$RECORD/probes"
+        echo 5
+        exit 0
+    fi
+    if [[ "$2" = --download-iso ]]; then
+        printf '%s\\n' "$3" >> "$RECORD/transfers"
+        printf media > "$4"
+        if [[ "$3" = "$CANCEL_URL" ]]; then
+            [ "$(sqlite3 "$PXE_DB_PATH" 'SELECT status FROM os_images WHERE id=1')" = downloading ] || exit 1
+            sqlite3 "$PXE_DB_PATH" "UPDATE os_images SET status='cancelling' WHERE id=1"
+            touch "$RECORD/cancelled"
+        fi
+        exit 0
+    fi
     touch "$RECORD/prepared"
     exit 1
 fi
@@ -469,7 +478,8 @@ exec "$FIXTURE_PYTHON" "$@"
             db.executescript((SCRIPTS.parents[2] / 'app/db/schema.sqlite.sql').read_text())
             for distro, version in (('oracle', '10.3'), ('opensuse', '16.0'), ('xcp-ng', '8.3')):
                 with self.subTest(distro=distro):
-                    (self.root / 'cancelled').unlink(missing_ok=True)
+                    for name in ('cancelled', 'probes', 'transfers'):
+                        (self.root / name).unlink(missing_ok=True)
                     db.execute('DELETE FROM os_images')
                     db.execute("INSERT INTO os_images(id,distro,version,version_full,arch,iso_url,status) "
                                "VALUES(1,?,?,?,'amd64',?,'downloading')", (distro, version, version, dvd))
@@ -483,9 +493,81 @@ exec "$FIXTURE_PYTHON" "$@"
                                        OPENSUSE_ISO_SHA512=hashlib.sha512(b'media').hexdigest(),
                                        XCP_NG_ISO_SHA256=hashlib.sha256(b'media').hexdigest())
                     self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertTrue((self.root / 'probes').exists(), result.stderr)
+                    self.assertEqual((self.root / 'probes').read_text().splitlines(), [dvd])
+                    self.assertEqual((self.root / 'transfers').read_text().splitlines(),
+                                     [dvd, boot] if distro == 'oracle' else [dvd])
                     self.assertTrue((self.root / 'cancelled').exists(), result.stderr)
                     self.assertFalse((self.root / 'prepared').exists())
                     self.assertEqual(db.execute('SELECT status FROM os_images WHERE id=1').fetchone()[0], 'cancelling')
+
+    def test_iso_transfers_check_each_network_address(self):
+        spec = importlib.util.spec_from_file_location('prepare', SCRIPTS / 'prepare-pxe-media.py')
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        url = 'https://downloads.example/image.iso'
+        redirect = Mock(status=302)
+        redirect.getheader.return_value = 'https://miroir.example/image.iso'
+        target = self.root / 'image.iso'
+        for fetch in (lambda: media.probe_iso(url), lambda: media.download_iso(url, target, 64)):
+            image = Mock(status=200)
+            image.getheader.side_effect = {'Content-Length': '5'}.get
+            image.read.side_effect = [b'media', b'']
+            with (patch.object(media.PublicHttpsConnection, 'request', lambda connection, *_a, **_kw: connection.connect()),
+                  patch.object(media.PublicHttpsConnection, 'getresponse', side_effect=[redirect, image]),
+                  patch.object(media.socket, 'getaddrinfo', side_effect=[
+                      [(None, None, None, None, ('93.184.216.34', 443))],
+                      [(None, None, None, None, ('192.0.2.10', 443))],
+                  ]) as resolve,
+                  patch.object(media.socket, 'create_connection') as connect,
+                  patch.object(media.ssl, 'create_default_context') as tls):
+                with self.assertRaisesRegex(media.MediaError, 'adresse publique'):
+                    fetch()
+                self.assertEqual(resolve.call_args_list, [
+                    call('downloads.example', 443, type=media.socket.SOCK_STREAM),
+                    call('miroir.example', 443, type=media.socket.SOCK_STREAM),
+                ])
+                self.assertEqual(len(connect.call_args_list), 1)
+                self.assertEqual(connect.call_args.args[0], ('93.184.216.34', 443))
+                tls.return_value.wrap_socket.assert_called_once_with(
+                    connect.return_value, server_hostname='downloads.example')
+                self.assertFalse(target.exists())
+
+    def test_iso_size_and_download_use_validated_byte_ranges(self):
+        spec = importlib.util.spec_from_file_location('prepare', SCRIPTS / 'prepare-pxe-media.py')
+        media = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(media)
+        url = 'https://downloads.example/image.iso'
+        target = self.root / 'image.iso'
+
+        def response(status, data=b'', **headers):
+            response = BytesIO(data)
+            response.status = status
+            response.getheader = headers.get
+            return response
+
+        with patch.object(media, 'PublicHttpsConnection') as connection:
+            mirror = connection.return_value
+            mirror.getresponse.side_effect = [
+                response(405), response(206, **{'Content-Range': 'bytes 0-0/5'}),
+                response(200, b'me', **{'Content-Length': '5'}),
+                response(206, b'dia', **{'Content-Length': '3', 'Content-Range': 'bytes 2-4/5'}),
+            ]
+            self.assertEqual(media.probe_iso(url), 5)
+            media.download_iso(url, target, 5)
+            self.assertEqual(target.read_bytes(), b'media')
+            self.assertEqual(mirror.request.call_args_list, [
+                call('HEAD', '/image.iso'),
+                call('GET', '/image.iso', headers={'Range': 'bytes=0-0'}),
+                call('GET', '/image.iso'),
+                call('GET', '/image.iso', headers={'Range': 'bytes=2-'}),
+            ])
+            target.write_bytes(b'me')
+            mirror.getresponse.side_effect = None
+            mirror.getresponse.return_value = response(206, b'dia', **{'Content-Range': 'bytes 1-3/4'})
+            with self.assertRaisesRegex(media.MediaError, 'reprise'):
+                media.download_iso(url, target, 5)
+            self.assertEqual(target.read_bytes(), b'me')
 
 
 if __name__ == '__main__':

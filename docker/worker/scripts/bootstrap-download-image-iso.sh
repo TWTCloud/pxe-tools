@@ -82,6 +82,7 @@ if [ -n "${PXE_ISO_STORAGE_PATH:-}" ] \
 fi
 iso_path="$iso_stage_dir/.tmp.iso"
 publisher="$(dirname "${BASH_SOURCE[0]}")/publish-verified-image.py"
+media_preparer="$(dirname "${BASH_SOURCE[0]}")/prepare-pxe-media.py"
 
 echo "[download-image-iso] ▶ id=$IMAGE_ID $label"
 echo "[download-image-iso]   dest_dir=$dest_dir"
@@ -153,18 +154,16 @@ initrd_in_iso=$(awk '{print $2}' <<< "$iso_paths")
 # 1. Sonde la taille de l'ISO (pour progress %)
 # ------------------------------------------------------------------------
 publish "$label · préparation du téléchargement…" 1
-iso_protocols=()
 if [[ "$distro" = oracle || "$distro" = opensuse || "$distro" = xcp-ng ]]; then
-    iso_protocols=(--disable --proto '=https' --proto-redir '=https')
-fi
-iso_size=$(curl "${iso_protocols[@]}" -ILs --max-time 10 "$iso_url" 2>/dev/null \
-    | awk 'tolower($1) == "content-length:" { gsub("\r","",$2); print $2 }' | tail -1 || true)
-if [ -z "$iso_size" ] || [ "$iso_size" = "0" ]; then
-    # Fallback : certains miroirs ne renvoient pas Content-Length sur HEAD mais
-    # honorent une requête Range — Content-Range donne la taille totale sans
-    # télécharger l'ISO (bytes 0-0/TOTAL).
-    iso_size=$(curl "${iso_protocols[@]}" -sL --max-time 10 -D - -o /dev/null -H "Range: bytes=0-0" "$iso_url" 2>/dev/null \
-        | awk 'tolower($1) == "content-range:" { print $NF }' | awk -F/ '{gsub("\r","",$2); print $2}' | tail -1 || true)
+    iso_size=$(bounded_download 64 20 python3 "$media_preparer" --probe-iso "$iso_url" 2>/dev/null) || iso_size=0
+else
+    iso_size=$(curl -ILs --max-time 10 "$iso_url" 2>/dev/null \
+        | awk 'tolower($1) == "content-length:" { gsub("\r","",$2); print $2 }' | tail -1 || true)
+    if [ -z "$iso_size" ] || [ "$iso_size" = "0" ]; then
+        # Certains miroirs donnent la taille totale seulement dans Content-Range.
+        iso_size=$(curl -sL --max-time 10 -D - -o /dev/null -H "Range: bytes=0-0" "$iso_url" 2>/dev/null \
+            | awk 'tolower($1) == "content-range:" { print $NF }' | awk -F/ '{gsub("\r","",$2); print $2}' | tail -1 || true)
+    fi
 fi
 [[ "$iso_size" =~ ^[1-9][0-9]{0,14}$ ]] || iso_size=0
 echo "[download-image-iso]   taille upstream : $(human_size "$iso_size")"
@@ -176,11 +175,16 @@ fi
 # ------------------------------------------------------------------------
 # 2. Download avec progress live (50% du job)
 # ------------------------------------------------------------------------
+download_catalog_iso() {
+    local blocks="$1" seconds="$2" url="$3" output="$4"
+    bounded_download "$blocks" "$seconds" python3 "$media_preparer" \
+        --download-iso "$url" "$output" "$((blocks * 1024))" >/dev/null
+}
+
 publish "$label · téléchargement…" 2
 # Les DVD Oracle contiennent les dépôts de paquets complets.
 if [[ "$distro" = oracle || "$distro" = opensuse || "$distro" = xcp-ng ]]; then
-    ( bounded_download 67108864 43200 curl --disable -fsSL --proto '=https' --proto-redir '=https' \
-        --retry 3 --connect-timeout 10 -o "$iso_path" "$iso_url" ) &
+    ( download_catalog_iso 67108864 43200 "$iso_url" "$iso_path" ) &
 else
     ( bounded_download 16777216 43200 \
         wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" ) &
@@ -251,8 +255,7 @@ publish "$label · extraction du système depuis l'image téléchargée…" 55
 if [ "$distro" = oracle ]; then
     publish "$label · téléchargement de l’ISO de démarrage…" 55
     boot_iso="$iso_stage_dir/boot.iso"
-    if ! ( bounded_download 4194304 7200 curl --disable -fsSL --proto '=https' --proto-redir '=https' \
-            --retry 3 --connect-timeout 10 -o "$boot_iso" "${ORACLE_BOOT_URL:?}" ); then
+    if ! ( download_catalog_iso 4194304 7200 "${ORACLE_BOOT_URL:?}" "$boot_iso" ); then
         publish_error "Impossible de télécharger l’image de démarrage depuis $(download_host "$ORACLE_BOOT_URL")."
         exit 1
     fi
@@ -263,7 +266,7 @@ if [ "$distro" = oracle ]; then
     begin_image_finalization || exit 1
     publish "$label · extraction du DVD et de l’ISO de démarrage…" 65
     size_file="$stage_dir/oracle-size"
-    python3 "$(dirname "${BASH_SOURCE[0]}")/prepare-pxe-media.py" --oracle \
+    python3 "$media_preparer" --oracle \
         "$iso_path" "$boot_iso" "$HTTP_ROOT" "$version_full" "$arch" >"$size_file" &
     extract_pid=$!
     while kill -0 "$extract_pid" 2>/dev/null; do
@@ -284,7 +287,7 @@ elif [[ "$distro" = opensuse || "$distro" = xcp-ng ]]; then
         preparation=--xcp-ng
     fi
     size_file="$stage_dir/media-size"
-    python3 "$(dirname "${BASH_SOURCE[0]}")/prepare-pxe-media.py" "$preparation" \
+    python3 "$media_preparer" "$preparation" \
         "$iso_path" "$HTTP_ROOT" "$arch" "$version_full" >"$size_file" &
     extract_pid=$!
     while kill -0 "$extract_pid" 2>/dev/null; do
