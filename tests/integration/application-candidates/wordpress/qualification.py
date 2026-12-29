@@ -35,10 +35,9 @@ def php(case, program):
 
 def fixture(case):
     php(case, "add_option('twt_qualification', 'Contenu WordPress de qualification');")
-    path = case.instance / FIXTURE_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(FIXTURE)
-    path.chmod(0o644)
+    php(case, "wp_mkdir_p(WP_CONTENT_DIR . '/uploads'); "
+        "if (!file_put_contents(WP_CONTENT_DIR . '/uploads/twt-qualification.txt', "
+        "'Contenu WordPress de qualification')) { exit(1); }")
 
 
 def verify_fixture(case):
@@ -48,4 +47,5 @@ def verify_fixture(case):
 
 def damage_fixture(case):
     php(case, "update_option('twt_qualification', 'Contenu modifié');")
-    (case.instance / FIXTURE_PATH).write_text('fichier modifié')
+    php(case, "if (!file_put_contents(WP_CONTENT_DIR . '/uploads/twt-qualification.txt', "
+        "'Fichier modifié')) { exit(1); }")
