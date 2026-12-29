@@ -127,7 +127,8 @@ class DebianShimAcquisition(unittest.TestCase):
         def debian(args, **_):
             self.assertEqual(args[0], 'dpkg-query')
             return b'2.12-9'
-        with mock.patch.object(shim, 'run', side_effect=debian):
+        with mock.patch.object(shim, 'run', side_effect=debian), \
+                mock.patch('platform.freedesktop_os_release', return_value={'ID': 'debian'}):
             self.assertTrue(shim.matching_grub_version('2.12-9'))
             self.assertFalse(shim.matching_grub_version('2.12-10'))
 
@@ -140,6 +141,19 @@ class DebianShimAcquisition(unittest.TestCase):
             self.assertTrue(shim.matching_grub_version('2.12-9+deb13u1'))
             self.assertFalse(shim.matching_grub_version('2.14-1'))
             self.assertFalse(shim.matching_grub_version('2.12~rc1-1'))
+
+    def test_ubuntu_uses_an_equal_or_newer_upstream_assembler(self):
+        for package, upstream, status in (
+                ('2.12-1ubuntu7.3', '2.12', 0),
+                ('2.14-2ubuntu2.1', '2.14', 0),
+                ('2.06-2ubuntu7', '2.06', 1)):
+            with self.subTest(package=package), \
+                    mock.patch('platform.freedesktop_os_release', return_value={'ID': 'ubuntu'}), \
+                    mock.patch.object(shim, 'run', return_value=package.encode()), \
+                    mock.patch.object(shim.subprocess, 'run', return_value=mock.Mock(returncode=status)) as compare:
+                self.assertEqual(shim.matching_grub_version('2.12-9+deb13u4'), status == 0)
+                compare.assert_called_once()
+                self.assertEqual(compare.call_args.args[0], ['dpkg', '--compare-versions', upstream, 'ge', '2.12'])
 
     def test_signed_hash_parsers_reject_missing_ambiguous_or_invalid(self):
         digest = 'a' * 64
