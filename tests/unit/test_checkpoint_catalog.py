@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Every checkpoint the worker sends for an installation is one the console records."""
 import ast
 import json

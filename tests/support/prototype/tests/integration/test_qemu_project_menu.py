@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Boot the project BIOS menu using verified Debian packages in an isolated VM.
 
 This opt-in test uses QEMU's isolated user network, its built-in TFTP server and

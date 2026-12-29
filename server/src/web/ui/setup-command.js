@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 let setupCodeFromLink = (() => {
   window.addEventListener('hashchange', () => {
     if (new URLSearchParams(location.hash.slice(1)).has('code')) location.reload();

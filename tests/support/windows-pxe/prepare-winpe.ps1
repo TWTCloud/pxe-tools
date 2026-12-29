@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Prepare the evidence-collecting WinPE used by the isolated deployment test.
 [CmdletBinding()]
 param(

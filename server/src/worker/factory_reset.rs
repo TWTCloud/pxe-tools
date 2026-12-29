@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::storage::{descriptor_path, directory, invalid};
 use crate::menu_store::Menus;

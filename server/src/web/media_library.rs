@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Les médias importés de Proxmox VE, Red Hat et Windows présents sur le serveur, même incomplets :
 //! un média abîmé doit pouvoir se retirer.

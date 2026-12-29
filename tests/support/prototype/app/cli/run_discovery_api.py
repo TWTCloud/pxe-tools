@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Explicit foreground launcher for the experimental discovery HTTPS endpoint.
 
 No system service is installed. The caller supplies an existing TLS identity,

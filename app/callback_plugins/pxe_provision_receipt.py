@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tell the worker whether a playbook acted on the machine it provisions.
 
 ansible-playbook exits 0 when its plays match no host, or when the target

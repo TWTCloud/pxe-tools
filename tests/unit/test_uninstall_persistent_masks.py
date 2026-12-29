@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Persistent removal barriers, exercised exclusively in temporary trees.
 
 The fake runner never invokes systemd or dpkg. Actual reboot and package
@@ -235,7 +235,7 @@ class PersistentMaskFixtures(unittest.TestCase):
 
         def runner(command, **kwargs):
             if command[0] == 'dpkg-query':  # The packages are purged.
-                return subprocess.CompletedProcess(command, 0, stdout='bash\tinstalled\tok\n', stderr='')
+                return subprocess.CompletedProcess(command, 0, stdout='bash\tinstalled\tok\t1.0\tutils\t\n', stderr='')
             return systemd(command, **kwargs)
 
         def record_mask(unit, temporary, dev, ino, phase):

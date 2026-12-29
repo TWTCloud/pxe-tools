@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::pxe::{
     log_event, menu_label, neighbor, normalize_mac, owners_of_mac, parse_subnet, room_for_device,

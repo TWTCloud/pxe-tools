@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
 
 source=$(git rev-parse --verify "$GITHUB_SHA^2" 2>/dev/null)

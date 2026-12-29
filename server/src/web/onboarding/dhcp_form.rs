@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{escape, field};
 use crate::{boot_networks::Network, dhcp_server::Config};
@@ -50,7 +50,7 @@ pub(in crate::web) fn parse(
     if field(fields, "dhcp_confirm") != "yes" {
         return Err((
             "dhcp_confirm",
-            "Confirmez que PXE Tools sera le seul serveur DHCP sur le réseau choisi.",
+            "Confirmez que TWT Deploy sera le seul serveur DHCP sur le réseau choisi.",
         ));
     }
     Ok(config)

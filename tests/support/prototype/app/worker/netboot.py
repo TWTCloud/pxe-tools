@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Queue and run the sole supported netboot acquisition job.
 
 No arbitrary commands, network activation, or active-version changes are

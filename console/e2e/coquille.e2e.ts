@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Ce qui entoure tous les écrans : menu latéral, barre du haut, aide, recherche, thème. */
 import { COMPTE, expect, test } from "./outils/essai.ts";
 import { ouvreEtFermeAuClavier, ouvrir, parcourirAuClavier, sansDebordement, verifierOuverture } from "./outils/controles.ts";
@@ -8,7 +8,7 @@ const TELEPHONE = { width: 390, height: 844 };
 test("le clavier parcourt la page dans l’ordre, et chaque arrêt se voit", async ({ page }) => {
   await ouvrir(page, "/activite", "Activité");
   await parcourirAuClavier(page, [
-    "Aller au contenu", "PXE Tools, accueil", /^Recherche rapide/, "Accueil", "Appareils", "Activité", "Systèmes", "Sur ce serveur", "Catalogue",
+    "Aller au contenu", "TWT Deploy, accueil", /^Recherche rapide/, "Accueil", "Appareils", "Activité", "Systèmes", "Sur ce serveur", "Catalogue",
     "Modèles d’installation", "Réglages", "Réduire le menu",
     "Aide", /^Notifications/, "Mon compte",
   ]);

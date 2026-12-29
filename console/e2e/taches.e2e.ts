@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Les tâches du serveur, sous « Activité ». */
 import { expect, test } from "./outils/essai.ts";
 import { ouvrir, verifierOuverture } from "./outils/controles.ts";

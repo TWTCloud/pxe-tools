@@ -13,9 +13,9 @@ import { enErreur, type Refus } from "../modeles/champs.tsx";
 import { Attente, Depliable, Section } from "./communs.tsx";
 
 const ROLES: { value: RoleReseau; label: string; description: string }[] = [
-  { value: "proxy", label: "Ma box ou mon routeur (conseillé)", description: "Il garde ses réglages. PXE Tools indique seulement aux appareils comment démarrer." },
-  { value: "external", label: "Un serveur DHCP déjà réglé pour le PXE", description: "Il annonce lui-même PXE Tools aux appareils. PXE Tools envoie seulement les fichiers." },
-  { value: "server", label: "PXE Tools", description: "Seulement s’il n’y a aucun autre serveur DHCP sur ce réseau." },
+  { value: "proxy", label: "Ma box ou mon routeur (conseillé)", description: "Il garde ses réglages. TWT Deploy indique seulement aux appareils comment démarrer." },
+  { value: "external", label: "Un serveur DHCP déjà réglé pour le PXE", description: "Il annonce lui-même TWT Deploy aux appareils. TWT Deploy envoie seulement les fichiers." },
+  { value: "server", label: "TWT Deploy", description: "Seulement s’il n’y a aucun autre serveur DHCP sur ce réseau." },
   { value: "console", label: "Personne : démarrage par le réseau désactivé", description: "Pour découvrir la console sans toucher au réseau." },
 ];
 
@@ -131,7 +131,7 @@ export function Formulaire({ reseau }: { reseau: ReseauPxe }) {
         <Button variant="primary" disabled={!change || !complet || reseau.pending} onClick={() => setConfirmer(true)}>Enregistrer et appliquer</Button>
       </div>
       <Confirmation ouvert={confirmer} fermer={() => setConfirmer(false)} titre="Changer le démarrage par le réseau ?" action="Changer" surAction={appliquer}
-        texte={`${f.role === "console" ? "Les appareils ne pourront plus démarrer par le réseau. " : f.role === "server" ? "PXE Tools va distribuer les adresses du réseau. " : ""}La console redémarre pour appliquer ce réglage : elle est coupée environ une minute.`} />
+        texte={`${f.role === "console" ? "Les appareils ne pourront plus démarrer par le réseau. " : f.role === "server" ? "TWT Deploy va distribuer les adresses du réseau. " : ""}La console redémarre pour appliquer ce réglage : elle est coupée environ une minute.`} />
     </div>
   );
 }

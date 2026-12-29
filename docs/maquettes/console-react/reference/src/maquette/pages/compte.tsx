@@ -12,7 +12,7 @@ export function Compte() {
   }, [segments]);
   return (
     <Page className="max-w-[856px]">
-      <EnTete titre="Mon compte" texte="Compte « admin », administrateur de PXE Tools." />
+      <EnTete titre="Mon compte" texte="Compte « admin », administrateur de TWT Deploy." />
       <div className="flex flex-col gap-7">
         <MotDePasse />
         <Jetons />
@@ -61,7 +61,7 @@ function Jetons() {
   return (
     <div id="jetons">
       <Carte titre="Jetons d’accès (API)" corps="p-0" commande={<Button size="sm" variant="secondary" icon={PlusIcon} onClick={() => setCreation(true)}>Créer un jeton</Button>}>
-        <p className="m-0 px-4 py-3.5 text-base text-pretty text-kumo-subtle">Un jeton permet à un programme d’utiliser PXE Tools à votre place, sans connaître votre mot de passe.</p>
+        <p className="m-0 px-4 py-3.5 text-base text-pretty text-kumo-subtle">Un jeton permet à un programme d’utiliser TWT Deploy à votre place, sans connaître votre mot de passe.</p>
         {jetons.map((j) => (
           <div key={j.nom} className="flex items-center justify-between gap-3 border-t border-kumo-hairline px-4 py-3">
             <div className="min-w-0">
@@ -102,7 +102,7 @@ function Jetons() {
         </LayerDialog.Content>
       </LayerDialog.Root>
       <Confirmation ouvert={renouveler !== null} fermer={() => setRenouveler(null)} titre={`Renouveler « ${renouveler?.nom ?? ""} » ?`} texte="Un nouveau jeton remplace l’ancien, qui cesse aussitôt de fonctionner. Ses droits et sa date d’expiration ne changent pas." action="Renouveler" surAction={() => { setCree(EXEMPLE); setCreation(true); }} />
-      <Confirmation ouvert={retrait !== null} fermer={() => setRetrait(null)} danger titre={`Révoquer « ${retrait?.nom ?? ""} » ?`} texte="Le programme qui utilise ce jeton perdra aussitôt l’accès à PXE Tools." action="Révoquer" surAction={() => { setJetons((l) => l.filter((j) => j !== retrait)); annoncer("Jeton révoqué", retrait?.nom); }} />
+      <Confirmation ouvert={retrait !== null} fermer={() => setRetrait(null)} danger titre={`Révoquer « ${retrait?.nom ?? ""} » ?`} texte="Le programme qui utilise ce jeton perdra aussitôt l’accès à TWT Deploy." action="Révoquer" surAction={() => { setJetons((l) => l.filter((j) => j !== retrait)); annoncer("Jeton révoqué", retrait?.nom); }} />
     </div>
   );
 }

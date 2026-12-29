@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Prepare a separate experimental BIOS discovery set; never start a service.
 
 The caller supplies an independently trusted keyring and protected roots.

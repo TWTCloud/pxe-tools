@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Les fenêtres qui agissent sur un appareil : une confirmation, un effet annoncé, un retour. */
 import { expect, test, type Page } from "./outils/essai.ts";
 import { preparer } from "./outils/appareils.ts";

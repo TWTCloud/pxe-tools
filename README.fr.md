@@ -1,8 +1,8 @@
-# PXE Tools
+# TWT Deploy
 
 [Read in English](README.md) · [Site du projet](https://www.pxetools.com/)
 
-PXE Tools est un serveur d’installation par le réseau. Les machines démarrent
+TWT Deploy est un serveur d’installation par le réseau. Les machines démarrent
 par le réseau, apparaissent dans une console web et s’installent depuis
 celle-ci. Le serveur réunit les services PXE, la console et un worker. Ansible
 est un module facultatif. La console est en français.
@@ -34,7 +34,7 @@ installation complète n’est consignée.
   chaque client x86. Désactivez Secure Boot sur les clients arm64, et sur les
   clients qui installent un autre système Linux.
 - Pour RHEL, fournissez le DVD ou un jeton Red Hat. Pour Windows 10 et 11,
-  fournissez l’ISO ou un lien Microsoft. Pour Windows Server, PXE Tools peut
+  fournissez l’ISO ou un lien Microsoft. Pour Windows Server, TWT Deploy peut
   télécharger l’ISO d’évaluation.
 - Une installation efface le disque choisi. Avec la version v0.1.0-beta71 et les
   précédentes, débranchez les disques à conserver avant une installation
@@ -52,7 +52,7 @@ et le [guide Windows Server](docs/windows-server.md).
 - Installation de plusieurs machines Debian à la fois.
 - Test et effacement des disques, mode secours, redémarrage et Wake-on-LAN.
 - Démarrage réseau à côté de votre serveur DHCP, ou avec le serveur DHCP IPv4
-  inclus dans PXE Tools.
+  inclus dans TWT Deploy.
 - Comptes avec droits, jetons d’API et connexion OpenID Connect. OpenID Connect
   est essayé avec Keycloak seulement.
 - Avec le module Ansible, un playbook peut s’exécuter après une installation de
@@ -68,67 +68,82 @@ DHCP. Avec Docker, l’appliance utilise le réseau de l’hôte.
 
 ### APT sur Debian 13
 
-Téléchargez la [clé publique de signature](https://packages.pxetools.com/pxe-tools-archive-keyring.gpg)
-et vérifiez son empreinte principale avant de l’utiliser.
+Téléchargez le trousseau public Stable et comparez toutes les empreintes
+affichées aux fichiers [clé principale](packaging/ci/keys/stable/primary.txt)
+et [sous-clé de signature](packaging/ci/keys/stable/signing.txt) de la version.
+Lors d’un renouvellement, le trousseau peut également contenir la sous-clé
+sortante du même canal. Vérifiez aussi que la somme SHA-256 correspond au
+[fichier binaire Stable](packaging/ci/keys/stable/archive.gpg) du dépôt à cette version.
 
 ```sh
 sudo apt update
 sudo apt install --no-install-recommends ca-certificates curl gpg
-curl -fsSLo pxe-tools-archive-keyring.gpg https://packages.pxetools.com/pxe-tools-archive-keyring.gpg
-gpg --show-keys --fingerprint pxe-tools-archive-keyring.gpg
+curl -fsSLo twt-deploy-stable-archive-keyring.gpg https://packages.pxetools.com/twt-deploy-stable-archive-keyring.gpg
+gpg --show-keys --with-subkey-fingerprint twt-deploy-stable-archive-keyring.gpg
+sha256sum twt-deploy-stable-archive-keyring.gpg
 ```
 
-Empreinte attendue
-
-```text
-1741 0C3B 457E 5742 5728 1551 CFC3 5C53 6A61 C3CF
-```
-
-Après vérification de l’empreinte, ajoutez le dépôt signé et installez le
-paquet. Ces commandes installent la dernière version du canal Stable, qui
-distribue actuellement des bêtas.
+Après vérification, ajoutez la source dès que les paquets sont disponibles sur Stable. Le paquet `twt-deploy-archive-keyring`,
+installé avec `twt-deploy`, fournit les trousseaux et les met à jour lors des
+mises à niveau APT.
 
 ```sh
-sudo install -m 0644 pxe-tools-archive-keyring.gpg /usr/share/keyrings/pxe-tools-archive-keyring.gpg
-echo 'deb [signed-by=/usr/share/keyrings/pxe-tools-archive-keyring.gpg] https://packages.pxetools.com/apt/ stable main' | sudo tee /etc/apt/sources.list.d/pxe-tools.list >/dev/null
+sudo install -D -m 0644 twt-deploy-stable-archive-keyring.gpg /usr/share/keyrings/twt-deploy-stable-archive-keyring.gpg
+sudo tee /etc/apt/sources.list.d/pxe-tools.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://packages.pxetools.com/apt
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/twt-deploy-stable-archive-keyring.gpg
+EOF
 sudo apt update
-sudo apt install --no-install-recommends pxe-tools
-sudo pxe-tools setup
+sudo apt install --no-install-recommends twt-deploy
+sudo twt-deploy setup
 ```
 
 Ouvrez le lien HTTPS affiché par `setup` et saisissez le code de
 configuration. Après l’installation du socle, vous pouvez ajouter le
 [module Ansible facultatif](modules/ansible/NATIVE.md) avec
-`sudo apt install --no-install-recommends pxe-tools-ansible`.
+`sudo apt install --no-install-recommends twt-deploy-ansible`.
+
+La clé de signature change avec la bêta 74. Sur un serveur déjà installé,
+relancez une fois `curl -fsSL https://www.pxetools.com/install.sh | bash`, puis
+mettez à jour. Sans cette étape, APT refuse les nouvelles versions. Pour Test,
+conservez l’option `bash -s -- --test`. Sur ARM64, remplacez le trousseau et la
+source avec les commandes ci-dessus.
 
 ### Canal APT Test
 
-Le canal Test reçoit un paquet à chaque changement fusionné dans `main`, avant
-sa validation. Utilisez-le sur un serveur d’essai seulement. Dans la source PXE
-Tools existante, remplacez `stable main` par `test main` (ou indiquez
-`Suites: test` dans un fichier `.sources`), puis lancez `sudo apt update`. Gardez
-l’URL du dépôt et la clé `signed-by`, et une seule source PXE Tools. Si votre
-console affiche **Paramètres → Mises à jour → Canal de mise à jour**, utilisez
-plutôt ce réglage. Le retour à Stable conserve la version installée jusqu’à ce
-qu’une version Stable plus récente soit disponible.
+Utilisez Test sur un serveur d’essai. Pour une installation manuelle neuve,
+reprenez les commandes Stable avec `Suites: test` et
+`twt-deploy-test-archive-keyring.gpg` dans l’URL, le nom de fichier et
+`Signed-By`. Vérifiez les empreintes de la
+[clé principale](packaging/ci/keys/test/primary.txt) et de la
+[sous-clé Test](packaging/ci/keys/test/signing.txt), ainsi que la somme du
+[fichier binaire Test](packaging/ci/keys/test/archive.gpg).
+
+Sur un serveur déjà installé, utilisez **Paramètres → Mises à jour → Canal de
+mise à jour**. En ligne de commande, modifiez ensemble la suite et le chemin
+`Signed-By` dans la source existante, puis lancez `sudo apt update`. Gardez une
+seule source pour ce dépôt. Le retour à Stable conserve la version installée
+jusqu’à la disponibilité d’une version Stable plus récente.
 [Guide des canaux APT](docs/operations.md#canaux-apt-et-promotion)
 
 ### Docker Compose sur Linux
 
-L’image Docker n’est pas publiée à chaque version. La dernière image est
-v0.1.0-beta59. Elle ne contient pas le serveur DHCP, la connexion OpenID Connect
-ni l’installation de Windows Server décrits plus haut. Utilisez APT pour les
-obtenir.
+L’image Docker est publiée pour certaines versions. L’image v0.1.0-beta59 ne
+contient ni le serveur DHCP, ni la connexion OpenID Connect, ni l’installation
+de Windows Server décrits plus haut. Utilisez APT pour les obtenir.
 
-Utilisez le fichier Compose et l’image de la même version. Vérifiez dans les
-[images publiées](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools)
-s’il en existe une plus récente, et changez la version sur la première ligne
-seulement.
+Utilisez le fichier Compose et l’image de la même version. Utilisez
+[l’image historique](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools)
+pour la bêta 59. Pour une [image TWT Deploy](https://github.com/orgs/TWTCloud/packages/container/package/twt-deploy)
+plus récente, adaptez la version et le nom de l’image dans les commandes ci-dessous.
 
 ```sh
 export PXE_TOOLS_VERSION=v0.1.0-beta59
-git clone --branch "$PXE_TOOLS_VERSION" --depth 1 https://github.com/TWTCloud/pxe-tools.git
-cd pxe-tools
+git clone --branch "$PXE_TOOLS_VERSION" --depth 1 https://github.com/TWTCloud/twt-deploy.git
+cd twt-deploy
 export PXE_TOOLS_IMAGE="ghcr.io/twtcloud/pxe-tools:$PXE_TOOLS_VERSION"
 docker pull "$PXE_TOOLS_IMAGE"
 docker compose -f compose/docker-compose.yml up -d
@@ -145,7 +160,11 @@ configuration.
 
 ### Mises à jour et sauvegardes
 
-PXE Tools recherche les mises à jour au démarrage. Avec APT, un administrateur
+Pour le changement de nom des paquets, utilisez `apt upgrade` ou `apt full-upgrade`.
+`apt-get upgrade` garde les anciens paquets à leur version installée.
+[Échange des paquets et reprise](docs/apt-upgrade-lifecycle.md#échange-des-paquets)
+
+TWT Deploy recherche les mises à jour au démarrage. Avec APT, un administrateur
 peut les installer depuis la console, ou avec `sudo apt update` et
 `sudo apt upgrade`. Avec Docker, la console indique comment mettre à jour le
 service Compose depuis l’hôte.
@@ -155,26 +174,39 @@ persistants. [Guide de sauvegarde et de restauration](docs/backup-restore.md)
 
 ## Versions et sources
 
-- [Dernière version APT](https://github.com/TWTCloud/pxe-tools/releases/latest) avec notes de version, paquets et empreintes.
-- [Toutes les versions](https://github.com/TWTCloud/pxe-tools/releases). La version de même numéro qu’une image Docker contient les offres de sources de cette image.
-- [GitHub Container Registry](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools) avec les images publiées.
-- [Sources et matériaux de reliage des utilitaires embarqués](https://github.com/TWTCloud/pxe-tools/releases/tag/sources-2026-11-12) pour les outils statiques inclus dans les distributions.
+- [Dernière version APT](https://github.com/TWTCloud/twt-deploy/releases/latest) avec notes de version, paquets et empreintes.
+- [Toutes les versions](https://github.com/TWTCloud/twt-deploy/releases). La version de même numéro qu’une image Docker contient les offres de sources de cette image.
+- GitHub Container Registry avec les [images TWT Deploy](https://github.com/orgs/TWTCloud/packages/container/package/twt-deploy) et les [images historiques](https://github.com/orgs/TWTCloud/packages/container/package/pxe-tools).
+- [Sources et matériaux de reliage des utilitaires embarqués](https://github.com/TWTCloud/twt-deploy/releases/tag/sources-2026-11-12) pour les outils statiques inclus dans les distributions.
 
 ## Documentation et assistance
 
 La plupart des guides sont en français.
 
+- [Noms internes après le renommage](docs/noms-internes.md) pour les identifiants que vous verrez encore sur le serveur.
 - [Guide d’installation native](docs/native-preparation.md) pour le paquet Debian, ses chemins et ses limites.
 - [Guide d’exploitation](docs/operations.md) pour la configuration initiale, le réseau, les mises à jour, le stockage des médias et le secours.
 - [Guide des accès et de l’API](docs/access-api.md) pour les comptes, les droits et les jetons d’API.
 - [Guide de connexion OpenID Connect](docs/connexion-oidc.md) pour la connexion par Keycloak, Authentik, Authelia ou Cloudflare Access, et le compte de secours.
-- [Issues](https://github.com/TWTCloud/pxe-tools/issues) pour les bugs reproductibles et les retours sur le projet.
+- [Issues](https://github.com/TWTCloud/twt-deploy/issues) pour les bugs reproductibles et les retours sur le projet.
 - [Politique de sécurité](SECURITY.md) pour signaler une vulnérabilité en privé.
 - [Contribution](CONTRIBUTING.md) pour proposer et tester un changement.
 
 ## Licence
 
-Le socle de PXE Tools est sous [GNU LGPL version 3](COPYING.LESSER), à lire
-avec le texte de la [GNU GPL version 3](COPYING). Les composants tiers
-embarqués conservent leurs licences et notices respectives.
-[Inventaire des composants tiers](THIRD-PARTY.md)
+Copyright (C) 2026 TWT Cloud
+
+TWT Deploy est libre et open source, sous
+[GNU Affero General Public License](LICENSE) version 3 (`AGPL-3.0-only`). Si vous
+transmettez TWT Deploy, modifié ou non, ou si vous faites utiliser une version
+modifiée par le réseau, vous devez en proposer le code source.
+
+- **Conditions supplémentaires** : les systèmes installés et les fichiers que
+  TWT Deploy place sur vos machines ne sont pas soumis à cette licence, et la console garde la
+  mention « Propulsé par TWT Cloud ». Voir [le texte complet](LICENSE_ADDITIONAL_TERMS).
+- **Code source** : la console renvoie vers le code de la version utilisée.
+- **Versions précédentes** : celles déjà publiées, jusqu’à la 0.1.0 bêta 71 et aux
+  versions de test qui l’ont suivie, restent sous GNU LGPL version 3. Leurs
+  paquets contiennent le fichier `COPYING.LESSER`.
+- **Composants tiers** : chacun garde sa licence et ses notices. Voir
+  l’[inventaire des composants tiers](THIRD-PARTY.md).

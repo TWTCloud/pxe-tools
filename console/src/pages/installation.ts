@@ -181,7 +181,7 @@ export interface Choix {
   manuel?: boolean;
 }
 
-/** Windows ne demande un compte que lorsque PXE Tools répond à ses questions, à partir d’une ISO. */
+/** Windows ne demande un compte que lorsque TWT Deploy répond à ses questions, à partir d’une ISO. */
 export const prepareWindows = ({ systeme, reglages }: Choix) => systeme.type === "windows" && choisitSonDisque(systeme) && reglages.windows === "unattended";
 
 export function erreursDe(choix: Choix): Erreurs {

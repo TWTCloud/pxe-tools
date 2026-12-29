@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Des modèles jetables, copiés de ceux des données d’essai. */
 import { randomBytes } from "node:crypto";
 import { expect, type Serveur } from "./essai.ts";

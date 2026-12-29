@@ -28,7 +28,7 @@ export function AideDemarrage({ ouvert, fermer }: { ouvert: boolean; fermer: () 
       <LayerDialog.Content closeLabel="Fermer">
         <LayerDialog.Title>Démarrer un appareil par le réseau</LayerDialog.Title>
         <LayerDialog.Description>
-          Au lieu de lire son disque, l’appareil demande à PXE Tools quoi faire. C’est ce qu’on appelle le démarrage PXE.
+          Au lieu de lire son disque, l’appareil demande à TWT Deploy quoi faire. C’est ce qu’on appelle le démarrage PXE.
         </LayerDialog.Description>
         <LayerDialog.Body>
           <ol className="m-0 flex list-none flex-col gap-4 p-0 text-base text-kumo-default">

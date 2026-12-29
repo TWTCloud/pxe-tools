@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{log_event, machine_for_mac, normalize_mac, owners_of_mac, room_for_device};
 use crate::monitoring::Catalog;

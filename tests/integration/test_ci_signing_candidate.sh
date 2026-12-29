@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Test the real CI signer with disposable keys and synthetic packages only.
 set -euo pipefail
 if [[ "${PXE_CI_SIGNING_FIXTURE:-}" != 1 ]]; then
@@ -29,7 +29,7 @@ Package: pxe-tools
 Version: 1.0~fixture1
 Architecture: amd64
 Maintainer: Fixture <fixture@example.invalid>
-Description: synthetic package, no PXE Tools application
+Description: synthetic package, no TWT Deploy application
 CONTROL
 dpkg-deb --build --root-owner-group "$fixture/package" "$fixture/package.deb" >/dev/null
 printf '%s\n' 'ci-fixture-passphrase' > "$fixture/passphrase"
@@ -101,19 +101,18 @@ python3 "$helper" "$fixture/package-next.deb" "$fixture/next" \
 cmp "$old_index" "$fixture/next/dists/stable/main/binary-amd64/by-hash/SHA256/$old_hash"
 test "$(find "$fixture/next/pool" -name '*.deb' | wc -l | tr -d ' ')" = 2
 gpg --homedir "$gnupg" --batch --export "$primary" > "$fixture/public.gpg"
-# A new CI secret can authenticate and retain an old snapshot with the
-# separately pinned public keyring, without importing the old signing secret.
+
+# Retain a snapshot signed by the outgoing subkey without importing its secret.
 gpg --homedir "$gnupg" --batch --pinentry-mode loopback --passphrase-file "$fixture/passphrase" \
-    --quick-generate-key 'Next CI Fixture <next-fixture@example.invalid>' ed25519 cert 1d >/dev/null 2>&1
-next_primary=$(gpg --homedir "$gnupg" --batch --with-colons --list-keys next-fixture@example.invalid | awk -F: '$1=="fpr" && !found {print $10;found=1}')
-gpg --homedir "$gnupg" --batch --pinentry-mode loopback --passphrase-file "$fixture/passphrase" \
-    --quick-add-key "$next_primary" ed25519 sign 1d >/dev/null 2>&1
-next_sub=$(gpg --homedir "$gnupg" --batch --with-colons --list-keys "$next_primary" | awk -F: '$1=="sub" {subkey=1;next} subkey && $1=="fpr" {print $10}')
+    --quick-add-key "$primary" ed25519 sign 1d >/dev/null 2>&1
+next_sub=$(gpg --homedir "$gnupg" --batch --with-colons --with-subkey-fingerprint --list-keys "$primary" \
+    | awk -F: '$1=="fpr" {fingerprint=$10} END {print fingerprint}')
+gpg --homedir "$gnupg" --batch --export "$primary" > "$fixture/renewed-public.gpg"
 gpg --homedir "$gnupg" --batch --armor --pinentry-mode loopback --passphrase-file "$fixture/passphrase" \
     --export-secret-subkeys "$next_sub!" > "$fixture/transition-sub.asc"
-transition=(--primary-fingerprint "$next_primary" --signing-fingerprint "$next_sub"
-    --previous "$fixture/good" --previous-keyring "$fixture/public.gpg"
-    --previous-primary-fingerprint "$primary" --previous-signing-fingerprint "$sub" --valid-days 1)
+transition=(--primary-fingerprint "$primary" --signing-fingerprint "$next_sub"
+    --previous "$fixture/good" --previous-keyring "$fixture/renewed-public.gpg"
+    --previous-primary-fingerprint "$primary" --valid-days 1)
 APT_SIGNING_KEY="$(cat "$fixture/transition-sub.asc")" python3 "$helper" \
     "$fixture/package-next.deb" "$fixture/transition" "${transition[@]}" --public-key-output "$fixture/transition-public.gpg"
 cmp "$old_index" "$fixture/transition/dists/stable/main/binary-amd64/by-hash/SHA256/$old_hash"
@@ -121,7 +120,7 @@ test "$(find "$fixture/transition/pool" -name '*.deb' | wc -l | tr -d ' ')" = 2
 gpgv --keyring "$fixture/transition-public.gpg" "$fixture/transition/dists/stable/InRelease"
 for option in --previous-primary-fingerprint --previous-signing-fingerprint; do
     if APT_SIGNING_KEY="$(cat "$fixture/transition-sub.asc")" python3 "$helper" \
-        "$fixture/package-next.deb" "$fixture/invalid-transition" "${transition[@]}" "$option" "$next_primary" \
+        "$fixture/package-next.deb" "$fixture/invalid-transition" "${transition[@]}" "$option" "$next_sub" \
         > "$fixture/invalid-transition.log" 2>&1; then
         echo "Unexpected acceptance with incorrect $option" >&2; exit 1
     fi
@@ -132,7 +131,7 @@ done
 client="$fixture/transition-client"
 mkdir -p "$client/lists/partial" "$client/download"
 touch "$client/status"
-cat "$fixture/public.gpg" "$fixture/transition-public.gpg" > "$client/keyring.gpg"
+cp "$fixture/renewed-public.gpg" "$client/keyring.gpg"
 ln -s "$fixture/good" "$client/repository"
 printf 'deb [signed-by=%s] file:%s stable main\n' "$client/keyring.gpg" "$client/repository" > "$client/source.list"
 transition_apt=(-o "APT::Sandbox::User=$(id -un)" -o "Dir::Etc::sourcelist=$client/source.list"
@@ -149,7 +148,7 @@ check_transition_client() {
 check_transition_client 1 "$fixture/package.deb"
 ln -sfn "$fixture/transition" "$client/repository"
 check_transition_client 2 "$fixture/package-next.deb"
-echo 'OK the same APT source and two-key keyring accepted both snapshots.'
+echo 'OK the same APT source and renewed keyring accepted both snapshots.'
 
 python3 "$root/tests/unit/test_openpgp_fixture_comparison.py"
 if ! python3 "$root/tests/support/compare_openpgp_fixture.py" "$fixture/public.gpg" "$fixture/exported-public.gpg"; then
@@ -209,7 +208,7 @@ python3 "$prepare" "$fixture/next" "$fixture/static" --keyring "$fixture/public.
     cat "$fixture/static.log" >&2; exit 1;
 }
 cmp "$old_index" "$fixture/static/apt/dists/stable/main/binary-amd64/by-hash/SHA256/$old_hash"
-gpgv --keyring "$fixture/static/pxe-tools-archive-keyring.gpg" "$fixture/static/apt/dists/stable/InRelease" > /dev/null 2>&1
+gpgv --keyring "$fixture/static/twt-deploy-stable-archive-keyring.gpg" "$fixture/static/apt/dists/stable/InRelease" > /dev/null 2>&1
 if [[ "${PXE_STATIC_WRANGLER:-}" == 1 ]]; then
     "$root/packaging/cloudflare/node_modules/.bin/wrangler" versions upload \
         --config "$root/packaging/cloudflare/wrangler.jsonc" --assets "$fixture/static" --dry-run
@@ -219,7 +218,7 @@ if [[ "${PXE_STATIC_WRANGLER:-}" == 1 ]]; then
     worker_pid=$!
     ready=0
     for attempt in {1..30}; do
-        if curl --silent --fail http://127.0.0.1:18787/pxe-tools-archive-keyring.gpg -o "$fixture/http-key.gpg"; then ready=1; break; fi
+        if curl --silent --fail http://127.0.0.1:18787/twt-deploy-stable-archive-keyring.gpg -o "$fixture/http-key.gpg"; then ready=1; break; fi
         sleep 1
     done
     if [[ "$ready" != 1 ]]; then cat "$fixture/worker.log" >&2; exit 1; fi

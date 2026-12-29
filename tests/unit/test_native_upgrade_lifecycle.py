@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Real SQLite/filesystem lifecycle tests with a deterministic systemd boundary.
 
 Kernel freezer and dpkg integration require the separate disposable Linux lab.
@@ -20,7 +20,47 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('native_upgrade', ROOT / 'packaging/native/upgrade-lifecycle.py')
 lifecycle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lifecycle)
+EXCHANGE_VERSION = (ROOT / 'packaging/ci/apt-exchange-version.txt').read_text().strip()
 INSTALLED_UNITS = set(lifecycle.UNITS) - {lifecycle.LEGACY_MONITOR_UNIT}
+
+
+class PackageOwnership(unittest.TestCase):
+    def test_refuses_a_second_claim_or_a_file_belonging_to_another_package(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = '/usr/bin/twt-deploy'
+            target = root / path.lstrip('/')
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b'local file')
+            payload = [(path, lifecycle.Lifecycle.digest(target))]
+            # State that dpkg reports to a preinst, on a fresh install as on an upgrade.
+            states = f'twt-deploy\thalf-installed\treinstreq\tadmin\t{EXCHANGE_VERSION}\n'
+            for claim in ('other: ', 'other, twt-deploy: ', 'twt-deploy: '):
+                with self.subTest(claim=claim), patch.object(lifecycle.subprocess, 'check_output', return_value=states):
+                    result = subprocess.CompletedProcess([], 0, stdout=claim + path + '\n')
+                    with patch.object(lifecycle.subprocess, 'run', return_value=result):
+                        if claim == 'twt-deploy: ':
+                            self.assertEqual(lifecycle.check_package(root, 'twt-deploy', 'pxe-tools',
+                                                                     EXCHANGE_VERSION, payload), (False, {}))
+                        else:
+                            with self.assertRaisesRegex(RuntimeError, 'propriétaires'):
+                                lifecycle.check_package(root, 'twt-deploy', 'pxe-tools', EXCHANGE_VERSION, payload)
+                self.assertEqual(target.read_bytes(), b'local file')
+
+    def test_pre_exchange_core_and_module_are_recognized(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for suffix in ('', '-ansible'):
+                for version in ('0.1.0~beta71', '0.1.0~beta72'):
+                    package, legacy = 'twt-deploy' + suffix, 'pxe-tools' + suffix
+                    with self.subTest(package=legacy, version=version), \
+                            patch.object(lifecycle.subprocess, 'check_output', side_effect=[
+                                f'{package}\thalf-installed\treinstreq\tadmin\t{EXCHANGE_VERSION}\n'
+                                f'{legacy}\thalf-configured\tok\tadmin\t{version}\n', '/.\n']), \
+                            patch.object(lifecycle.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+                        self.assertEqual(lifecycle.check_package(root, package, legacy, EXCHANGE_VERSION, []),
+                                         (True, {}))
+                        run.assert_called_once_with(['dpkg', '--compare-versions', version, 'lt', EXCHANGE_VERSION])
 
 
 @contextmanager
@@ -302,7 +342,7 @@ class NativeUpgrade(unittest.TestCase):
         environment.parent.mkdir(parents=True)
         environment.write_text('PXE_RUST_GUIDED=1\n')
         self.systemd.fail_start.add('pxe-tools-dnsmasq.service')
-        with self.assertRaisesRegex(RuntimeError, 'boot network could not resume'):
+        with self.assertRaisesRegex(RuntimeError, 'Le démarrage réseau n’a pas repris'):
             self.subject.configure()
         self.assertIn('pxe-tools-pxe-http.service',self.systemd.active)
         self.assertNotIn('pxe-tools-nginx.service',self.systemd.active)
@@ -386,9 +426,9 @@ class NativeUpgrade(unittest.TestCase):
         snapshot = self.snapshot()
         self.row("UPDATE settings SET value='migration-committed' WHERE key='fixture'")
         self.systemd.fail_start.add('pxe-tools-init.service')
-        with self.assertRaisesRegex(RuntimeError, 'did not resume'):
+        with self.assertRaisesRegex(RuntimeError, 'n’ont pas tous redémarré'):
             self.subject.configure()
-        self.assertIn(self.subject.load()['phase'], ('prepared', 'configuring'))
+        self.assertEqual(self.subject.load()['phase'], 'configuring')
         self.assertEqual(self.systemd.active, set())
         self.systemd.fail_start.clear()
         self.subject.configure()
@@ -401,7 +441,7 @@ class NativeUpgrade(unittest.TestCase):
         self.subject.prepare('1')
         snapshot = self.snapshot()
         self.systemd.fail_start.add('pxe-tools-pxe-http.service')
-        with self.assertRaisesRegex(RuntimeError, 'boot network could not resume'):
+        with self.assertRaisesRegex(RuntimeError, 'Le démarrage réseau n’a pas repris'):
             self.subject.configure()
         self.assertIn('pxe-tools-nginx.service', self.systemd.active)
         self.assertIn('pxe-tools-worker.service', self.systemd.active)
@@ -420,6 +460,40 @@ class NativeUpgrade(unittest.TestCase):
         self.assertEqual(self.subject.load()['units'], original['units'])
         self.subject.configure()
         self.assertEqual(self.systemd.active, INSTALLED_UNITS)
+
+    def test_newer_package_reuses_prepared_snapshot_units_and_updates_expected_payload(self):
+        self.subject.prepare(EXCHANGE_VERSION, exchange=True, package='twt-deploy',
+                             unpack_paths={'/old': ['digest']})
+        original = self.subject.load()
+        newer = EXCHANGE_VERSION + '+newer'
+        expected = {'/new': ['new-digest']}
+        self.subject.prepare(newer, package='twt-deploy', unpack_paths=expected)
+        self.assertEqual(self.subject.load(), dict(original, version=newer, unpack_paths=expected))
+        self.subject.configure()
+        self.assertEqual(self.systemd.active, INSTALLED_UNITS)
+        self.assertEqual(len(list(self.subject.home.glob('*/manifest.json'))), 1)
+
+    def test_unpack_evidence_survives_the_old_package_being_configured_again(self):
+        self.assertEqual(self.subject.unpack_evidence(EXCHANGE_VERSION), {})
+        expected = {'/new': ['digest']}
+        self.subject.prepare(EXCHANGE_VERSION, exchange=True, package='twt-deploy', unpack_paths=expected)
+        self.assertEqual(self.subject.unpack_evidence(EXCHANGE_VERSION), expected)
+        self.subject.configure()
+        self.assertIsNone(self.subject.load())
+        self.assertEqual(self.subject.unpack_evidence(EXCHANGE_VERSION), expected)
+        self.assertEqual(self.subject.unpack_evidence(EXCHANGE_VERSION + '+newer'), {})
+
+    def test_newer_package_refused_after_configuration_starts_even_after_retry(self):
+        self.subject.prepare(EXCHANGE_VERSION, exchange=True, package='twt-deploy')
+        self.subject.configure(begin=True)
+        self.subject.prepare(EXCHANGE_VERSION, package='twt-deploy')
+        original = self.subject.load()
+        self.assertEqual(original['phase'], 'configuring')
+        command = f"sudo apt-get install 'twt-deploy={EXCHANGE_VERSION}'"
+        with self.assertRaises(RuntimeError) as error:
+            self.subject.prepare(EXCHANGE_VERSION + '+newer', package='twt-deploy')
+        self.assertIn(command, str(error.exception))
+        self.assertEqual(self.subject.load(), original)
 
     def test_retry_preinst_busy_does_not_leave_previous_worker_frozen(self):
         self.subject.prepare('1')
@@ -446,7 +520,7 @@ class NativeUpgrade(unittest.TestCase):
             self.subject.prepare('1')
         self.assertEqual(self.subject.load()['id'], original['id'])
         self.assertEqual(self.subject.load()['units'], original['units'])
-        self.assertIn(self.subject.load()['phase'], ('prepared', 'configuring'))
+        self.assertEqual(self.subject.load()['phase'], 'configuring')
         self.assertEqual((self.systemd.group / 'cgroup.events').read_text(), 'frozen 0\n')
         self.subject.prepare('1')
         self.subject.configure()
@@ -572,16 +646,84 @@ class NativeUpgrade(unittest.TestCase):
         self.subject.prepare('1')
         self.systemd.fail_start.add('pxe-tools-admin.target')
         self.systemd.calls.clear()
-        with self.assertRaisesRegex(RuntimeError, 'did not resume'):
+        with self.assertRaisesRegex(RuntimeError, 'n’ont pas tous redémarré'):
             self.subject.configure()
         starts = [call[-1] for call in self.systemd.calls if call[0] == 'start']
         self.assertNotIn('pxe-tools-worker.service', starts)
         self.assertIsNotNone(self.subject.load())
 
-    def test_interrupted_capture_is_not_treated_as_prepared_snapshot(self):
-        self.subject.capture('1')
-        with self.assertRaisesRegex(RuntimeError, 'interrupted.*preparation'):
-            self.subject.prepare('1')
+    def test_interrupted_capture_prunes_only_its_partial_snapshot_and_starts_again(self):
+        for phase in ('captured', 'stopped'):
+            with self.subTest(phase=phase):
+                interrupted = self.subject.capture('1')
+                interrupted['phase'] = phase
+                self.subject.save(interrupted)
+                partial = self.subject.home / interrupted['id']
+                partial.mkdir(mode=0o700)
+                (partial / 'partial').write_text('incomplete')
+                if phase == 'stopped':
+                    self.systemd.active.clear()
+                self.subject.prepare('2')
+                self.assertNotEqual(self.snapshot(), partial)
+                self.assertEqual(self.subject.load()['units'], interrupted['units'])
+                self.assertFalse(partial.exists())
+                self.assertEqual(json.loads((self.subject.home / f"interrupted-{interrupted['id']}.json").read_text()), interrupted)
+                self.subject.configure()
+
+    def test_interrupted_journal_write_preserves_the_published_snapshot(self):
+        self.subject.prepare('1', exchange=True)
+        published = self.snapshot()
+        state = self.subject.load()
+        del state['snapshot']
+        self.subject.save(dict(state, phase='stopped'))
+        self.subject.prepare('2', exchange=True)
+        self.assertNotEqual(self.snapshot(), published)
+        self.assertTrue((published / 'manifest.json').is_file())
+        self.assertTrue((published / 'database.sqlite').is_file())
+
+    def test_exchange_snapshot_is_announced_verified_and_retained(self):
+        with patch('builtins.print') as output:
+            self.subject.prepare('1', exchange=True)
+        snapshot = self.snapshot()
+        self.assertIn(str(snapshot.relative_to(self.root)), str(output.call_args_list))
+        manifest = json.loads((snapshot / 'manifest.json').read_text())
+        self.assertIs(manifest['automatic'], False)
+        for entry in manifest['files']:
+            if 'sha256' in entry:
+                self.assertEqual(hashlib.sha256((snapshot / entry['snapshot']).read_bytes()).hexdigest(), entry['sha256'])
+        self.subject.configure()
+        for version in ('2', '3', '4', '5'):
+            self.subject.prepare(version)
+            self.subject.configure()
+        self.assertTrue(snapshot.is_dir())
+
+    def test_exchange_snapshot_failure_restores_services_and_keeps_source_data(self):
+        original = self.db.read_bytes()
+        active = set(self.systemd.active)
+        digest = self.subject.digest
+        def damaged(path):
+            if path.name == 'master.key' and 'upgrade' in path.parts:
+                path.write_bytes(b'damaged')
+            return digest(path)
+        for fault, message in (
+                (patch.object(lifecycle.shutil, 'disk_usage', return_value=type('Space', (), {'free': 0})()),
+                 r'Il manque [0-9]+ octets'),
+                (patch.object(lifecycle.shutil, 'copyfileobj', side_effect=OSError('disk full')),
+                 'disk full'),
+                (patch.object(self.subject, 'digest', side_effect=damaged), 'empreinte')):
+            with self.subTest(message=message), fault:
+                self.systemd.calls.clear()
+                with self.assertRaisesRegex((RuntimeError, OSError), message):
+                    self.subject.prepare('1', exchange=True)
+                if message.startswith('Il manque'):
+                    self.assertFalse(any(call[0] in ('freeze', 'stop') for call in self.systemd.calls))
+            self.assertEqual(self.systemd.active, active)
+            self.assertEqual(self.db.read_bytes(), original)
+            self.assertIsNone(self.subject.load())
+            self.assertFalse(any(path.is_dir() for path in self.subject.home.iterdir()))
+
+    def test_apt_recovery_commands_cover_both_package_names(self):
+        self.assertEqual(lifecycle.RETRY, 'sudo dpkg --configure -a, puis sudo apt-get --fix-broken install')
 
     def test_snapshot_uses_effective_key_outside_etc_and_records_original_metadata(self):
         native = self.root / 'var/lib/pxe-tools-native'

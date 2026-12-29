@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exercise interruption and explicit restart exclusively in temporary roots.
 
 No installed package, real account, systemd service, signal, or dpkg command is
@@ -301,7 +301,7 @@ def stable_nginx_lock(root=Path('/'), *, owner=0):
         self.assertTrue(self.receipt.is_file())
         self.assert_barrier_held()
         before = len([c for c in self.fixture.calls if Path(c[0]).name == 'dpkg'])
-        with self.assertRaises((RuntimeError, ValueError)):
+        with self.assertRaisesRegex(RuntimeError, r'sudo dpkg --purge pxe-tools-ansible pxe-tools\.'):
             self.resume()
         after = len([c for c in self.fixture.calls if Path(c[0]).name == 'dpkg'])
         self.assertEqual(after, before, 'resume must not silently retry a partial purge')

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for persistent snapshot recovery without GitHub or Cloudflare access."""
 import hashlib
 import importlib.util
@@ -99,7 +99,7 @@ class RecoveryTests(unittest.TestCase):
             module.recover(Path(d) / 'previous', False)
             self.assertTrue(gh.call_args.args[-1].endswith('/150'))
 
-    def test_recovery_checks_the_requested_signing_identity(self):
+    def test_recovery_checks_the_stable_signing_identity(self):
         data = archive()
         assets = [{'name': 'snapshot-1-1.tar.gz', 'id': 42, 'size': len(data),
                    'digest': 'sha256:' + hashlib.sha256(data).hexdigest()}]
@@ -112,8 +112,8 @@ class RecoveryTests(unittest.TestCase):
              patch.object(module, 'gh', side_effect=[json.dumps([assets]).encode(), data]), \
              patch.object(module, 'validate_recovered') as validate:
             target = Path(directory) / 'previous'
-            module.recover(target, False, key='new')
-            validate.assert_called_once_with(target / 'snapshot', key='new')
+            module.recover(target, False)
+            validate.assert_called_once_with(target / 'snapshot')
 
     def test_503_does_not_authorize_bootstrap(self):
         with patch.object(module.public_http, 'fetch', return_value=(503, b'')):

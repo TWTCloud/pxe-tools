@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 import type { Page } from "@playwright/test";
 import { ouvrir } from "./controles.ts";
 import { modifierReponse } from "./reponses.ts";

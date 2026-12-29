@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Les modèles d’installation pour la nouvelle console : les neuf familles, les réglages Debian,
 //! l’import, l’export sans secret et le dépôt Git. Les règles sont celles des pages HTML.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Removing Alpine. Renaming its versions is the decision: nothing has changed before it, and an
 //! interrupted job only has to finish the cleaning after it.

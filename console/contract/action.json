@@ -14,7 +14,7 @@
   "failure": {
     "step": "grub_config_served_install",
     "message": "L’appareil n’a pas récupéré ses consignes de démarrage.",
-    "explanation": "Le chargeur de démarrage s’est arrêté avant de lire les instructions de PXE Tools.",
+    "explanation": "Le chargeur de démarrage s’est arrêté avant de lire les instructions de TWT Deploy.",
     "remedies": ["Relancez l’opération depuis sa fiche."],
     "reported": "Le miroir de téléchargement n’a pas répondu.",
     "disk_erased": false

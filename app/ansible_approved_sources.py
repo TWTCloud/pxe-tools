@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Read the action's approved Ansible closure and materialize it without Git."""
 from contextlib import contextmanager
 from hashlib import sha256

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Resolve a disk-driver udeb from the authenticated Debian installer index."""
 from __future__ import annotations
 

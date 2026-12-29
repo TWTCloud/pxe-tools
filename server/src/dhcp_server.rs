@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use crate::{
     boot_networks::{self, Network},
@@ -133,7 +133,7 @@ pub(crate) fn runtime(path: &Path) -> Result<Service, Box<dyn Error + Send + Syn
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction()?;
-    let (network, config) = configured(&tx)?.ok_or("Serveur DHCP PXE Tools désactivé")?;
+    let (network, config) = configured(&tx)?.ok_or("Serveur DHCP de TWT Deploy désactivé")?;
     if !boot_networks::detected_static().contains(&network) {
         return Err("L’IPv4 fixe du serveur DHCP doit être présente sur l’interface et le sous-réseau configurés".into());
     }

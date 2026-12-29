@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::super::tests::{
     assert_error, assert_same_keys, get, Bench, ATELIER, JSON, ORIGIN, ROOT,

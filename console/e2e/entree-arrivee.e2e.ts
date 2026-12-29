@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** L’accueil juste après l’assistant. L’essai écrit dans la base ce que le service de traitement y écrirait. */
 import type { DatabaseSync } from "node:sqlite";
 import { expect, testNeuf, type Page, type Serveur } from "./outils/essai.ts";

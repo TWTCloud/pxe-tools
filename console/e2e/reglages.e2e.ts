@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Les réglages du serveur : réseau, mises à jour, accès, découverte, menu de démarrage, zone de danger. */
 import { createServer, type AddressInfo } from "node:net";
 import { expect, test, type Page } from "./outils/essai.ts";
@@ -49,7 +49,7 @@ test("changer le démarrage par le réseau demande une confirmation, et rien ne 
   const appliquer = reseau.getByRole("button", { name: "Enregistrer et appliquer" });
   await expect(appliquer).toBeDisabled();
 
-  await reseau.getByRole("radio", { name: /^PXE Tools/ }).click();
+  await reseau.getByRole("radio", { name: /^TWT Deploy/ }).click();
   await expect(reseau.getByText("Deux serveurs DHCP sur le même réseau provoquent des coupures.", { exact: false })).toBeVisible();
   await sansDebordement(page);
   await expect(appliquer, "la confirmation et les adresses manquent").toBeDisabled();
@@ -202,7 +202,7 @@ test("iPXE se propose dans le menu, et la clé Secure Boot ne se renouvelle qu�
 
 for (const { bouton, titre, action, chemin } of [
   { bouton: "Effacer l’inventaire…", titre: "Effacer l’inventaire ?", action: "Effacer l’inventaire", chemin: "/admin/api/settings/reset-inventory" },
-  { bouton: "Réinitialiser…", titre: "Réinitialiser PXE Tools ?", action: "Tout réinitialiser", chemin: "/settings/factory-reset" },
+  { bouton: "Réinitialiser…", titre: "Réinitialiser TWT Deploy ?", action: "Tout réinitialiser", chemin: "/settings/factory-reset" },
 ])
   test(`zone de danger : « ${titre} » exige le mot exact`, async ({ page }) => {
     // Jouée : la vraie demande viderait la base que les autres essais lisent.
@@ -251,7 +251,7 @@ test("les mises à jour : la version proposée, ses notes, puis l’installation
 
   await majs.getByRole("button", { name: "Voir la mise à jour" }).click();
   const installer = page.getByRole("alertdialog", { name: "Installer la mise à jour ?" });
-  await expect(installer).toContainText("PXE Tools : 1.0.0 → 1.1.0");
+  await expect(installer).toContainText("TWT Deploy : 1.0.0 → 1.1.0");
   await sansDebordement(page);
   await installer.getByRole("button", { name: "Installer" }).click();
   await expect(installer).toBeHidden();

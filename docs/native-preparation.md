@@ -42,14 +42,14 @@ pour les clients x86-64.
 ## Premier démarrage et réseau
 
 Sur une machine neuve, la console écoute en HTTPS sur le port 443 par défaut.
-`sudo pxe-tools setup` affiche le lien et le code de configuration. Confirmez
+`sudo twt-deploy setup` affiche le lien et le code de configuration. Confirmez
 l’interface et le sous-réseau dans l’assistant avant de démarrer le service PXE
 et son proxy DHCP. Le serveur HTTP PXE utilise le port TCP 80.
 
 ### Mise à niveau des anciennes installations
 
 Le serveur Rust gère la console et le trafic HTTP PXE. Le paquet retire les
-anciennes unités web propres à PXE Tools à la mise à niveau. Si un autre
+anciennes unités web propres à TWT Deploy à la mise à niveau. Si un autre
 service occupe déjà le port HTTP demandé, résolvez le conflit sur l’hôte
 avant d’activer le démarrage réseau.
 
@@ -71,7 +71,7 @@ Si la bêta 4 refuse de démarrer après une visite avant l'assistant et signale
 `presets.static_cidr absente`, consultez le [diagnostic de configuration initiale interrompue](reprise-configuration-initiale.md).
 
 Le comportement dépend du paquet entrant. Avec la bêta 6, la mise à niveau est
-refusée si les services PXE Tools sont encore actifs : cette ancienne version
+refusée si les services TWT Deploy sont encore actifs : cette ancienne version
 demande leur arrêt manuel dans une fenêtre de maintenance avant son installation.
 Conservez le paquet précédent, les chemins et la configuration existants pour
 préparer un éventuel retour arrière, ainsi qu'une sauvegarde chiffrée vérifiée.
@@ -130,11 +130,11 @@ arrêtez le worker. Le retrait du module Ansible est refusé tant qu'il tourne :
 
 ```bash
 sudo systemctl stop pxe-tools-worker.service
-sudo apt purge pxe-tools-ansible pxe-tools
+sudo apt purge twt-deploy-ansible pxe-tools-ansible pxe-tools twt-deploy
 ```
 
-Pour retirer seulement le module, purgez `pxe-tools-ansible`, puis relancez le
-worker avec `sudo systemctl start pxe-tools-worker.service`.
+Si vous retirez seulement le module, purgez `twt-deploy-ansible` et son paquet
+de transition `pxe-tools-ansible`, puis relancez le worker avec `sudo systemctl start pxe-tools-worker.service`.
 
 La suppression et la purge préservent les données sous `/var/lib/pxe-tools`, la
 configuration et les clés sous `/etc/pxe-tools`, ainsi que les journaux. Une
@@ -265,7 +265,7 @@ décrit l'inclusion de ces métadonnées par `grub-mkimage --sbat`.
 
 Sur Ubuntu 24.04 et Zorin OS 18 avec le paquet `debian-archive-keyring` version
 `2023.4ubuntu1`, le worker utilise une copie du trousseau Debian 2025.1 fournie
-par PXE Tools, car la version Ubuntu ne reconnaît pas toutes les signatures
+par TWT Deploy, car la version Ubuntu ne reconnaît pas toutes les signatures
 actuelles de Debian 13. Le [détail de sa provenance et de sa maintenance](../packaging/native/keyrings/README.md)
 est conservé avec le trousseau. Un trousseau configuré explicitement via
 `DEBIAN_ARCHIVE_KEYRING` reste prioritaire ; le système utilise sinon son propre
@@ -286,7 +286,7 @@ deux fichiers, un client pourrait subir un échec de démarrage ; il ne faut pas
 désactiver Secure Boot pour contourner cet échec. Si les archives Debian ne
 sont pas disponibles, le renouvellement du couple ne peut pas être vérifié.
 
-Avant de servir les fichiers de démarrage Debian, PXE Tools vérifie la
+Avant de servir les fichiers de démarrage Debian, TWT Deploy vérifie la
 signature de `InRelease`, la fraîcheur des champs authentifiés, puis les
 empreintes des fichiers. Si `Valid-Until` existe, une date expirée est
 refusée. Si ce champ est absent, les métadonnées dont la date dépasse 180 jours
@@ -294,7 +294,7 @@ sont refusées. Une date située à plus de cinq minutes dans le futur, absente,
 malformée ou dupliquée est également refusée.
 
 Cette vérification exige une horloge système fiable. La limite de 180 jours
-est une politique de PXE Tools : Debian ne garantit pas qu'une suite stable
+est une politique de TWT Deploy : Debian ne garantit pas qu'une suite stable
 sera actualisée dans ce délai. Si Debian ne republie pas à temps les
 métadonnées stables, la récupération de l'image échouera jusqu'à leur mise à
 jour ou à une évolution réfléchie de cette politique. Ce contrôle réduit la

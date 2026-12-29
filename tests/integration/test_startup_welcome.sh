@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Exercise the packaged welcome flow with a disposable version probe.
 set -Eeuo pipefail
 [[ -f /.dockerenv && $(hostname -s) == pxe-console-fixture && ! -e /etc/pxe-tools/db.conf ]]
@@ -64,7 +64,7 @@ set_state pending
 systemctl restart "$unit"
 welcome=$("${client[@]}" "$origin/init/welcome")
 test "$("${client[@]}" -o /dev/null -w '%{http_code}' "$status_endpoint")" = 202
-[[ "$welcome" == *"Bienvenue dans PXE Tools"* && "$welcome" != *'name="code"'* ]]
+[[ "$welcome" == *"Bienvenue dans TWT Deploy"* && "$welcome" != *'name="code"'* ]]
 capture checking "$welcome"
 if [[ "${PXE_CAPTURE_ONBOARDING:-0}" == 1 ]]; then
     "${client[@]}" "$status_endpoint" > "$pages/welcome-pending-fragment.html"
@@ -91,7 +91,7 @@ capture available "$("${client[@]}" "$origin/init/welcome")"
 set_state current
 systemctl restart "$unit"
 "${client[@]}" "$origin/init/welcome" >/dev/null
-wait_for_result 'PXE Tools est à jour.'
+wait_for_result 'TWT Deploy est à jour.'
 result=$("${client[@]}" "$status_endpoint")
 [[ "$result" == *'Commencer'* && "$result" != *'Passer'* && "$result" != *'Mettre à jour'* ]]
 capture current "$("${client[@]}" "$origin/init/welcome")"

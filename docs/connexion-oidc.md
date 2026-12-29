@@ -5,11 +5,11 @@ Keycloak, Authentik, Authelia, Cloudflare Access ou tout fournisseur conforme.
 La page **Connexion** affiche alors un bouton « Se connecter avec … » par
 fournisseur. La vérification du retour (`state`, `nonce`, PKCE, audience,
 signature) est faite par la bibliothèque [one-auth](https://crates.io/crates/one-auth),
-dont PXE Tools reprend les noms de réglages.
+dont TWT Deploy reprend les noms de réglages.
 
 Une connexion réussie ouvre la session habituelle de la console : même cookie,
 même durée, mêmes règles d’inactivité. **Se déconnecter** ferme la session
-PXE Tools seulement ; la session chez le fournisseur reste ouverte.
+TWT Deploy seulement ; la session chez le fournisseur reste ouverte.
 
 ## Prérequis réseau
 
@@ -94,7 +94,7 @@ secret Compose sous `/run/secrets/`.
 
 ## Exemples par fournisseur
 
-Seul Keycloak a été essayé avec PXE Tools. Pour les autres, reprenez
+Seul Keycloak a été essayé avec TWT Deploy. Pour les autres, reprenez
 l’émetteur exact affiché par le fournisseur : il doit être identique au champ
 `issuer` de son document de découverte, à la barre oblique finale près.
 
@@ -135,7 +135,7 @@ fournisseur configuré pour transmettre les groupes (voir
   passent par le code de liaison.
 - **Délier** : dans **Comptes et droits**, modifiez le compte et cochez
   l’identité à délier. Les sessions du compte sont fermées.
-- Un compte sans mot de passe PXE Tools n’a pas de changement de mot de passe
+- Un compte sans mot de passe TWT Deploy n’a pas de changement de mot de passe
   dans **Mon profil**.
 
 ## Droits par groupes
@@ -172,7 +172,7 @@ associé au groupe.
 - **Fournisseur supprimé ou en panne durable** : les comptes qui doivent le
   confirmer ne se connectent plus. Depuis le compte de secours, déliez cette
   identité dans **Comptes et droits**.
-- **Départ d’une personne** : PXE Tools n’apprend ses groupes qu’à la
+- **Départ d’une personne** : TWT Deploy n’apprend ses groupes qu’à la
   confirmation de ses identités. En attendant un nouveau calcul des droits,
   les sessions ouvertes et les jetons d’API gardent leurs droits. Pour couper
   l’accès tout de suite, désactivez son compte dans **Comptes et droits**.

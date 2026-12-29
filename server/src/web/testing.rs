@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{
     acme, admin, assets, certificates, connection, console_port, linux_boot, setup, Reply, Site,

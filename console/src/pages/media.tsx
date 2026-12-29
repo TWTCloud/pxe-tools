@@ -74,9 +74,9 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
             ? "Gardez cette page ouverte : la fermer interrompt l’envoi, et il faudrait tout recommencer."
             : chezEditeur
               ? editeur === "rhel"
-                ? "PXE Tools télécharge le DVD chez Red Hat avec votre jeton, le vérifie et prépare le démarrage réseau."
-                : "PXE Tools télécharge les ISO officielles de l’Evaluation Center et calcule leurs empreintes."
-              : `${editeur === "rhel" ? "Red Hat" : "Microsoft"} demande de récupérer le fichier sur son site. Donnez-le ensuite à PXE Tools.`}
+                ? "TWT Deploy télécharge le DVD chez Red Hat avec votre jeton, le vérifie et prépare le démarrage réseau."
+                : "TWT Deploy télécharge les ISO officielles de l’Evaluation Center et calcule leurs empreintes."
+              : `${editeur === "rhel" ? "Red Hat" : "Microsoft"} demande de récupérer le fichier sur son site. Donnez-le ensuite à TWT Deploy.`}
         </LayerDialog.Description>
         <LayerDialog.Body>
           {transfert ? (
@@ -119,7 +119,7 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
                 />
               )}
               {!chezEditeur && editeur === "rhel" && saisie.sha256 && (
-                <Checkbox label="Cette empreinte vient du site de Red Hat. PXE Tools signera ce DVD avec la clé Secure Boot du serveur." checked={saisie.confirme} onCheckedChange={(v) => changer({ confirme: Boolean(v) })} />
+                <Checkbox label="Cette empreinte vient du site de Red Hat. TWT Deploy signera ce DVD avec la clé Secure Boot du serveur." checked={saisie.confirme} onCheckedChange={(v) => changer({ confirme: Boolean(v) })} />
               )}
               {!chezEditeur && editeur === "windows" && (
                 <Select label="Type de fichier" className="w-full" value={saisie.kind} onValueChange={(v) => changer({ kind: v as SaisieMedia["kind"] })} items={TYPES} />

@@ -504,6 +504,93 @@ class ActiveServiceQuiescenceTests(unittest.TestCase):
 
 
 class PackageRemovalTests(unittest.TestCase):
+    def test_renamed_packages_are_never_reported_absent_while_present(self):
+        for package in ('twt-deploy', 'twt-deploy-ansible'):
+            with self.subTest(package=package):
+                def runner(command, **kwargs):
+                    return subprocess.CompletedProcess(command, 0, f'{package}\tinstalled\tok\t1.0\tadmin\t\n')
+                self.assertFalse(uninstall.packages_absent(runner))
+
+    def test_removal_package_order_and_refusals(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for path in ('/usr/lib/pxe-tools/native/ownership-provenance.py',
+                         '/usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf'):
+                file = root / path.lstrip('/')
+                file.parent.mkdir(parents=True)
+                file.write_text('fixture')
+            core, module = 'twt-deploy', 'twt-deploy-ansible'
+            old_core, old_module = 'pxe-tools', 'pxe-tools-ansible'
+            states = {name: ('installed', 'ok', '1.0', 'admin', '') for name in (core, module)}
+            states.update({old: ('installed', 'ok', '1.0', 'oldlibs', new + ' (>= 1.0)')
+                           for old, new in ((old_core, core), (old_module, module))})
+            lists = {
+                core: '/.\n/usr/lib/pxe-tools/native/ownership-provenance.py\n',
+                module: '/.\n/usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf\n',
+                old_core: '/.\n/usr/share/doc/pxe-tools/copyright\n',
+                old_module: '/.\n/usr/share/doc/pxe-tools-ansible/copyright\n',
+            }
+            conffiles = {}
+            calls = []
+            def runner(command, **kwargs):
+                calls.append(command)
+                code, output = 0, ''
+                if command[:3] == ['dpkg-query', '-W', '-f=${Conffiles}']:
+                    output = conffiles.get(command[-1], '')
+                elif command[1] == '-W':
+                    output = ''.join('\t'.join((name, *fields)) + '\n' for name, fields in states.items())
+                elif command[1] == '-L':
+                    output = lists[command[-1]]
+                elif command[1] == '--control-list':
+                    output = 'md5sums\n'
+                elif command[1] == '-S':
+                    output = ''.join(f'{name}: {path}\n' for name, files in lists.items()
+                                     for path in files.splitlines() if path in command[2:])
+                elif command[1] == '--compare-versions':
+                    code = int(command[-3] != command[-1])
+                elif command[1] != '--purge':
+                    self.fail(command)
+                return subprocess.CompletedProcess(command, code, output, '')
+
+            def purge():
+                uninstall.purge_packages(runner, frontend_locked=True,
+                                         packages=uninstall.packages_for_removal(root, runner))
+
+            purge()
+            self.assertEqual(calls[-1], ['dpkg', '--purge', old_module, module, old_core, core])
+            for fault, target, key, value in (
+                    ('interrupted', states, core, ('unpacked', 'ok', '1.0', 'admin', '')),
+                    ('version', states, core, ('installed', 'ok', '0.9', 'admin', '')),
+                    ('double claim', lists, module, lists[core] + lists[module].removeprefix('/.\n')),
+                    ('third-party claim', lists, 'unrelated', lists[core])):
+                with self.subTest(fault=fault), patch.dict(target, {key: value}):
+                    calls.clear()
+                    with self.assertRaises(RuntimeError):
+                        purge()
+                    self.assertFalse(any(command[1] == '--purge' for command in calls))
+                    self.assertTrue(all(path.read_text() == 'fixture' for path in root.rglob('*') if path.is_file()))
+
+            config = '/etc/apt/apt.conf.d/01twt-deploy-ansible'
+            target = root / config.lstrip('/')
+            target.parent.mkdir(parents=True)
+            target.write_text('fixture')
+            states[module] = ('config-files', 'ok', '1.0', 'admin', '')
+            states[old_module] = ('config-files', 'ok', '0.9', 'admin', '')
+            lists[module] = config + '\n'
+            lists[old_module] = ''
+            conffiles[module] = f' {config} {"0" * 32} obsolete\n'
+            calls.clear()
+            purge()
+            self.assertEqual(calls[-1], ['dpkg', '--purge', old_module, module, old_core, core])
+            self.assertNotIn(['dpkg-query', '-L', module], calls)
+            for fault, target, key, value in (
+                    ('residual error flag', states, module, ('config-files', 'reinstreq', '1.0', 'admin', '')),
+                    ('unknown configuration', conffiles, module, ' /etc/unknown 0\n'),
+                    ('double claim on residual configuration', lists, 'unrelated', config + '\n')):
+                with self.subTest(fault=fault), patch.dict(target, {key: value}):
+                    with self.assertRaises(RuntimeError):
+                        purge()
+
     def test_only_the_two_product_packages_are_requested(self):
         commands = []
         def runner(command, **kwargs):
@@ -523,13 +610,13 @@ class PackageRemovalTests(unittest.TestCase):
 
     def test_absent_package_status_is_verified_from_complete_database(self):
         def absent(command, **kwargs):
-            return type('Result', (), {'returncode': 0, 'stdout': 'bash\tinstalled\tok\n', 'stderr': ''})()
+            return type('Result', (), {'returncode': 0, 'stdout': 'bash\tinstalled\tok\t1.0\tutils\t\n', 'stderr': ''})()
         self.assertTrue(uninstall.packages_absent(absent))
 
     def test_partial_or_config_files_are_not_absent(self):
         for status in ('installed', 'half-installed', 'config-files'):
             def found(command, **kwargs):
-                return type('Result', (), {'returncode': 0, 'stdout': f'bash\tinstalled\tok\npxe-tools\t{status}\tok\n', 'stderr': ''})()
+                return type('Result', (), {'returncode': 0, 'stdout': f'bash\tinstalled\tok\t1.0\tutils\t\npxe-tools\t{status}\tok\t1.0\tadmin\t\n', 'stderr': ''})()
             with self.subTest(status=status):
                 self.assertFalse(uninstall.packages_absent(found))
 
@@ -915,7 +1002,7 @@ class TransactionTests(unittest.TestCase):
                     with self.ownership._locked(create=False): pass
             return type('Result', (), {'returncode': int(self.fail_purge)})()
         if command[0] == 'dpkg-query':
-            return type('Result', (), {'returncode': 0, 'stdout': 'bash\tinstalled\tok\n', 'stderr': ''})()
+            return type('Result', (), {'returncode': 0, 'stdout': 'bash\tinstalled\tok\t1.0\tutils\t\n', 'stderr': ''})()
         return self.systemd(command, **kwargs)
 
     def execute(self, **kwargs):
@@ -1058,6 +1145,19 @@ class TransactionTests(unittest.TestCase):
             self.execute(apply=True)
         self.assertTrue((self.data / 'db').exists())
         self.assertFalse(any(command[0] == 'dpkg' for command in self.events))
+
+    def test_interrupted_exchange_refuses_before_stopping_services(self):
+        def runner(command, **kwargs):
+            if command[0] == 'dpkg-query':
+                self.events.append(command)
+                return subprocess.CompletedProcess(command, 0,
+                    'twt-deploy\tunpacked\tok\t1.0\tadmin\t\n')
+            self.fail(f'unexpected command: {command}')
+        self.runner = runner
+        with self.assertRaisesRegex(RuntimeError, 'sudo dpkg --audit'):
+            self.execute(apply=True)
+        self.assertTrue((self.data / 'db').exists())
+        self.assertEqual(len(self.events), 1)
 
     def test_cleanup_failure_after_purge_reports_partial_completion(self):
         calls = 0
@@ -1605,6 +1705,26 @@ class AptSourceTests(unittest.TestCase):
         self.source_anchor.unlink()
         self.key.unlink()
         self.assertEqual(uninstall.apt_cleanup_plan(self.root, owner=None), (False, False))
+
+
+class PackagedKeyringTest(unittest.TestCase):
+    def test_removal_recognizes_only_the_matching_suite_and_reports_unowned_keys(self):
+        for suite, other in (('stable', 'test'), ('test', 'stable')):
+            name = f'/usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg'
+            source = (f'Types: deb\nURIs: https://packages.pxetools.com/apt\nSuites: {suite}\n'
+                      f'Components: main\nSigned-By: {name}\n').encode()
+            self.assertTrue(uninstall._installer_source_bytes_valid(source))
+            self.assertFalse(uninstall._installer_source_bytes_valid(
+                source.replace(f'Suites: {suite}'.encode(), f'Suites: {other}'.encode())))
+            with tempfile.TemporaryDirectory() as work:
+                ring = Path(work) / name.lstrip('/')
+                ring.parent.mkdir(parents=True)
+                ring.touch()
+                self.assertEqual(uninstall.remaining_apt_resources(work), (name,))
+                owner = Path(work) / 'var/lib/dpkg/info/twt-deploy-archive-keyring.list'
+                owner.parent.mkdir(parents=True)
+                owner.touch()
+                self.assertEqual(uninstall.remaining_apt_resources(work), ())
 
 
 if __name__ == '__main__':

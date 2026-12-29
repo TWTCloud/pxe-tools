@@ -12,14 +12,14 @@ $ansibleEnabled = Setting::get(Setting::KEY_ANSIBLE_ENABLED, 'off') === 'on';
 // (le wizard est un flux pré-setup, pleine page, sans nav).
 $showSidebar = $username !== '' && (!str_starts_with($path, '/init') || Setting::get('wizard_completed') === '1');
 $navigation = Navigation::sections();
-$pageContext = Navigation::context($path, $title ?? 'PXE Tools', $data ?? []);
+$pageContext = Navigation::context($path, $title ?? 'TWT Deploy', $data ?? []);
 $activeSection = $pageContext['section'];
 ?><!doctype html>
 <html lang="fr" data-device-one="<?= View::e(\Admin\Ui\DeviceTerminology::format('{one}')) ?>" data-device-many="<?= View::e(\Admin\Ui\DeviceTerminology::format('{many}')) ?>" data-device-du="<?= View::e(\Admin\Ui\DeviceTerminology::format('{du}')) ?>" data-device-ce="<?= View::e(\Admin\Ui\DeviceTerminology::format('{ce}')) ?>" data-device-one-title="<?= View::e(\Admin\Ui\DeviceTerminology::format('{One}')) ?>" data-device-installed-one="<?= View::e(\Admin\Ui\DeviceTerminology::format('{installe}')) ?>" data-device-installed-many="<?= View::e(\Admin\Ui\DeviceTerminology::format('{installees}')) ?>">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title><?= View::e($title ?? 'PXE Tools') ?></title>
+<title><?= View::e($title ?? 'TWT Deploy') ?></title>
 <!-- Applique le choix d'apparence avant la feuille de style. -->
 <script src="/theme-init.js?v=<?= @filemtime(__DIR__ . '/../../public/theme-init.js') ?: time() ?>"></script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -61,7 +61,7 @@ $flashesHtml = static function() use ($flashes) {
   <div class="app-shell" id="app-shell" data-sidebar-collapsed="false" data-sidebar-hover="false">
   <aside class="app-sidebar" id="app-sidebar" aria-label="Menu principal">
     <div class="sidebar-header">
-      <a href="/" class="sidebar-brand" aria-label="PXE Tools · Vue d’ensemble"><svg class="sidebar-logo" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="22" height="6" rx="2"/><rect x="3" y="11" width="22" height="6" rx="2"/><rect x="3" y="19" width="22" height="6" rx="2"/></svg><span class="sidebar-label sidebar-brand-full">PXE Tools <?= View::appVersionBadge() ?></span></a>
+      <a href="/" class="sidebar-brand" aria-label="TWT Deploy · Vue d’ensemble"><svg class="sidebar-logo" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="22" height="6" rx="2"/><rect x="3" y="11" width="22" height="6" rx="2"/><rect x="3" y="19" width="22" height="6" rx="2"/></svg><span class="sidebar-label sidebar-brand-full">TWT Deploy <?= View::appVersionBadge() ?></span></a>
       <button class="sidebar-close btn btn-ghost" type="button" data-sidebar-close aria-label="Fermer le menu"><?= View::icon('x') ?></button>
     </div>
     <button type="button" class="sidebar-search sidebar-item" data-search-open aria-label="Recherche rapide"><?= View::icon('search') ?><span class="sidebar-label">Recherche rapide</span><kbd class="sidebar-label">Ctrl K</kbd></button>

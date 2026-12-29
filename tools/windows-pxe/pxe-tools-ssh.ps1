@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
+# See LICENSE_ADDITIONAL_TERMS for the copies placed on installed machines.
 # SetupComplete.cmd runs this once as SYSTEM, before the sign-in screen. It
 # opens SSH to the PXE Tools server only, then tells PXE Tools over the pinned
 # HTTPS channel that Ansible can connect, or which step failed.

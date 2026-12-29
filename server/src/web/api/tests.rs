@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 mod ansible;
 
@@ -461,7 +461,9 @@ async fn les_droits_retires_au_compte_quittent_ses_jetons() {
     assert_eq!(bench.send(&token, "GET", "deployments", "", "").await.status, 403);
     assert_eq!(bench.send(&token, "GET", "installations", "", "").await.status, 200);
     bench.run(&format!("UPDATE users SET enabled=0 WHERE id={OWNER};"));
-    assert_eq!(bench.send(&token, "GET", "installations", "", "").await.status, 401);
+    let reply = bench.send(&token, "GET", "installations", "", "").await;
+    assert_eq!(reply.status, 401);
+    assert!(reply.headers.contains(r#"www-authenticate: bearer realm="twt deploy api", error="invalid_token""#));
     bench.nothing_scheduled();
 }
 
@@ -595,6 +597,7 @@ fn description() -> Value {
 #[test]
 fn la_description_donne_chaque_route_et_ses_droits() {
     let document = description();
+    assert_eq!(document["info"]["title"], "TWT Deploy");
     let routes: Vec<_> = ROUTES
         .iter()
         .map(|route| {

@@ -604,10 +604,10 @@ export const SCENARIOS = [
 
   /* Réglages et compte */
   { id: "80-reglages", titre: "Réglages", route: "/reglages", entier: true },
-  { id: "81-reglages-dhcp", titre: "Réglages : PXE Tools donne les adresses", route: "/reglages", entier: true, gestes: (page) => page.getByRole("radio", { name: /^PXE Tools/ }).click() },
+  { id: "81-reglages-dhcp", titre: "Réglages : TWT Deploy donne les adresses", route: "/reglages", entier: true, gestes: (page) => page.getByRole("radio", { name: /^TWT Deploy/ }).click() },
   { id: "82-reglages-certificat", titre: "Remplacer le certificat", route: "/reglages/acces", hauteur: 1100, gestes: (page) => clic(page, "Remplacer…") },
   { id: "83-reglages-compte-ajout", titre: "Ajouter un compte", route: "/reglages/comptes", hauteur: 1200, gestes: (page) => clic(page, "Ajouter un compte") },
-  { id: "84-reglages-reinitialiser", titre: "Réinitialiser PXE Tools", route: "/reglages/danger", gestes: (page) => clic(page, "Réinitialiser…") },
+  { id: "84-reglages-reinitialiser", titre: "Réinitialiser TWT Deploy", route: "/reglages/danger", gestes: (page) => clic(page, "Réinitialiser…") },
   {
     id: "85-reglages-port-essai", titre: "Essai d’un nouveau port", route: "/reglages/acces", hauteur: 1100,
     gestes: async (page) => {
@@ -664,10 +664,10 @@ export const SCENARIOS = [
   etatInit("134-demarrage-usage-sans-pxe", "Choix de l’usage, avec l’usage sans PXE (à venir)", "usage?etat=distance"),
   etatInit("140-demarrage-reseau", "Réseau : la box donne les adresses", "reseau"),
   etatInit("141-demarrage-reseau-dhcp-regle", "Réseau : DHCP déjà réglé pour le PXE", "reseau", { gestes: (page) => page.getByRole("radio", { name: /^Un serveur DHCP/ }).click() }),
-  etatInit("142-demarrage-reseau-dhcp", "Réseau : PXE Tools donne les adresses", "reseau", { gestes: (page) => page.getByRole("radio", { name: /^PXE Tools/ }).click() }),
+  etatInit("142-demarrage-reseau-dhcp", "Réseau : TWT Deploy donne les adresses", "reseau", { gestes: (page) => page.getByRole("radio", { name: /^TWT Deploy/ }).click() }),
   etatInit("143-demarrage-reseau-dhcp-erreurs", "Réseau : plage à corriger", "reseau", {
     gestes: async (page) => {
-      await page.getByRole("radio", { name: /^PXE Tools/ }).click();
+      await page.getByRole("radio", { name: /^TWT Deploy/ }).click();
       await page.getByLabel("Dernière adresse à donner").fill("192.0.2.50");
       await clic(page, "Continuer");
     },

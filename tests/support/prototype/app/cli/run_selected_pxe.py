@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Prepare and explicitly run selected PXE services in the foreground.
 
 Experimental: no system service is installed and the web UI cannot invoke it.

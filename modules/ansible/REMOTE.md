@@ -1,21 +1,21 @@
-# Configurer un serveur que PXE Tools n’a pas installé
+# Configurer un serveur que TWT Deploy n’a pas installé
 
 Un VPS ou une machine déjà en service peut recevoir un playbook sans passer par
-le démarrage réseau. PXE Tools s’y connecte en SSH : la console n’a pas à être
+le démarrage réseau. TWT Deploy s’y connecte en SSH : la console n’a pas à être
 joignable depuis Internet. Il faut le module Ansible activé et, sur le serveur,
 `openssh-server`, `sudo` et Python 3.
 
-Tout se commande sur le serveur PXE Tools, sans la console :
+Tout se commande sur le serveur TWT Deploy, sans la console :
 
 ```sh
-sudo pxe-tools remote add vps-1 --address 192.0.2.10 --playbook web --group edge
-sudo pxe-tools remote prepare vps-1
-sudo pxe-tools remote show vps-1
-sudo pxe-tools remote run vps-1
-sudo pxe-tools remote log vps-1
+sudo twt-deploy remote add vps-1 --address 192.0.2.10 --playbook web --group edge
+sudo twt-deploy remote prepare vps-1
+sudo twt-deploy remote show vps-1
+sudo twt-deploy remote run vps-1
+sudo twt-deploy remote log vps-1
 ```
 
-`sudo pxe-tools remote` seul affiche toutes les commandes.
+`sudo twt-deploy remote` seul affiche toutes les commandes.
 
 1. `add` enregistre l’adresse (IPv4, IPv6 ou nom DNS), le port, le compte, le
    playbook et le groupe. Le compte `root` est refusé. Les variables sont un
@@ -23,17 +23,17 @@ sudo pxe-tools remote log vps-1
 2. `prepare` affiche une commande à coller sur le serveur. Elle crée le compte,
    dépose la clé publique, autorise `sudo` sans mot de passe et affiche
    l’empreinte. Elle peut être relancée. `--from` limite la clé aux adresses
-   d’où PXE Tools se connecte : conseillé pour un serveur exposé.
+   d’où TWT Deploy se connecte : conseillé pour un serveur exposé.
 3. La vérification contrôle la connexion, `sudo`, Python, le système et
    l’architecture. Elle part seule quand le serveur a pu déclarer son empreinte ;
    sinon, demandez-la avec `verify`.
 4. `run` lance le playbook. Chaque relance est une nouvelle tâche ; `jobs`
    donne l’historique. Le mot de passe Vault se saisit dans la console ou avec
-   `sudo pxe-tools remote vault < fichier`.
+   `sudo twt-deploy remote vault < fichier`.
 
 ## Identité du serveur
 
-PXE Tools n’ouvre aucune connexion avant de connaître l’empreinte du serveur.
+TWT Deploy n’ouvre aucune connexion avant de connaître l’empreinte du serveur.
 Dans l’ordre de préférence :
 
 - **déclarée** : le serveur joint la console en HTTPS et transmet son empreinte,
@@ -81,16 +81,16 @@ conserve la clé déjà enregistrée.
 
 `remove` retire la fiche et affiche la commande à lancer sur le serveur pour
 retirer la clé et le droit `sudo`. Sans elle, le serveur accepte toujours la clé.
-La réinitialisation de PXE Tools efface la clé, sans toucher aux serveurs.
+La réinitialisation de TWT Deploy efface la clé, sans toucher aux serveurs.
 
 Pour remplacer la clé :
 
 ```sh
-sudo pxe-tools remote renew-key
+sudo twt-deploy remote renew-key
 ```
 
 La commande crée une nouvelle clé et donne la liste des serveurs à préparer de
-nouveau. Pour chacun, lancez `sudo pxe-tools remote prepare NOM` avec les mêmes
+nouveau. Pour chacun, lancez `sudo twt-deploy remote prepare NOM` avec les mêmes
 options `--from`, `--console` ou `--no-console` que la première fois, puis collez le
 résultat sur le serveur : il pose la nouvelle clé et retire les anciennes. Jusque-là,
 le serveur accepte encore l’ancienne clé et ne reçoit plus aucun playbook.

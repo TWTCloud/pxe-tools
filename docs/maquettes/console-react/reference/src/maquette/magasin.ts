@@ -17,7 +17,7 @@ export type ChoixTheme = "systeme" | "clair" | "sombre";
 export type PhaseDemande = "file" | "envoi" | "envoyee" | "agent" | "echec";
 
 export interface Demande {
-  /** Ce que PXE Tools fera au prochain démarrage par le réseau. */
+  /** Ce que TWT Deploy fera au prochain démarrage par le réseau. */
   libelle: string;
   explication: string;
   phase?: PhaseDemande;
@@ -151,7 +151,7 @@ export function faireApparaitre() {
   const nouveau = APPAREILS.find((a) => a.id === "02-00-00-00-00-07");
   if (!nouveau || etat.appareils.some((a) => a.id === nouveau.id)) return;
   modifier((e) => ({ appareils: [{ ...nouveau, etat: "inventaire", vu: "à l’instant" }, ...e.appareils] }));
-  annoncer("Un appareil est apparu", "Lenovo ThinkCentre M720q. PXE Tools lit son matériel.", "info");
+  annoncer("Un appareil est apparu", "Lenovo ThinkCentre M720q. TWT Deploy lit son matériel.", "info");
   minuter(() => {
     majAppareil(nouveau.id, { etat: "pret" });
     annoncer("L’appareil est prêt à installer", "Lenovo ThinkCentre M720q, 2 disques.");
@@ -481,7 +481,7 @@ export function annulerTest(id: string) {
   majAppareil(id, { etat: "pret" });
 }
 
-/** Clôturer n’arrête rien sur l’appareil : PXE Tools cesse seulement d’attendre. */
+/** Clôturer n’arrête rien sur l’appareil : TWT Deploy cesse seulement d’attendre. */
 export function cloturerOperation(id: string) {
   interrompre(id);
   issueOperation(id, "cloturee");

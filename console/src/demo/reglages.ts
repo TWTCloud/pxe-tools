@@ -33,11 +33,11 @@ let port: PortConsole = { port: 443, http_port: 80, direct: true, trial: null };
 let misesAJour: EtatMisesAJour = {
   phase: "up_to_date",
   available: false,
-  message: "PXE Tools et les modules installés sont à jour.",
+  message: "TWT Deploy et les modules installés sont à jour.",
   blockers: [],
   progress: null,
   reboot_required: false,
-  release_notes: "https://github.com/TWTCloud/pxe-tools/releases",
+  release_notes: "https://github.com/TWTCloud/twt-deploy/releases",
   installed: { "pxe-tools": "0.1.0~beta" },
   candidates: {},
   plan: "",
@@ -68,7 +68,7 @@ export function reglerDemo(changement: Partial<ReglagesGeneraux>) {
 
 export function reglerReseauDemo(saisie: SaisieReseau) {
   if (saisie.role === "server" && !saisie.dhcp?.confirm)
-    throw new ErreurApi(422, "Confirmez que PXE Tools sera le seul serveur DHCP sur le réseau choisi.", "invalid_request", "dhcp.confirm");
+    throw new ErreurApi(422, "Confirmez que TWT Deploy sera le seul serveur DHCP sur le réseau choisi.", "invalid_request", "dhcp.confirm");
   reseau = {
     ...reseau,
     role: saisie.role,

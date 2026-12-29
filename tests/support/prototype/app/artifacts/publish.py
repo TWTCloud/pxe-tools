@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Publish independently verified artifacts without exposing unverified staging.
 
 Both roots must be on the same filesystem and writable only by the worker.

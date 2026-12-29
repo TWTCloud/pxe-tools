@@ -14,7 +14,7 @@ final class FleetController
     }
     public function index(array $params): void
     {
-        View::render('machines/index',self::data()+['statuses'=>Machine::STATUSES,'presets'=>Preset::all()],'Inventaire · PXE Tools');
+        View::render('machines/index',self::data()+['statuses'=>Machine::STATUSES,'presets'=>Preset::all()],'Inventaire · TWT Deploy');
     }
     public function fragment(array $params): void
     {

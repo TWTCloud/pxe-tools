@@ -142,7 +142,7 @@ function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void })
         description={etapes[installation?.etape ?? 0]?.aide} action={<LinkButton href={suivi} size="sm" variant="secondary">Suivre</LinkButton>} />
     );
   else if (a.etat === "inventaire")
-    banniere = <Banner title="PXE Tools lit le matériel de cet appareil" description="S’il n’a pas redémarré tout seul, redémarrez-le à la main. La lecture prend ensuite une à deux minutes." />;
+    banniere = <Banner title="TWT Deploy lit le matériel de cet appareil" description="S’il n’a pas redémarré tout seul, redémarrez-le à la main. La lecture prend ensuite une à deux minutes." />;
   else if (a.etat === "effacement")
     banniere = <Banner className={EMPILEE} variant="alert" title={operation?.issue === "attente" ? "Effacement des disques en attente du démarrage" : "Effacement des disques en cours"} description="Si l’appareil n’a pas redémarré tout seul, redémarrez-le à la main. L’effacement ne s’annule pas." />;
   else if (a.etat === "diagnostic")
@@ -187,7 +187,7 @@ function Situation({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void })
         {presence(a) && (
           <span className="flex items-center gap-1 text-sm text-kumo-default">
             {presence(a)}
-            <Aide sujet="présence de l’appareil">{a.secours ? "Au démarrage par le réseau, il lance le système de secours de PXE Tools." : a.attente !== undefined ? "PXE Tools a démarré un petit système qui attend vos instructions. Passé ce délai, il éteint l’appareil." : "Personne ne lui a rien demandé à temps : il s’est éteint. Rallumez-le pour continuer."}</Aide>
+            <Aide sujet="présence de l’appareil">{a.secours ? "Au démarrage par le réseau, il lance le système de secours de TWT Deploy." : a.attente !== undefined ? "TWT Deploy a démarré un petit système qui attend vos instructions. Passé ce délai, il éteint l’appareil." : "Personne ne lui a rien demandé à temps : il s’est éteint. Rallumez-le pour continuer."}</Aide>
           </span>
         )}
         {a.ip && <Copiable valeur={a.ip} />}
@@ -506,7 +506,7 @@ function Demarrages({ a }: { a: Appareil }) {
 const DEMARRAGE_LOCAL = {
   auto: "Activé automatiquement après l’installation.",
   manuel: "Activé à la main.",
-  desactive: "Désactivé : l’appareil reste dans le menu de PXE Tools.",
+  desactive: "Désactivé : l’appareil reste dans le menu de TWT Deploy.",
 };
 
 function Reglages({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) {
@@ -517,15 +517,15 @@ function Reglages({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) 
   const [avance, setAvance] = useState(false);
   return (
     <div className="mx-auto flex max-w-[792px] flex-col gap-5">
-      <Carte titre="Démarrage sur son disque" commande={<Switch aria-label="Démarrage sur son disque" size="sm" checked={local !== "desactive"} onCheckedChange={(v) => { majAppareil(a.id, { demarrageLocal: v ? "manuel" : "desactive" }); annoncer("Réglage enregistré", v ? "L’appareil démarre sur son disque quand rien n’est prévu." : "L’appareil restera dans le menu de PXE Tools."); }} />}>
-        <p className="m-0 text-base text-pretty text-kumo-default">Une fois un système installé, quand l’appareil passe par le réseau et qu’aucune opération n’est prévue, PXE Tools le laisse démarrer normalement.</p>
+      <Carte titre="Démarrage sur son disque" commande={<Switch aria-label="Démarrage sur son disque" size="sm" checked={local !== "desactive"} onCheckedChange={(v) => { majAppareil(a.id, { demarrageLocal: v ? "manuel" : "desactive" }); annoncer("Réglage enregistré", v ? "L’appareil démarre sur son disque quand rien n’est prévu." : "L’appareil restera dans le menu de TWT Deploy."); }} />}>
+        <p className="m-0 text-base text-pretty text-kumo-default">Une fois un système installé, quand l’appareil passe par le réseau et qu’aucune opération n’est prévue, TWT Deploy le laisse démarrer normalement.</p>
         <p className="mt-2 mb-0 text-sm text-pretty text-kumo-subtle">{DEMARRAGE_LOCAL[local]}{a.etat !== "installe" && " Sans effet pour l’instant\u00a0: aucun système n’est noté installé sur cet appareil."}</p>
       </Carte>
       <Carte titre="Adresse réservée" commande={a.reservation ? <Button size="sm" variant="secondary" disabled={operationEnCours(a) || a.etat === "installation"} onClick={() => { majAppareil(a.id, { reservation: "" }); annoncer("Réservation retirée"); }}>Retirer</Button> : undefined}>
         {a.reservation ? (
-          <p className="m-0 text-base text-pretty text-kumo-default"><span className="donnee">{a.reservation}</span>, sur le réseau <span className="donnee">192.0.2.0/24</span>. PXE Tools donne toujours cette adresse à l’appareil.</p>
+          <p className="m-0 text-base text-pretty text-kumo-default"><span className="donnee">{a.reservation}</span>, sur le réseau <span className="donnee">192.0.2.0/24</span>. TWT Deploy donne toujours cette adresse à l’appareil.</p>
         ) : (
-          <p className="m-0 text-base text-pretty text-kumo-default">Aucune. Elle se réserve au moment d’installer Debian, quand PXE Tools distribue lui-même les adresses du réseau.</p>
+          <p className="m-0 text-base text-pretty text-kumo-default">Aucune. Elle se réserve au moment d’installer Debian, quand TWT Deploy distribue lui-même les adresses du réseau.</p>
         )}
       </Carte>
       {montrer.includes("ansible") && <CarteAnsible />}
@@ -541,13 +541,13 @@ function Reglages({ a, agir }: { a: Appareil; agir: (nom: NomAction) => void }) 
             </Carte>
             <Carte titre="Corriger l’état affiché" commande={<Button size="sm" variant="secondary" disabled={etat === a.etat} onClick={() => { majAppareil(a.id, { etat: etat as Appareil["etat"] }); annoncer("État corrigé", ETATS[etat as Appareil["etat"]].libelle); }}>Corriger</Button>}>
               <Select label="État" value={etat} onValueChange={(v) => setEtat(String(v))} className="w-full" items={{ [a.etat]: ETATS[a.etat].libelle, pret: ETATS.pret.libelle, installe: ETATS.installe.libelle, echec: ETATS.echec.libelle, aInventorier: ETATS.aInventorier.libelle }}
-                description="Utile si l’appareil a changé sans passer par PXE Tools. Cela clôture aussi le suivi en cours, sans rien arrêter sur l’appareil, et ne fait pas quitter le mode récupération." />
+                description="Utile si l’appareil a changé sans passer par TWT Deploy. Cela clôture aussi le suivi en cours, sans rien arrêter sur l’appareil, et ne fait pas quitter le mode récupération." />
             </Carte>
           </div>
         </Collapsible.Panel>
       </Collapsible.Root>
       <Carte titre="Supprimer l’appareil" commande={<Button size="sm" variant="secondary-destructive" icon={TrashIcon} onClick={() => agir("supprimer")}>Supprimer…</Button>}>
-        <p className="m-0 text-base text-pretty text-kumo-default">PXE Tools oublie sa fiche et son historique. L’ordinateur n’est pas modifié, et réapparaîtra s’il démarre à nouveau par le réseau.</p>
+        <p className="m-0 text-base text-pretty text-kumo-default">TWT Deploy oublie sa fiche et son historique. L’ordinateur n’est pas modifié, et réapparaîtra s’il démarre à nouveau par le réseau.</p>
       </Carte>
     </div>
   );

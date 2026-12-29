@@ -1,4 +1,4 @@
-# Plan : provisionner une machine que PXE Tools n'a pas installée
+# Plan : provisionner une machine que TWT Deploy n'a pas installée
 
 État du code lu le 25 décembre 2026 : `main` au commit `fd586bc`, console React à la tête de pile
 `feat/console-disques-sans-serie` (#447). Audit par lecture : rien n'a été compilé ni essayé.
@@ -12,12 +12,12 @@
 
 ## Le besoin
 
-Aujourd'hui, PXE Tools installe une machine puis lui applique un playbook Ansible. On veut aussi appliquer un
+Aujourd'hui, TWT Deploy installe une machine puis lui applique un playbook Ansible. On veut aussi appliquer un
 playbook à un serveur déjà installé (VPS livré par un hébergeur, serveur existant), en s'y connectant en SSH.
 
 ## Recommandation
 
-**Un ajout minimal dans PXE Tools** : déclarer un serveur par son adresse, le préparer avec une commande à
+**Un ajout minimal dans TWT Deploy** : déclarer un serveur par son adresse, le préparer avec une commande à
 coller, lui appliquer un playbook, relire le journal et relancer. L'exécution existe déjà ; il manque surtout la
 déclaration du serveur et la vérification de son identité.
 
@@ -26,8 +26,8 @@ Trois limites sont proposées au périmètre demandé :
 - **On choisit un playbook, pas un modèle.** Un modèle décrit surtout l'installation : disques, réseau, comptes,
   paquets. Sur un serveur existant, seuls son playbook et ses variables ont un effet. Proposer « appliquer le
   modèle » laisserait croire que le reste l'est aussi. On pourra préremplir le playbook depuis un modèle.
-- **Pas de mot de passe dans PXE Tools.** La commande de préparation se colle dans la session SSH ou la console
-  web de l'hébergeur. PXE Tools ne voit jamais le mot de passe `root`.
+- **Pas de mot de passe dans TWT Deploy.** La commande de préparation se colle dans la session SSH ou la console
+  web de l'hébergeur. TWT Deploy ne voit jamais le mot de passe `root`.
 - **Pas de copie de Semaphore** : ni projets, ni planification, ni Terraform. Rien dans le besoin ne les demande.
 
 Un correctif doit passer avant : le redéploiement actuel ignore les variables et l'approbation des
@@ -37,12 +37,12 @@ sources (voir [Défauts constatés](#défauts-constatés-dans-lexistant)).
 
 | Étape | Comportement | Fichiers |
 |---|---|---|
-| Module | Paquet facultatif `pxe-tools-ansible`, qui utilise l'`ansible-core` de la distribution. Avec Docker, un volume préparé à part. | [`NATIVE.md`](../modules/ansible/NATIVE.md), [`README.md`](../modules/ansible/README.md), `packaging/native/build-local-ansible-package.py` |
+| Module | Paquet facultatif `twt-deploy-ansible`, qui utilise l'`ansible-core` de la distribution. Avec Docker, un volume préparé à part. | [`NATIVE.md`](../modules/ansible/NATIVE.md), [`README.md`](../modules/ansible/README.md), `packaging/native/build-local-ansible-package.py` |
 | Déclenchement | Trois voies : fin d'installation PXE, bouton « Redéployer » ou « Réessayer », webhook GitHub pour les machines qui l'ont activé. | `server/src/worker/ansible.rs`, `server/src/web/device_ansible.rs`, `server/src/web/ansible_webhook.rs` |
 | File d'attente | Le worker Rust choisit la tâche puis appelle Python pour lancer le playbook. **Une seule tâche à la fois.** | `server/src/worker/service.rs`, `app/worker.py` (`rust_worker_step`) |
 | Playbooks | Dossier local, ou dépôt Git mis à jour avant chaque exécution. Le nom choisi désigne `playbooks/<nom>.yml`, ou une entrée du profil du dépôt. | `app/worker.py` (`git_pull_workdir`, `_repository_playbook`) |
 | Approbation | En option, un administrateur approuve l'empreinte exacte des fichiers. Le contenu approuvé est lié à l'installation. | `app/ansible_approved_sources.py`, `server/src/web/devices/approved_sources.rs` |
-| Inventaire | **PXE Tools n'en crée pas.** Il vient du dépôt, de son `ansible.cfg` ou d'`ANSIBLE_INVENTORY`. La machine doit y figurer sous son nom d'hôte, passé à `--limit`. | `app/worker.py` (`run_playbook`, `run_ansible_redeploy_job`) |
+| Inventaire | **TWT Deploy n'en crée pas.** Il vient du dépôt, de son `ansible.cfg` ou d'`ANSIBLE_INVENTORY`. La machine doit y figurer sous son nom d'hôte, passé à `--limit`. | `app/worker.py` (`run_playbook`, `run_ansible_redeploy_job`) |
 | Clé SSH | Une clé privée commune, `~/.ssh/ansible_automation`, préparée par l'administrateur. L'installation dépose la clé publique et crée un compte avec `sudo` sans mot de passe. | `server/src/web/ansible_settings.rs`, `server/src/preseed.rs` |
 | Clé d'hôte | Un serveur inconnu est refusé. Windows transmet sa clé, qui est enregistrée automatiquement. Debian ne transmet que son empreinte, notée dans le journal : `known_hosts` reste à préparer. | `app/worker.py` (`trust_windows_host_key`), `server/src/install.rs` |
 | Exécution | Sous un compte sans privilèges, qui ne doit pouvoir lire ni la base ni la clé maîtresse. | `app/worker.py` (`resolve_ansible_runtime`) |
@@ -80,7 +80,7 @@ et la sauvegarde des clés SSH ([`backup-restore.md`](backup-restore.md)).
 | Inventaire | À écrire à la main dans le dépôt. | **Ajouter** un inventaire temporaire avec nom, adresse, port, compte et groupe éventuel. |
 | Première connexion | La clé est déposée par l'installation. | **Ajouter** la commande de préparation. |
 | Clé d'hôte | Fichier préparé à la main pour Linux. | **Ajouter** la comparaison d'empreinte et un `known_hosts` propre aux serveurs distants. |
-| VPS par Internet | La connexion part du serveur PXE. | **Adapter** : adresse IPv4, IPv6 ou nom, port libre, délai de connexion court. Rien à ouvrir vers PXE Tools. |
+| VPS par Internet | La connexion part du serveur PXE. | **Adapter** : adresse IPv4, IPv6 ou nom, port libre, délai de connexion court. Rien à ouvrir vers TWT Deploy. |
 | `sudo` | Sans mot de passe sur les machines installées. | **Ajouter** le compte par la commande de préparation et vérifier `sudo -n`. |
 | Compte `root` | Refusé comme compte cible. | **Garder** ce refus. |
 | Système | Connu par l'inventaire PXE. | **Ajouter** la lecture de `/etc/os-release`, de l'architecture et de la présence de Python. |
@@ -101,7 +101,7 @@ facultatif « groupe ». Le contrôle existant signale déjà une cible manquée
 1. **Ajouter un serveur** : nom, adresse, port, playbook, variables et groupe facultatifs.
 2. **Préparer** : la console affiche une commande à coller sur le serveur. Elle crée le compte technique, ajoute la
    clé publique, autorise `sudo` et affiche l'empreinte du serveur. Elle peut être relancée sans dommage.
-3. **Vérifier** : PXE Tools lit l'empreinte par le réseau et la montre. On la compare à celle affichée sur le
+3. **Vérifier** : TWT Deploy lit l'empreinte par le réseau et la montre. On la compare à celle affichée sur le
    serveur, puis on confirme. La connexion, `sudo`, Python et le système sont ensuite contrôlés.
 4. **Provisionner** : même suivi que pour une machine PXE. Relancer reste possible.
 
@@ -132,7 +132,7 @@ Ajouter ou supprimer un serveur distant demande un administrateur. Lancer un pla
 existant. Supprimer la fiche ne retire pas la clé du serveur : l'écran doit le dire et donner la commande.
 
 Ces mesures réduisent le risque sans l'annuler : `sudo` sans mot de passe donne tous les droits à qui détient
-la clé. La console PXE Tools ne doit pas être exposée sur Internet.
+la clé. La console TWT Deploy ne doit pas être exposée sur Internet.
 
 ## 4. Semaphore UI et les trois voies
 
@@ -140,14 +140,14 @@ Vérifié le 25 décembre 2026 :
 
 - **Licence** : MIT ([fichier `LICENSE`](https://github.com/semaphoreui/semaphore/blob/develop/LICENSE)). Dernière
   version : 2.20.26, du 16 décembre 2026.
-- **Édition gratuite** : Ansible, Terraform, OpenTofu et scripts, inventaires, modèles de tâches, planification,
+- **Édition sans frais** : Ansible, Terraform, OpenTofu et scripts, inventaires, modèles de tâches, planification,
   clés chiffrées, droits par projet, historique et API. La connexion OIDC ou LDAP et la double
   authentification sont dans l'offre payante, à partir de 20 $ par mois ([tarifs](https://semaphoreui.com/pricing)).
 - **Raccordement possible** : l'API lance une tâche avec un modèle, un inventaire et une limite
   ([`api-docs.yml`](https://github.com/semaphoreui/semaphore/blob/v2.20.26/api-docs.yml)).
 - **Point d'attention** : Semaphore lance Ansible avec `ANSIBLE_HOST_KEY_CHECKING=False` par défaut
   ([`AnsiblePlaybook.go`](https://github.com/semaphoreui/semaphore/blob/v2.20.26/db_lib/AnsiblePlaybook.go)).
-  L'identité du serveur n'est donc pas vérifiée sans réglage. PXE Tools fait l'inverse.
+  L'identité du serveur n'est donc pas vérifiée sans réglage. TWT Deploy fait l'inverse.
 - **Sécurité** : cinq avis publiés entre juillet et novembre 2026, dont un critique
   ([avis](https://github.com/semaphoreui/semaphore/security/advisories)). C'est un service de plus à tenir à jour.
 

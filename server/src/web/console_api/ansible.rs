@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Ansible pour la nouvelle console : réglages, approbation des sources et des variables, coffre et
 //! commandes d’un appareil. Les règles sont celles des pages HTML.

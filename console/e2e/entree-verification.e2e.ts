@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Relire, puis appliquer : le premier démarrage se termine ici, contre le vrai serveur. */
 import { expect, testNeuf, type Page } from "./outils/essai.ts";
 import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";
@@ -51,7 +51,7 @@ test("applique le réseau d’une vraie prise, ou le montre si la machine n’en
   await ouvrirEntree(page, ROUTE, TITRE);
   await expect(page.getByText("Alpine Linux")).toBeVisible();
   if (!prise) {
-    await expect(page.getByText("Données par PXE Tools, de 192.0.2.100 à 192.0.2.200")).toBeVisible();
+    await expect(page.getByText("Données par TWT Deploy, de 192.0.2.100 à 192.0.2.200")).toBeVisible();
     return;
   }
   await expect(page.getByRole("definition").filter({ hasText: prise.address })).toBeVisible();

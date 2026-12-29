@@ -16,7 +16,7 @@ import { useRoute } from "../route.ts";
 /** Ce que dit le serveur au retour d’une liaison ; les mêmes phrases que sur ses pages. */
 const LIAISONS: Record<string, { texte: string; echec: boolean }> = {
   linked: { texte: "Identité liée. Vous pouvez désormais vous connecter avec ce fournisseur.", echec: false },
-  "linked-elsewhere": { texte: "Cette identité est déjà liée à un autre compte PXE Tools.", echec: true },
+  "linked-elsewhere": { texte: "Cette identité est déjà liée à un autre compte TWT Deploy.", echec: true },
   "last-break-glass": { texte: "Votre compte est le dernier compte de secours : il doit garder son mot de passe et aucune identité liée. Créez d’abord un autre administrateur avec mot de passe, puis liez votre fournisseur d’identité à un compte personnel.", echec: true },
   "wrong-password": { texte: "Mot de passe incorrect : aucune identité n’a été liée.", echec: true },
 };
@@ -36,7 +36,7 @@ export function Compte() {
   }, [cible, charge]);
   return (
     <Page className="max-w-[856px]">
-      <EnTete titre="Mon compte" {...(moi ? { texte: `Compte « ${moi.username} », ${moi.admin ? "administrateur de PXE Tools" : "accès personnalisé"}.` } : {})} />
+      <EnTete titre="Mon compte" {...(moi ? { texte: `Compte « ${moi.username} », ${moi.admin ? "administrateur de TWT Deploy" : "accès personnalisé"}.` } : {})} />
       <div className="flex flex-col gap-7">
         {liaison && <Banner variant={liaison.echec ? "error" : "default"} title={liaison.texte} />}
         {moyens ? <Connexion moyens={moyens} /> : <Attente erreur={erreur} />}
@@ -52,7 +52,7 @@ export function Compte() {
 
 const SANS_MOT_DE_PASSE = {
   external: "Votre mot de passe et votre session sont gérés par Authentik.",
-  provider: "Votre compte se connecte par un fournisseur d’identité et n’a pas de mot de passe PXE Tools.",
+  provider: "Votre compte se connecte par un fournisseur d’identité et n’a pas de mot de passe TWT Deploy.",
   reserved: "La connexion par mot de passe est réservée aux comptes de secours. Connectez-vous avec votre fournisseur d’identité.",
 };
 
@@ -116,7 +116,7 @@ function Fournisseurs({ moyens }: { moyens: MoyensDeConnexion }) {
             {avecGroupes.length > 0 && <p className="m-0 text-sm text-pretty text-kumo-subtle">{avecGroupes.join(", ")} transmet vos groupes : une fois votre compte lié, vos droits seront ceux de vos groupes, recalculés à chaque connexion, et remplaceront vos droits actuels. Vous vous connecterez alors par ce fournisseur, plus par mot de passe.</p>}
           </form>
         ) : (
-          <p className={texte}>Pour ajouter un fournisseur, connectez-vous avec lui depuis la page de connexion : PXE Tools vous donnera un code à transmettre à un administrateur, qui le liera à votre compte.</p>
+          <p className={texte}>Pour ajouter un fournisseur, connectez-vous avec lui depuis la page de connexion : TWT Deploy vous donnera un code à transmettre à un administrateur, qui le liera à votre compte.</p>
         ))}
       </div>
     </Carte>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Quiesce a native instance before unpack; resume its previous roles after configure.
 
 This file is embedded in preinst/postrm: the incoming /usr/lib payload is not
@@ -26,9 +26,10 @@ import time
 import uuid
 
 
-# The command that configures the package again on this host.
-RETRY = ('sudo dnf reinstall pxe-tools' if Path('/etc/redhat-release').exists()
-         else 'sudo dpkg --configure pxe-tools')
+RPM = Path('/etc/redhat-release').exists()
+RETRY = ('sudo dnf reinstall twt-deploy' if RPM
+         else 'sudo dpkg --configure -a, puis sudo apt-get --fix-broken install')
+RETRY_EN = RETRY.replace(', puis ', ', then ')
 MONITOR_UNIT = 'pxe-tools-monitor.service'
 LEGACY_MONITOR_UNIT = 'pxe-tools-rust-monitor.service'
 MONITOR_UNITS = {MONITOR_UNIT, LEGACY_MONITOR_UNIT}
@@ -127,9 +128,10 @@ class Lifecycle:
         return value.hexdigest()
 
     def load(self):
-        if not self.state_file.exists():
+        try:
+            info = self.state_file.lstat()
+        except FileNotFoundError:
             return None
-        info = self.state_file.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != self.owner
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
             raise RuntimeError('untrusted native upgrade journal')
@@ -225,6 +227,8 @@ class Lifecycle:
         state = {'format': 1, 'id': uuid.uuid4().hex, 'version': version,
                  'started': datetime.datetime.now(datetime.timezone.utc).isoformat(),
                  'phase': 'captured', 'units': units}
+        if os.path.lexists(self.home / state['id']):
+            raise RuntimeError('Le dossier de sauvegarde existe déjà. / The backup directory already exists.')
         self.save(state)
         return state
 
@@ -428,14 +432,16 @@ class Lifecycle:
         for unit in UNITS:
             if self.systemctl('is-active', '--quiet', unit, check=False).returncode == 0:
                 raise RuntimeError('PXE Tools service remained active after stop')
-        if 'snapshot' not in state:
+        if state['phase'] == 'captured':
             state['phase'] = 'stopped'
         self.save(state)
 
-    def snapshot(self, state, database):
-        destination = self.home / state['id']
-        destination.mkdir(mode=0o700)
-        manifest = {'format': 1, 'automatic': True, 'id': state['id'], 'database': None, 'files': [],
+    def snapshot(self, state, database, *, exchange=False):
+        destination = self.home / state['id'] if state is not None else None
+        if destination is not None:
+            destination.mkdir(mode=0o700)
+        manifest = {'format': 1, 'automatic': not exchange, 'id': state['id'] if state else None,
+                    'database': None, 'files': [],
                     'scope': 'SQLite, configuration, native TLS and environment; boot payloads excluded'}
 
         def metadata(path, relative):
@@ -445,6 +451,7 @@ class Lifecycle:
             manifest['files'].append({'path': str(path.relative_to(self.root)),
                                       'snapshot': str(relative), 'uid': info.st_uid,
                                       'gid': info.st_gid, 'mode': stat.S_IMODE(info.st_mode)})
+            return info
 
         environment = self.environments()
         names = {'/etc/pxe-tools', '/var/lib/pxe-tools-native/tls',
@@ -455,10 +462,15 @@ class Lifecycle:
         for unit in UNITS:
             names.add('/etc/systemd/system/' + unit + '.d')
         copied = set()
+        block = os.statvfs(self.home).f_frsize
+        needed = 0
         for name in sorted(names):
             if not name.startswith('/') or '..' in Path(name).parts:
                 raise RuntimeError('invalid configuration snapshot path')
             source = self.path(name)
+            if source.is_relative_to(self.home) or self.home.is_relative_to(source):
+                raise RuntimeError('Le chemin de la sauvegarde recouvre un fichier ou un dossier à sauvegarder. '
+                                   '/ The backup location overlaps a file or directory to back up.')
             for parent in (source, *source.parents):
                 if parent == self.root:
                     break
@@ -472,22 +484,38 @@ class Lifecycle:
                     continue
                 copied.add(path)
                 relative = Path('files') / path.relative_to(self.root)
-                metadata(path, relative)
+                info = metadata(path, relative)
+                if destination is None:
+                    needed += max(block, (info.st_size + block - 1) // block * block)
+                    continue
                 target = destination / relative
-                if path.is_dir():
+                if stat.S_ISDIR(info.st_mode):
                     target.mkdir(parents=True, mode=0o700, exist_ok=True)
                 else:
+                    expected = self.digest(path) if exchange else None
                     target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
                     with path.open('rb') as incoming, target.open('xb') as outgoing:
                         os.chmod(target, 0o600)
                         shutil.copyfileobj(incoming, outgoing)
                         outgoing.flush()
                         os.fsync(outgoing.fileno())
-                    manifest['files'][-1]['sha256'] = self.digest(target)
+                    manifest['files'][-1]['sha256'] = expected if exchange else self.digest(target)
+        if destination is None:
+            if database is not None:
+                with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as source:
+                    pages, = source.execute('PRAGMA page_count').fetchone()
+                    page_size, = source.execute('PRAGMA page_size').fetchone()
+                needed += (pages * page_size + block - 1) // block * block
+            needed += max(16 * 1024 * 1024, needed // 10)
+            missing = needed - shutil.disk_usage(self.home).free
+            if missing > 0:
+                raise RuntimeError(f'La place disponible est insuffisante pour la sauvegarde. Il manque {missing} octets. '
+                                   f'/ There is not enough space for the backup. {missing} more bytes are needed.')
+            return
         if database is not None:
             target = destination / 'database.sqlite'
-            target.touch(mode=0o600, exist_ok=False)
             with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as source:
+                target.touch(mode=0o600, exist_ok=False)
                 with closing(sqlite3.connect(target)) as backup:
                     source.backup(backup)
                     if backup.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
@@ -497,7 +525,7 @@ class Lifecycle:
             with target.open('rb') as stream:
                 os.fsync(stream.fileno())
             manifest['files'][-1]['sha256'] = self.digest(target)
-        manifest_file = destination / 'manifest.json'
+        manifest_file = destination / '.manifest.json'
         with manifest_file.open('x') as output:
             os.chmod(manifest_file, 0o600)
             json.dump(manifest, output, indent=2)
@@ -507,10 +535,21 @@ class Lifecycle:
         for directory in sorted((item for item in destination.rglob('*') if item.is_dir()),
                                 key=lambda item: len(item.parts), reverse=True):
             self.sync_directory(directory)
+        if exchange:
+            reread = json.loads(manifest_file.read_text())
+            if reread != manifest or any(
+                    self.digest(destination / entry['snapshot']) != entry['sha256']
+                    for entry in manifest['files'] if 'sha256' in entry):
+                raise RuntimeError('Une empreinte de la sauvegarde est incorrecte. / A backup checksum does not match.')
+        # A published manifest protects the archive even if the journal write fails.
+        manifest_file.rename(destination / 'manifest.json')
         self.sync_directory(destination)
         state['phase'] = 'prepared'
         state['snapshot'] = str(destination.relative_to(self.root))
         self.save(state)
+        if exchange:
+            print(f'Sauvegarde vérifiée et conservée dans /{state["snapshot"]}. '
+                  f'/ Verified backup retained in /{state["snapshot"]}.', flush=True)
         print('PXE Tools: stopped previous roles; private recovery snapshot prepared (boot payloads excluded).')
 
     def restore(self, state, *, old=False):
@@ -565,12 +604,14 @@ class Lifecycle:
                 if self.systemctl('is-active', '--quiet', unit, check=False).returncode == 0:
                     failures.append(unit + ' unexpectedly active')
         if failures:
-            raise RuntimeError(f'previous PXE Tools roles did not resume; inspect systemd status and retry {RETRY}')
+            raise RuntimeError(f'Les services précédents de PXE Tools n’ont pas tous redémarré. '
+                               f'Vérifiez leur état dans systemd, puis exécutez {RETRY}.')
         worker = 'pxe-tools-worker.service'
         if worker in active:
             self.systemctl('start', '--job-mode=ignore-dependencies', worker)
             if self.systemctl('is-active', '--quiet', worker, check=False).returncode:
-                raise RuntimeError(f'worker did not resume; inspect systemd and retry {RETRY}')
+                raise RuntimeError(f'Le service de traitement n’a pas redémarré. '
+                                   f'Vérifiez son état dans systemd, puis exécutez {RETRY}.')
         return sorted(skipped)
 
     def refuse_unfinished_uninstall(self):
@@ -605,12 +646,29 @@ class Lifecycle:
         if marker.exists() or marker.is_symlink():
             raise RuntimeError('an interrupted PXE Tools uninstall requires inspection before upgrade or configuration')
 
-    def prepare(self, version):
+    def prepare(self, version, *, exchange=False, package=None, unpack_paths=None):
         self.refuse_unfinished_uninstall()
         prior = self.load()
+        if prior is not None and prior['phase'] in ('captured', 'stopped') and 'snapshot' not in prior:
+            # Only a persisted prepared state allows preinst to return to dpkg.
+            archived = self.home / f'interrupted-{prior["id"]}.json'
+            if archived.exists() or archived.is_symlink():
+                raise RuntimeError('Le journal de la tentative interrompue existe déjà. Vérifiez son contenu.')
+            self.check_effective_configuration()
+            self.restore(prior, old=True)
+            self.prune_complete(incomplete=prior)
+            self.state_file.rename(archived)
+            self.sync_directory(self.home)
+            prior = None
         if prior is not None:
-            if prior['version'] != version:
-                raise RuntimeError(f'an earlier PXE Tools upgrade is unfinished; finish its package operation or run {RETRY} first')
+            if prior['version'] != version and prior['phase'] == 'configuring':
+                previous = prior.get('package', 'twt-deploy' if 'unpack_paths' in prior else 'pxe-tools')
+                exact = (shlex.join(['sudo', 'dnf', 'reinstall', f'{previous}-{prior["version"]}']) if RPM else
+                         shlex.join(['sudo', 'apt-get', 'install', f'{previous}={prior["version"]}']))
+                raise RuntimeError(f'La configuration de la version {prior["version"]} a commencé. Exécutez {RETRY}. '
+                                   f'Si le paquet doit être redéballé, exécutez {exact}. '
+                                   f'/ Configuration of version {prior["version"]} has started. Run {RETRY_EN}. '
+                                   f'If the package must be unpacked again, run {exact}.')
             if prior['phase'] in ('prepared', 'configuring'):
                 # A configure retry may have started services before failing.
                 # Do not overwrite the pre-migration snapshot with changed DB.
@@ -620,23 +678,41 @@ class Lifecycle:
                     self.release_worker()
                     print('PXE Tools: retry preparation failed; some previous roles may remain stopped. Original snapshot and journal were kept; correct the service/configuration error and retry the package operation.', file=sys.stderr)
                     raise
+                prior['version'] = version
+                if unpack_paths is not None:
+                    prior['unpack_paths'] = unpack_paths
+                self.save(prior)
                 return
             raise RuntimeError('an interrupted PXE Tools preparation requires inspection; journal preserved')
+        self.snapshot(None, self.database())
         state = self.capture(version)
+        if package is not None:
+            state['package'] = package
+        if unpack_paths is not None:
+            state['unpack_paths'] = unpack_paths
         try:
-            self.quiesce(state, snapshot=True)
+            self.quiesce(state, snapshot=True, exchange=exchange)
         except Exception:
+            cleaned = False
+            try:
+                self.prune_complete(incomplete=state)
+                cleaned = True
+            except OSError:
+                print('Vérifiez le dossier partiel de la sauvegarde. / Check the partial backup directory.',
+                      file=sys.stderr)
             try:
                 self.release_worker()
                 self.restore(state, old=True)
             except Exception:
                 print('PXE Tools: upgrade preparation failed and previous roles could not all resume; inspect systemd and the private upgrade journal.', file=sys.stderr)
             else:
+                if not cleaned:
+                    raise
                 self.state_file.unlink()
                 self.sync_directory(self.home)
             raise
 
-    def quiesce(self, state, *, snapshot):
+    def quiesce(self, state, *, snapshot, exchange=False):
         self.check_effective_configuration()
         database = self.database()
         connection = None
@@ -660,25 +736,28 @@ class Lifecycle:
         if self.database() != database:
             raise RuntimeError('database selection changed during upgrade preparation')
         if snapshot:
-            self.snapshot(state, database)
-        else:
+            self.snapshot(state, database, exchange=exchange)
+        elif state['phase'] == 'stopped':
             state['phase'] = 'prepared'
             self.save(state)
 
-    def configure(self):
+    def configure(self, *, begin=False):
         self.refuse_unfinished_uninstall()
         state = self.load()
         if state is None:
             return
         if state['phase'] not in ('prepared', 'configuring'):
-            raise RuntimeError('upgrade preparation is incomplete; inspect the private upgrade journal')
+            raise RuntimeError('La préparation de la mise à jour est incomplète. Consultez le journal privé.')
+        if state['phase'] == 'prepared':
+            state['phase'] = 'configuring'
+            self.save(state)
+        if begin:
+            return
         # A previous configure can have restored administration while keeping an
         # invalid network stopped. Re-enter the same barrier before retrying.
         self.quiesce(state, snapshot=False)
         self.runner([sys.executable, '-I', str(self.path('/usr/lib/pxe-tools/app/remote_hosts.py')), 'purge'],
                     check=True, timeout=30)
-        state['phase'] = 'configuring'
-        self.save(state)
         try:
             skipped = self.restore(state)
         except Exception:
@@ -692,7 +771,8 @@ class Lifecycle:
         if skipped:
             state['network_stayed_stopped'] = skipped
             self.save(state)
-            raise RuntimeError(f'boot network could not resume; administration is available. Correct its interface/IP or service error, then run {RETRY}')
+            raise RuntimeError(f'Le démarrage réseau n’a pas repris. La console reste accessible. '
+                               f'Corrigez la configuration réseau ou le service en erreur, puis exécutez {RETRY}.')
         if (state['units'].get(MONITOR_UNIT, ABSENT_UNIT) == ABSENT_UNIT
                 and self.optional_unit_state(MONITOR_UNIT) != 'not-found'):
             self.systemctl('enable', '--now', MONITOR_UNIT)
@@ -709,9 +789,24 @@ class Lifecycle:
         self.prune_complete()
         print('PXE Tools: upgrade configured; previously active roles resumed, enablement preserved.')
 
-    def prune_complete(self):
+    def prune_complete(self, *, incomplete=None):
+        if incomplete is not None:
+            directory = self.home / incomplete['id']
+            if (not directory.is_symlink() and directory.is_dir() and not directory.is_mount()
+                    and directory.stat().st_uid == self.owner
+                    and stat.S_IMODE(directory.stat().st_mode) == 0o700
+                    and not os.path.lexists(directory / 'manifest.json')):
+                shutil.rmtree(directory)
+                self.sync_directory(self.home)
+            return
         # Retain three completed automatic snapshots; never remove a pending or
         # manual archive, or anything whose provenance is not our own format.
+        for record in self.completed(automatic=True)[3:]:
+            shutil.rmtree(self.home / record['id'])
+
+    def completed(self, *, automatic):
+        if self.home.is_symlink() or not self.home.is_dir():
+            return []
         completed = []
         for directory in self.home.iterdir():
             if (not re.fullmatch(r'[a-f0-9]{32}', directory.name) or directory.is_symlink()
@@ -731,23 +826,133 @@ class Lifecycle:
                 manifest = json.loads((directory / 'manifest.json').read_text())
                 if (record.get('format') == 1 and record.get('id') == directory.name
                         and record.get('phase') == 'complete' and manifest.get('format') == 1
-                        and manifest.get('automatic') is True and manifest.get('id') == directory.name):
-                    completed.append((record['started'], directory))
+                        and manifest.get('automatic') is automatic and manifest.get('id') == directory.name):
+                    completed.append((record['started'], record['id'], record))
             except (OSError, ValueError, KeyError):
                 continue
-        for _, directory in sorted(completed, reverse=True)[3:]:
-            shutil.rmtree(directory)
+        return [record for *_, record in sorted(completed, key=lambda entry: entry[:2], reverse=True)]
+
+    def unpack_evidence(self, version):
+        state = self.load()
+        if state is None:
+            # Configuring the old package again completes the journal of an interrupted exchange.
+            state = next(iter(self.completed(automatic=False)), {})
+            if state.get('version') != version:
+                return {}
+        elif state['phase'] not in ('prepared', 'configuring'):
+            return {}
+        paths = state.get('unpack_paths', {})
+        return dict.fromkeys(paths, ()) if isinstance(paths, list) else paths
 
 
-def main():
+
+def check_package(root, package, legacy, version, payload, retry_paths=None):
+    refused = ('Les propriétaires des fichiers du paquet sont incertains. Vérifiez dpkg. '
+               'Aucun fichier n’a été supprimé. / Package file ownership is uncertain. Check dpkg. No files were removed.')
+    query = ['dpkg-query', '--root=' + str(root)]
+    states = subprocess.check_output(query + ['-W', '-f=${Package}\t${db:Status-Status}\t'
+                                              '${db:Status-Eflag}\t${Section}\t${Version}\n'], text=True)
+    records = {}
+    for row in states.splitlines():
+        name, *record = row.split('\t')
+        if name in (package, legacy):
+            if name in records or len(record) != 4:
+                raise RuntimeError(refused)
+            records[name] = record
+    status, flag, _, _ = records.get(package, ('not-installed', 'ok', '', ''))
+    # dpkg marks the package half-installed and reinstreq before it runs any preinst.
+    if flag != 'ok' and (status, flag) != ('half-installed', 'reinstreq'):
+        raise RuntimeError(refused)
+    allowed = {package} if status != 'not-installed' else set()
+    old_paths = []
+    status, flag, section, old_version = records.get(legacy, ('not-installed', 'ok', '', ''))
+    if status not in ('not-installed', 'config-files') and section != 'oldlibs':
+        if (status not in ('installed', 'half-configured', 'unpacked') or flag != 'ok'
+                or subprocess.run(['dpkg', '--compare-versions', old_version, 'lt', version]).returncode):
+            raise RuntimeError(refused)
+        allowed.add(legacy)
+        old_paths = subprocess.check_output(query + ['-L', legacy], text=True).splitlines()
+    existing = set()
+    unpack_paths = {}
+    incoming = dict(payload)
+    for path in set(incoming) | set(old_paths):
+        relative = Path(path)
+        if not relative.is_absolute() or '..' in relative.parts or any(char in path for char in '*?[]'):
+            raise RuntimeError(refused + ' ' + path)
+        file = root / relative.relative_to('/')
+        if any(parent.is_symlink() for parent in file.parents if parent.is_relative_to(root)):
+            raise RuntimeError(refused + ' ' + path)
+        if file.is_dir() and not file.is_symlink():
+            if path in incoming and incoming[path] is not None:
+                raise RuntimeError(refused + ' ' + path)
+        elif file.exists() or file.is_symlink():
+            if ((path in incoming and incoming[path] is None)
+                    or (not file.is_file() and not file.is_symlink())):
+                raise RuntimeError(refused + ' ' + path)
+            if file.is_symlink() and path in incoming and incoming[path] != 'link:' + os.readlink(file):
+                raise RuntimeError(refused + ' ' + path)
+            existing.add(path)
+        elif incoming.get(path) is not None:
+            unpack_paths[path] = [incoming[path]]
+    if existing:
+        owners = subprocess.run(query + ['-S', *sorted(existing)], text=True, capture_output=True)
+        found = set()
+        for line in owners.stdout.splitlines():
+            owner, _, path = line.partition(': ')
+            if owner.partition(':')[0] not in allowed or path not in existing or path in found:
+                raise RuntimeError(refused + ' ' + line)
+            found.add(path)
+        # A partial unpack can have written new files before committing its file list.
+        # Require proof of absence and bytes from a package already accepted for unpack.
+        for path in (existing - found) & (retry_paths or {}).keys() & incoming.keys():
+            file = root / path.lstrip('/')
+            info = file.lstat()
+            if info.st_uid != 0 or info.st_nlink != 1:
+                continue
+            if file.is_symlink():
+                fingerprint = 'link:' + os.readlink(file)
+            else:
+                if info.st_mode & 0o022:
+                    continue
+                fingerprint = Lifecycle.digest(file)
+            expected = set(retry_paths[path]) | {incoming[path]}
+            if fingerprint in expected:
+                found.add(path)
+                unpack_paths[path] = sorted({fingerprint, incoming[path]})
+        if owners.returncode not in (0, 1) or found != existing:
+            raise RuntimeError(refused + ' ' + ', '.join(sorted(existing - found)))
+    return legacy in allowed, unpack_paths
+
+
+def main(payload=None):
     os.umask(0o077)
     lifecycle = Lifecycle()
     lifecycle.refuse_unfinished_uninstall()
     if len(sys.argv) == 2 and sys.argv[1] == 'check-removal':
         return
+    install = False
+    if sys.argv[1] == 'check-package':
+        package, legacy, version, option = sys.argv[2:]
+        install = package != 'twt-deploy-ansible'
+        root = Path(os.environ.get('DPKG_ROOT') or '/')
+        prior = lifecycle.load() if install else None
+        if prior and prior['phase'] == 'configuring' and prior['version'] != version:
+            lifecycle.prepare(version)
+        retry_paths = lifecycle.unpack_evidence(version) if install else {}
+        exchange, unpack_paths = check_package(root, package, legacy, version, json.loads(payload), retry_paths)
+        if not install:
+            if exchange and option != 'yes':
+                raise RuntimeError('La configuration du module a changé. Vérifiez le fichier avant de relancer. '
+                                   '/ The module configuration has changed. Check the file before retrying.')
+            return
+        if exchange and not Path('/run/systemd/system').is_dir():
+            raise RuntimeError('Démarrez systemd pour sauvegarder le serveur avant l’échange. '
+                               '/ Start systemd to back up the server before the exchange.')
+        if not exchange and option != 'upgrade' and prior is None:
+            return
     if not Path('/run/systemd/system').is_dir():
         return
-    if sys.argv[1] in ('configure', 'abort') and not (
+    if sys.argv[1] in ('begin-configure', 'configure', 'abort') and not (
             lifecycle.state_file.exists() or lifecycle.state_file.is_symlink()):
         # Fresh postinst must not create the native runtime: its first-install
         # provisioning deliberately refuses any pre-existing runtime tree.
@@ -756,15 +961,21 @@ def main():
     lock = os.open(lifecycle.home / 'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if sys.argv[1] == 'prepare':
-            lifecycle.prepare(sys.argv[2])
-        elif sys.argv[1] == 'configure':
-            lifecycle.configure()
+        if install:
+            lifecycle.prepare(version, exchange=exchange, package=package, unpack_paths=unpack_paths)
+        elif sys.argv[1] == 'prepare':
+            if sys.argv[3:] not in ([], ['--exchange']):
+                raise ValueError('Option inconnue pour la préparation de la mise à jour.')
+            lifecycle.prepare(sys.argv[2], exchange=sys.argv[3:] == ['--exchange'])
+        elif sys.argv[1] in ('begin-configure', 'configure'):
+            lifecycle.configure(begin=sys.argv[1] == 'begin-configure')
         elif sys.argv[1] == 'abort':
             # dpkg can invoke this after partial unpack. Preparation compensates
             # its own errors, but an unpack error cannot safely replay old code.
             if lifecycle.load() is not None:
-                print('PXE Tools: interrupted upgrade kept its recovery journal and any completed snapshot; some roles may remain stopped. Fix the package error and retry the package operation. No database rollback was attempted.', file=sys.stderr)
+                print(f'PXE Tools — Le journal et toute sauvegarde achevée ont été conservés. '
+                      f'Certains services peuvent être arrêtés. Corrigez l’erreur, puis exécutez {RETRY}.',
+                      file=sys.stderr)
         else:
             raise ValueError('invalid upgrade lifecycle action')
     finally:
@@ -773,7 +984,10 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        main(globals().get('PACKAGE_PAYLOAD'))
     except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError) as error:
         print('PXE Tools upgrade: ' + str(error), file=sys.stderr)
+        if Lifecycle().state_file.is_file():
+            print(f'Certains services peuvent être arrêtés. Après correction, exécutez {RETRY}. '
+                  f'/ Some services may be stopped. After correcting the error, run {RETRY_EN}.', file=sys.stderr)
         sys.exit(1)

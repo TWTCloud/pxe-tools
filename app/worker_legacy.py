@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Backend commands for the historical Python daemon."""
 import os
 from pathlib import Path

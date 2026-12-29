@@ -1,6 +1,6 @@
 # Inventaire des composants tiers
 
-Le socle PXE Tools est distribué sous LGPL version 3 ; les composants tiers
+TWT Deploy est distribué sous GNU AGPL version 3 ; les composants tiers
 conservent leurs propres licences et conditions. Les notices et textes
 correspondants sont inclus sous `third_party/licenses/`. Pour les outils
 statiques, la distribution des binaires doit toujours être accompagnée de la
@@ -14,7 +14,7 @@ mise à disposition des sources et des matériaux de reliage décrits ci-dessous
 | `app/public/img/distros/*.svg` | Les tracés correspondent à une révision identifiée de Simple Icons ; le titulaire du projet confirme les droits d'utilisation des fichiers actuels. Les références, attributions et textes identifiés figurent dans `third_party/licenses/distribution-logos.md` et les textes CC BY-SA associés. | Conserver ces notices et vérifier séparément tout nouveau logo ou toute nouvelle version avant redistribution. |
 | `console/` : nouvelle console (JavaScript et CSS construits dans `console/dist`) | Paquets npm épinglés par `console/package-lock.json` et livrés dans le code construit : `@cloudflare/kumo` 2.22.0 (`third_party/licenses/kumo-MIT.txt`), qui recopie dans ses fichiers `@base-ui/react` 1.9.0 et `@base-ui/utils` 0.5.0 (`base-ui-MIT.txt`), `@floating-ui/core` et `dom` 1.8.0, `react-dom` 2.1.9 et `utils` 0.2.12 (`floating-ui-MIT.txt`) et `cn` 0.4.0 (`cn-MIT.txt`) ; `@phosphor-icons/react` 2.1.10 (`phosphor-icons-MIT.txt`) ; `react` et `react-dom` 19.3.1, `scheduler` 0.28.0 et `use-sync-external-store` 1.7.0 (`react-MIT.txt`) ; feuille de style produite par Tailwind CSS 4.3.5 (`tailwindcss-MIT.txt`). Les polices de `console/src/assets/fonts/` sont les sous-ensembles latin et latin étendu de Hanken Grotesk (The Hanken Grotesk Project Authors, paquet npm `@fontsource-variable/hanken-grotesk` 5.2.8, `third_party/licenses/hanken-grotesk-OFL-1.1.txt`) et la police JetBrains Mono ci-dessus ; les logos de `console/src/assets/` sont des copies de ceux de l’ancienne console. | Refaire cette liste à chaque montée de version, à partir des modules réellement présents dans la construction. |
 | `docker/pxe-tools/static-bin/{smartctl,badblocks,dmidecode,chvt}` | Les quatre exécutables proviennent des sources ou paquets Debian identifiés dans leur README. Les notices correspondantes sont sous `third_party/licenses/static-helpers/`. | Les sources et les moyens de reliage doivent être mis à disposition à l'emplacement indiqué dans `third_party/licenses/static-helpers/SOURCE-PREPARATION.md` et conservés avec les versions correspondantes. Les essais SMART et de diagnostic sur matériel réel restent à compléter. |
-| `s6-overlay` dans l’image Docker | Version 3.2.0.0, notice ISC amont dans `third_party/licenses/s6-overlay-ISC.txt` ; notices ISC de dix composants aux versions épinglées dans `third_party/licenses/s6-bundled/`. | Vérifier les licences et notices des autres composants liés, notamment BearSSL et la chaîne musl, et conserver les sources correspondantes lorsque requis. |
+| `s6-overlay` dans l’image Docker | Version 3.2.0.0, notice ISC amont dans `third_party/licenses/s6-overlay-ISC.txt` ; notices ISC de dix composants aux versions épinglées dans `third_party/licenses/s6-bundled/`. | Refaire la vérification ci-dessous à chaque changement de version. |
 | Dépendances installées par APT | Le paquet expérimental déclare notamment nginx, dnsmasq, PHP, GRUB, shim, Syslinux et plusieurs bibliothèques via les paquets de distribution. | Vérifier séparément leurs notices et obligations pour chaque artefact ou image distribués ; ne pas attribuer ces composants à la licence du socle. |
 | Code et éléments repris | La base est issue de l’application existante et de travaux de préparation. Le titulaire a confirmé les droits sur le contenu applicatif identifié pendant la revue des contributions. | Vérifier séparément les composants tiers, les éléments graphiques, la provenance de la feuille de style et les autres contributions éventuelles. Aucun commit privé ne doit être repris dans l’historique public. |
 
@@ -42,23 +42,26 @@ notices d'attribution ont été préparées séparément.
 L’image de préparation construite sur Debian 13 contenait 219 paquets de la
 distribution, chacun avec un fichier `copyright`. Cette observation est liée à
 cette construction précise et ne garantit pas les versions d’une future image.
-Les archives s6-overlay v3.2.0.0 correspondent aux empreintes épinglées ; la
-publication amont identifie leurs composants et une chaîne x86_64-musl. Les
-notices propres aux composants embarqués et les obligations relatives aux
-sources restent à compléter avant toute redistribution de l’image.
 
-Les notices MIT de BearSSL à la révision annoncée et de musl à la révision
-identifiée dans une chaîne amont correspondante ont été ajoutées dans
-`third_party/licenses/s6-bundled/`. La correspondance exacte de cette chaîne
-avec la construction publiée et les composants GCC restent à vérifier ; la correspondance exacte demeure à établir avant la distribution d’une image Docker.
+### Composants de `s6-overlay`
 
-Pour le candidat bêta 12, les recettes amont de s6-overlay 3.2.0.0
-désignent les archives Skarnet GCC 14.1.0 `x86_64-linux-musl_pc` et
-`aarch64-linux-musl_pi4`. Les deux archives indiquent la même révision de
-musl, `007997299248b8682dcbb73595c53dfe86071c83`. Le fichier COPYRIGHT à
-cette révision correspond à la notice embarquée. Les références des
-composants s6 et des versions Debian sont relevées par architecture dans
-les offres de sources à joindre aux images.
+Vérification du 28 décembre 2026, pour la version 3.2.0.0 et les deux architectures :
+
+- **Archives** : celles publiées par le projet amont correspondent aux empreintes épinglées dans
+  `docker/pxe-tools/Dockerfile`.
+- **Chaîne de construction** : la recette amont (`conf/defaults.mk`, `mk/toolchain.mk`) impose les archives
+  Skarnet GCC 14.1.0, `x86_64-linux-musl_pc` et `aarch64-linux-musl_pi4`. Elles indiquent la même révision de
+  musl, `007997299248b8682dcbb73595c53dfe86071c83`. Les exécutables publiés ne portent plus de marque du
+  compilateur : cette origine repose donc sur la recette, pas sur une comparaison des binaires.
+- **BearSSL et musl** : licence MIT, notices jointes dans `third_party/licenses/s6-bundled/`.
+- **Composants GCC** : un exécutable compilé par GCC peut contenir des parties de `libgcc`, sous GNU GPL
+  version 3 avec la GCC Runtime Library Exception 3.1. Cette exception permet de distribuer l'exécutable sous
+  la licence de son propre code, ici ISC. Les deux textes sont joints
+  (`GPL-3.0.txt` et `GCC-RUNTIME-EXCEPTION-3.1.txt`) et l'offre de sources de l'image donne l'adresse des
+  sources de GCC 14.1.0.
+
+Les références des composants s6 et des versions Debian sont relevées par architecture dans les offres de
+sources jointes aux images.
 
 Les textes complets LGPL 2 et LGPL 2.1 associés aux notices des outils statiques
 sont inclus. Les preuves de construction et de reliage, leur portée et leurs
@@ -85,13 +88,13 @@ API.
 
 ## Sources des versions distribuées
 
-La [version 0.1.0 bêta 42](https://github.com/TWTCloud/pxe-tools/releases/tag/v0.1.0-beta42)
+La [version 0.1.0 bêta 42](https://github.com/TWTCloud/twt-deploy/releases/tag/v0.1.0-beta42)
 fournit pour chaque image Docker un inventaire `docker-sources-<architecture>.json`
-avec la révision de PXE Tools, l’empreinte de configuration de l’image, les
+avec la révision de TWT Deploy, l’empreinte de configuration de l’image, les
 sources identifiées de Debian, des crates Rust et de s6-overlay, ainsi qu’un
 lien vers les utilitaires statiques. Les deux inventaires correspondent aux
 empreintes amd64 et arm64 de l’index GHCR de cette version.
 
-Les [sources et matériaux de reliage des utilitaires statiques](https://github.com/TWTCloud/pxe-tools/releases/tag/sources-2026-11-12)
+Les [sources et matériaux de reliage des utilitaires statiques](https://github.com/TWTCloud/twt-deploy/releases/tag/sources-2026-11-12)
 sont publiés avec leurs empreintes. Les paquets APT et les images Docker
 contiennent les textes et notices de licence sous `/usr/share/doc/pxe-tools/`.

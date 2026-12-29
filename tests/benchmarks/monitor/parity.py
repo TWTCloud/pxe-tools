@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Compare opted-in Rust handlers with the real PHP routes and their SQLite effects."""
 
 import argparse

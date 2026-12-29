@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Compte les essais réellement exécutés dans chaque navigateur, et refuse une suite qui en ignore. */
 import { appendFileSync } from "node:fs";
 import type { FullConfig, FullResult, Reporter, Suite } from "@playwright/test/reporter";

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Préparer localement les fichiers de la prochaine PR de version APT."""
 
 import argparse
@@ -7,6 +7,7 @@ from datetime import datetime
 from email.utils import format_datetime
 from pathlib import Path
 import re
+import runpy
 import stat
 import subprocess
 import tempfile
@@ -139,7 +140,7 @@ def write_drafts(root: Path, original: str, files: dict[Path, str]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--write', action='store_true', help='écrire la version et les deux brouillons')
+    parser.add_argument('--write', action='store_true', help='écrire la version et les brouillons')
     args = parser.parse_args()
     root = Path(git(Path.cwd(), 'rev-parse', '--show-toplevel').strip()).resolve()
     if git(root, 'rev-parse', '--is-shallow-repository').strip() == 'true':
@@ -148,17 +149,23 @@ def main() -> None:
     original = git(root, 'show', f'{head}:{VERSION_FILE}')
     current = beta_number(original.strip())
     version = f'0.1.0~beta{current + 1}'
-    beta_number(version)
+    runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))['require_distinct_keys'](
+        root / 'packaging/ci/keys')
     if git(root, 'tag', '--list', f'v{version.replace("~", "-")}'):
         raise ValueError(f'Un tag local utilise déjà la version {version}.')
     tag, start = release_boundary(root, head, current)
     core, module = merged_notes(root, start, head)
     date = format_datetime(datetime.now().astimezone())
     files = {VERSION_FILE: f'{version}\n'}
-    for package, notes in (
-        ('pxe-tools', core or ['Préparer cette version du socle.']),
-        ('pxe-tools-ansible', module or [f'Aligner le module facultatif sur le socle {version}.']),
-    ):
+    exchange = beta_number(Path(__file__).with_name('apt-exchange-version.txt').read_text().strip())
+    names = [('pxe-tools', core or ['Préparer cette version du socle.']),
+             ('pxe-tools-ansible', module or [f'Aligner le module facultatif sur le socle {version}.'])]
+    if beta_number(version) >= exchange:
+        names = [(name.replace('pxe-tools', 'twt-deploy'), notes) for name, notes in names] + [
+            ('pxe-tools', ['Assurer l’échange vers le paquet twt-deploy.']),
+            ('pxe-tools-ansible', ['Assurer l’échange vers le paquet twt-deploy-ansible.']),
+        ]
+    for package, notes in names:
         files[CHANGELOG_DIR / f'{package}_{version}_changelog'] = changelog(package, version, notes, date)
     print(f'Version {version} · PR recensées depuis {tag}')
     if args.write:

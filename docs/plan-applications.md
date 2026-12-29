@@ -13,7 +13,7 @@ Trois applications pour commencer : **Nextcloud** (fichiers, agendas), **Dolibar
 et **DocuSeal** (faire signer un document). DocuSign n'est pas concerné : c'est un service en ligne payant, il ne
 s'installe pas.
 
-Ces installations sont fournies avec PXE Tools.
+Ces installations sont fournies avec TWT Deploy.
 
 ## Ce qui existe, et ce qui manque
 
@@ -22,7 +22,7 @@ Ces installations sont fournies avec PXE Tools.
 | Lancer Ansible après l'installation | Debian et Windows Server | Ubuntu, puis les systèmes RPM |
 | Playbooks | Écrits par l'utilisateur, dans un dossier ou un dépôt Git | Des installations fournies, sans dépôt Git à préparer |
 | Nombre par machine | Un seul rôle par modèle et par machine | Plusieurs applications sur la même machine |
-| Inventaire | À écrire à la main pour une machine installée | Créé par PXE Tools pour une application |
+| Inventaire | À écrire à la main pour une machine installée | Créé par TWT Deploy pour une application |
 | Suivi | Un journal Ansible | Étapes lisibles, adresse finale, version, contrôle que l'application répond |
 | API | Lancer une installation Debian ; Ansible arrive au lot 4 de [plan-api.md](plan-api.md) | Lister, installer, suivre et mettre à jour une application |
 
@@ -61,7 +61,7 @@ Tout le reste se règle ensuite dans l'application elle-même.
 défaut, jamais d'envoi par e-mail.
 
 - Il se copie depuis l'écran « Tout est prêt », pendant **24 heures au plus**. Il est chiffré en attendant, puis
-  supprimé de PXE Tools.
+  supprimé de TWT Deploy.
 - Ensuite, **Réinitialiser l'accès** en crée un nouveau, montré une seule fois. Les données ne changent pas.
 - L'écran conseille de le changer à la première connexion.
 - Il n'apparaît dans aucun journal, ni dans la ligne de commande d'un programme.
@@ -97,7 +97,7 @@ DocuSeal garde sa mention d'origine à l'écran : sa licence l'exige.
 ### Où vit le code
 
 Dans ce dépôt, sous `modules/applications/`, livré par un paquet facultatif `pxe-tools-applications` qui dépend de
-`pxe-tools-ansible`. L'utilisateur n'a aucun dépôt Git à créer.
+`twt-deploy-ansible`. L’utilisateur n'a aucun dépôt Git à créer.
 
 Ces fichiers sont signés avec le reste du logiciel. Ils n'ont donc pas à passer par l'approbation des sources, qui
 reste entière pour les playbooks de l'utilisateur. Un playbook personnel et des applications fournies peuvent se
@@ -138,7 +138,7 @@ L'API reprend les contrôles de la console, comme décidé dans [plan-api.md](pl
 | Lot | Contenu | Dépend de |
 |---|---|---|
 | 1. Installations | Les trois applications et leur façade web, avec sauvegarde, restauration et mise à jour, essayées dans la CI. Sans paquet ni écran. | la nouvelle console |
-| 2. Moteur | Plusieurs applications par machine, inventaire créé par PXE Tools, description des réglages, suivi par étapes, paquet facultatif | 1 |
+| 2. Moteur | Plusieurs applications par machine, inventaire créé par TWT Deploy, description des réglages, suivi par étapes, paquet facultatif | 1 |
 | 3. API | Les routes ci-dessus, sur une machine installée ou un serveur existant | 2, et le lot 4 de [plan-api.md](plan-api.md) |
 | 4. Console | Étape « Applications » de l'assistant, liste sur la fiche de la machine | 2 |
 | 5. Autres systèmes | Ansible après Ubuntu, puis après les systèmes RPM | 2 |

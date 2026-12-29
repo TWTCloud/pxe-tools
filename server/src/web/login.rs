@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! The answers read by the sign-in screen of the React console, before any session. A password is
 //! checked by the same code as the form of `/login`.

@@ -32,7 +32,7 @@ type Echec = { genre: "vide" | "refuse" | "pause" | "occupe" | "muet" } | { genr
 
 const SOUS_LE_CHAMP: Partial<Record<Echec["genre"], string>> = {
   vide: "Saisissez le code affiché par le serveur.",
-  refuse: "Ce n’est pas le code actuel. Il change à chaque redémarrage de PXE Tools : relisez-le sur le serveur.",
+  refuse: "Ce n’est pas le code actuel. Il change à chaque redémarrage de TWT Deploy : relisez-le sur le serveur.",
   pause: "Cinq codes refusés de suite. Profitez de la pause pour relire le code sur le serveur.",
 };
 
@@ -84,8 +84,8 @@ export function Code({ duLien }: { duLien: string | undefined }) {
     >
       {echec?.genre === "muet" && <Banner role="alert" className="mb-5" variant="error" title="Le serveur ne répond pas" description="Votre code est encore ici. Vérifiez que le serveur est allumé et joignable, puis recommencez." />}
       {echec?.genre === "autre" && <Banner role="alert" className="mb-5" variant="error" title="Le code n’a pas pu être vérifié" description={echec.texte} />}
-      {acces?.updated_to && !duLien && !echec && <Banner className="mb-5" variant="secondary" icon={<CheckCircleIcon size={18} weight="fill" className="text-kumo-success" />} title={`PXE Tools ${acces.updated_to} est installé`} description="Le redémarrage a changé le code. Affichez le nouveau avec la commande ci-dessous." />}
-      {redemande && !acces?.updated_to && acces?.granted === false && !duLien && !echec && <Banner className="mb-5" title="Redonnez le code pour continuer" description="Par sécurité, il est redemandé au bout de 15 minutes et après un redémarrage de PXE Tools." />}
+      {acces?.updated_to && !duLien && !echec && <Banner className="mb-5" variant="secondary" icon={<CheckCircleIcon size={18} weight="fill" className="text-kumo-success" />} title={`TWT Deploy ${acces.updated_to} est installé`} description="Le redémarrage a changé le code. Affichez le nouveau avec la commande ci-dessous." />}
+      {redemande && !acces?.updated_to && acces?.granted === false && !duLien && !echec && <Banner className="mb-5" title="Redonnez le code pour continuer" description="Par sécurité, il est redemandé au bout de 15 minutes et après un redémarrage de TWT Deploy." />}
       <form noValidate onSubmit={envoyer}>
         <Input
           label="Code de configuration" size="lg" className="w-full font-mono text-lg tracking-[0.08em]" placeholder="0123-4567" value={code}

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Bounded image deletion and protected HTTP image paths."""
 from __future__ import annotations
 import json

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Stage a signed APT release candidate locally; does not publish or create keys.
 
 The package must be named pxe-tools, reviewed and suitable for release. This
@@ -33,6 +33,9 @@ def main() -> None:
     parser.add_argument('--approved-arm64-sha256', help='approved arm64 core SHA256')
     parser.add_argument('--ansible-package', type=Path, help='approved optional Ansible module')
     parser.add_argument('--approved-ansible-sha256', help='approved optional module SHA256')
+    parser.add_argument('--keyring-package', nargs=2, metavar=('DEB', 'SHA256'))
+    parser.add_argument('--transition-package', nargs=2, action='append', metavar=('DEB', 'SHA256'),
+                        help='approved transition package, in amd64, arm64, all order')
     parser.add_argument('--channel-manifest', type=Path, help='verified promoted Test channel manifest')
     parser.add_argument('--channel-changelogs', type=Path, help='two verified changelogs for the numbered version')
     args = parser.parse_args()
@@ -52,7 +55,9 @@ def main() -> None:
                   previous_primary_fingerprint=args.previous_primary_fingerprint,
                   previous_signing_fingerprint=args.previous_signing_fingerprint,
                   channel_manifest=args.channel_manifest, channel_changelogs=args.channel_changelogs,
-                  unsigned=args.unsigned)
+                  unsigned=args.unsigned,
+                  keyring_package=(Path(args.keyring_package[0]), args.keyring_package[1]) if args.keyring_package else None,
+                  transition_packages=tuple((Path(path), sha) for path, sha in args.transition_package or ()))
     print('Built local APT release candidate:', args.destination)
 
 

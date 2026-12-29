@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Install, upgrade and remove the package in a disposable systemd container,
 # AlmaLinux 10 unless a Fedora image is named. Needs Docker and two packages of increasing version.
 # Covers neither SELinux, firewalld nor any PXE boot.
@@ -52,16 +52,16 @@ echo '== Installation neuve'
 guest 'for _ in {1..10}; do if dnf -q makecache >/dev/null 2>&1; then break; fi; sleep 30; done'
 guest 'dnf -y -q install /var/tmp/old.rpm'
 # The Proxmox assistant is fetched at run time, so no file in the package reveals this library.
-guest 'rpm -q --requires pxe-tools | grep -qx libxcrypt-compat; test -e /usr/lib64/libcrypt.so.1'
+guest 'rpm -q --requires twt-deploy | grep -qx libxcrypt-compat; test -e /usr/lib64/libcrypt.so.1'
 guest "$administration"
 guest 'test "$(id -u www-data)" != 0; test -f /usr/lib/firewalld/services/pxe-tools.xml'
 echo '== Mise à niveau'
 guest 'dnf -y -q upgrade /var/tmp/new.rpm'
-guest '[[ "$(rpm -q --qf "%{VERSION}" pxe-tools)" == "0.0.1~ci2" ]]
+guest '[[ "$(rpm -q --qf "%{VERSION}" twt-deploy)" == "0.0.1~ci2" ]]
 grep -l "\"phase\": \"complete\"" /var/lib/pxe-tools-native/upgrade/*/result.json >/dev/null'
 guest "$administration"
 echo '== Suppression'
-guest 'dnf -y -q remove pxe-tools
+guest 'dnf -y -q remove twt-deploy
 if systemctl is-active --quiet pxe-tools-pxe-http.service; then exit 1; fi
 test ! -e /usr/lib/pxe-tools
 test ! -e /opt/pxe-tools

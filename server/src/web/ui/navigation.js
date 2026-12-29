@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 (() => {
 const root = document.documentElement;
@@ -1014,7 +1014,7 @@ if (location.hash === '#suppression-modele') {
     const changes = Array.from(packages).filter(row => update.available && update.candidates[row.dataset.updatePackage]);
     const primary = changes[0]?.dataset.updatePackage ?? 'pxe-tools';
     const isModule = primary === 'pxe-tools-ansible';
-    reviewTitle.textContent = isModule ? 'Mise à jour du module Ansible' : 'Mise à jour de PXE Tools';
+    reviewTitle.textContent = isModule ? 'Mise à jour du module Ansible' : 'Mise à jour de TWT Deploy';
     reviewInstalled.textContent = update.installed[primary] ?? '—';
     reviewCandidate.textContent = update.candidates[primary] ?? '—';
     reviewList.hidden = changes.length < 2;

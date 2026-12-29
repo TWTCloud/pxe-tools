@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """A real NFS client reads an ISO through the share, on the loopback interface.
 
 Needs root and a running kernel NFS server: meant for a disposable CI runner. The image and the

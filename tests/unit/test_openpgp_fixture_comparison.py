@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exercise public-only fixture exports captured from GnuPG 2.4.4."""
 import base64
 import importlib.util

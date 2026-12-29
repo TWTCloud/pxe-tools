@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the optional distribution Ansible through the real native worker."""
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 import json
 import os
 from pathlib import Path
@@ -84,7 +84,7 @@ def main():
         database.chmod(0o600)
         base=root/'base.deb';module=root/'module.deb'
         subprocess.run(['python3',str(ROOT/'tests/support/legacy-appliance/build-package.py'),str(base),'--version','0.1.0~beta1','--maintainer','PXE Tools <security@pxetools.com>'],check=True,stdout=subprocess.DEVNULL)
-        subprocess.run(['python3',str(ROOT/'packaging/native/build-local-ansible-package.py'),str(module),'--release','--version','0.1.0~beta1'],check=True,stdout=subprocess.DEVNULL)
+        subprocess.run(['python3',str(ROOT/'packaging/native/build-local-ansible-package.py'),str(module),'--legacy-fixture','--version','0.1.0~beta1'],check=True,stdout=subprocess.DEVNULL)
         base.chmod(0o644);module.chmod(0o644)
         test_fresh_database_mode(root)
         try:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """DNF channels: signed index, recovery, retention and promotion with fictitious packages."""
 import gzip
 import hashlib
@@ -64,11 +64,11 @@ class DnfChannels(unittest.TestCase):
             entries = ''
             for built, version in enumerate(versions, 1):
                 data = f'{version} {architecture}'.encode()
-                (base / f'Packages/pxe-tools-{sha256(data)}.rpm').write_bytes(data)
-                entries += (f'<package><name>pxe-tools</name><arch>{architecture}</arch>'
+                (base / f'Packages/twt-deploy-{sha256(data)}.rpm').write_bytes(data)
+                entries += (f'<package><name>twt-deploy</name><arch>{architecture}</arch>'
                             f'<version epoch="0" ver="{version}" rel="1.el10"/>'
                             f'<checksum type="sha256" pkgid="YES">{sha256(data)}</checksum><time build="{built}"/>'
-                            f'<location href="Packages/pxe-tools-{sha256(data)}.rpm"/></package>')
+                            f'<location href="Packages/twt-deploy-{sha256(data)}.rpm"/></package>')
             primary = gzip.compress(
                 f'<metadata xmlns="http://linux.duke.edu/metadata/common">{entries}</metadata>'.encode())
             (base / f'repodata/{sha256(primary)}-primary.xml.gz').write_bytes(primary)
@@ -171,10 +171,10 @@ class DnfChannels(unittest.TestCase):
             for refused in (snapshot, '4', '1'):
                 with self.subTest(refused), self.assertRaises(ValueError):
                     rpm.prepare(self.root / f'refused-{refused}', 'stable', refused, self.keys)
-        self.assertEqual(self.kept('promoted'), sorted(
-            f'{version} {architecture}' for version in '12' for architecture in rpm.ARCHITECTURES))
-        served = {path.name for path in channels['test'].rglob('*.rpm')}
-        self.assertLessEqual({path.name for path in (self.root / 'promoted/keep').iterdir()}, served)
+        self.assertEqual(self.kept('promoted'), sorted(f'1 {arch}' for arch in rpm.ARCHITECTURES))
+        promoted = {path.name: path.read_bytes() for path in (self.root / 'promoted/new').iterdir()}
+        self.assertEqual(promoted, {path.name: path.read_bytes() for path in channels['test'].rglob('*.rpm')
+                                    if path.read_text().startswith('2 ')})
 
     def test_each_deployment_keeps_the_channels_it_does_not_replace(self):
         empty = self.root / 'empty'
@@ -191,11 +191,12 @@ class DnfChannels(unittest.TestCase):
             rpm.stage(assets, {'test': candidate}, self.keys)
         self.assertEqual(len(rpm.verify(assets / 'rpm/el10/test', 'test', self.keys)), 6)
         self.assertEqual(len(rpm.verify(assets / 'rpm/el10/stable', 'stable', self.keys)), 2)
-        self.assertTrue((assets / 'rpm/RPM-GPG-KEY-pxe-tools').read_text()
+        self.assertTrue((assets / 'rpm/RPM-GPG-KEY-twt-deploy-test').read_text()
                         .startswith('-----BEGIN PGP PUBLIC KEY BLOCK-----'))
+        self.assertTrue((assets / 'rpm/RPM-GPG-KEY-twt-deploy-stable').is_file())
         settings = (assets / 'rpm/el10/pxe-tools-test.repo').read_text().splitlines()
         for line in ('[pxe-tools-test]', 'baseurl=https://packages.pxetools.com/rpm/el10/test/$basearch/',
-                     'gpgcheck=1', 'repo_gpgcheck=1', 'gpgkey=https://packages.pxetools.com/rpm/RPM-GPG-KEY-pxe-tools'):
+                     'gpgcheck=1', 'repo_gpgcheck=1', 'gpgkey=https://packages.pxetools.com/rpm/RPM-GPG-KEY-twt-deploy-test'):
             self.assertIn(line, settings)
 
     def test_source_comes_from_the_signed_apt_test_provenance(self):

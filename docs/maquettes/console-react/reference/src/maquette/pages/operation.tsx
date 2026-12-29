@@ -59,7 +59,7 @@ export function SuiviOperation({ appareil: a }: { appareil: Appareil }) {
         ouvert={cloture} fermer={() => setCloture(false)} titre="Clôturer le suivi ?" action="Clôturer le suivi" danger
         texte={o.issue === "attente"
           ? "L’effacement n’a pas commencé. Si vous clôturez, l’appareil ne sera pas effacé à son prochain démarrage."
-          : <>PXE Tools cessera d’attendre des nouvelles de l’appareil. <strong className="font-medium text-kumo-default">Cela n’arrête pas l’effacement</strong> : allez d’abord voir son écran.</>}
+          : <>TWT Deploy cessera d’attendre des nouvelles de l’appareil. <strong className="font-medium text-kumo-default">Cela n’arrête pas l’effacement</strong> : allez d’abord voir son écran.</>}
         surAction={() => { cloturerOperation(a.id); annoncer("Suivi clôturé", nom, "default"); }}
       />
       <FenetreAction demande={action} fermer={() => setAction(null)} />
@@ -94,10 +94,10 @@ function Maintenant({ a, o, relancer }: { a: Appareil; o: Operation; relancer: (
       texte: "Regardez le journal ci-dessous et l’état des disques avant de recommencer.",
       actions: <Button variant="primary" onClick={relancer}>{effacement ? "Reprogrammer l’effacement…" : "Reprogrammer le test…"}</Button>,
     },
-    annulee: { titre: "Test annulé", texte: "PXE Tools n’attend plus de signal de l’appareil. Le test s’arrête à son prochain contact." },
+    annulee: { titre: "Test annulé", texte: "TWT Deploy n’attend plus de signal de l’appareil. Le test s’arrête à son prochain contact." },
     cloturee: {
       titre: "Suivi clôturé",
-      texte: "PXE Tools ne sait pas comment l’effacement s’est terminé. Regardez l’écran de l’appareil, puis corrigez son état dans ses réglages.",
+      texte: "TWT Deploy ne sait pas comment l’effacement s’est terminé. Regardez l’écran de l’appareil, puis corrigez son état dans ses réglages.",
       actions: <LinkButton href={lien(`/appareils/${a.id}/reglages`)} variant="secondary">Corriger son état</LinkButton>,
     },
   };

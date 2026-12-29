@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // La dernière configuration Debian d’un appareil, reprise sans rien ressaisir.
 

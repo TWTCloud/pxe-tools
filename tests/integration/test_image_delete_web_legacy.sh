@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 set -euo pipefail
 [[ -f /.dockerenv && "$(id -u)" = "$(id -u www-data)" && ! -e /etc/pxe-tools/db.conf ]] || {
   echo 'A disposable container running as www-data is required.' >&2; exit 1;

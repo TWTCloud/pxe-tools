@@ -28,7 +28,7 @@ class ResidualPurge(unittest.TestCase):
         self.source = self.root / m.RESIDUAL_SOURCE.lstrip('/')
         self.key = self.root / m.RESIDUAL_KEY.lstrip('/')
         self.source.write_bytes(b'Types: deb\nURIs: https://packages.pxetools.com/apt\nSuites: stable\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/pxe-tools-archive-keyring.gpg\n')
-        shutil.copyfile(ROOT / 'packaging/ci/pxe-tools-public.gpg', self.key)
+        shutil.copyfile(ROOT / 'packaging/ci/keys/stable/archive.gpg', self.key)
         self.source.chmod(0o644)
         self.key.chmod(0o644)
         self.config = {'SOURCE': '/etc/apt/sources.list', 'PARTS': '/etc/apt/sources.list.d/', 'TRUSTED': '/etc/apt/trusted.gpg', 'TRUSTEDPARTS': '/etc/apt/trusted.gpg.d/', 'ROOT': ''}
@@ -173,7 +173,7 @@ class ResidualPurge(unittest.TestCase):
 
         def runner(command, **kwargs):
             if command[0] == 'dpkg-query':
-                return SimpleNamespace(returncode=0, stdout='dpkg\tinstalled\tok\n')
+                return SimpleNamespace(returncode=0, stdout='dpkg\tinstalled\tok\t1.0\tadmin\t\n')
             state = self.docker_state if command[-1] == 'docker.service' else 'inactive'
             return SimpleNamespace(returncode=0, stdout=state)
 

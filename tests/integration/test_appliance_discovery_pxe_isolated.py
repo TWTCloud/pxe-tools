@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """BIOS Discovery through the appliance on a closed virtual bridge.
 
 No guest disk is attached. A fixture mirror exposes authenticated Debian files
@@ -232,11 +232,11 @@ def main():
             wait_for(lambda:(root/'discovery-screen.ppm').is_file(),10,'guest screen capture')
             ocr=docker('run','--rm','--network','none','--mount',f'type=bind,src={root},dst=/fixture-data,readonly',
                        '--entrypoint','tesseract',image,'/fixture-data/discovery-screen.ppm','stdout','--psm','6')
-            if 'PXE Tools' not in ocr.stdout:
+            if 'TWT Deploy' not in ocr.stdout:
                 visible=re.sub(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])','[IPv4]',ocr.stdout)
                 print('Guest screen OCR:\n'+visible[-1200:],flush=True)
-                raise RuntimeError('PXE Tools heading not detected on the actual guest screen')
-            print('OK unknown BIOS client reached actual Discovery, sent inventory and displayed PXE Tools',flush=True)
+                raise RuntimeError('TWT Deploy heading not detected on the actual guest screen')
+            print('OK unknown BIOS client reached actual Discovery, sent inventory and displayed TWT Deploy',flush=True)
             print('No guest disks were attached; application, DHCP and client used isolated namespaces.',flush=True)
         except Exception:
             for name, args in ((app, ('logs','--tail','35',app)),

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Inactive until the RPM_CHANNEL repository variable is "true", and then only
 # started by hand. Activation: docs/plan-serveur-rpm.md.
 name: Publish DNF channel
@@ -22,7 +22,7 @@ permissions:
 jobs:
   plan:
     if: >-
-      github.repository == 'TWTCloud/pxe-tools' && github.ref == 'refs/heads/main' &&
+      github.repository == 'TWTCloud/twt-deploy' && github.ref == 'refs/heads/main' &&
       github.ref_protected && vars.RPM_CHANNEL == 'true' &&
       github.actor == 'williamboglietti' && github.triggering_actor == 'williamboglietti'
     runs-on: ubuntu-24.04
@@ -82,9 +82,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 packaging/ci/rpm_channel.py prepare "$RUNNER_TEMP/rpm" "$CHANNEL" "$VERSION"
-          mkdir "$RUNNER_TEMP/rpm/new"
           if [[ "$CHANNEL" == test ]]; then
-            cp -- "$RUNNER_TEMP/built/pxe-tools-$VERSION."{x86_64,aarch64}.rpm "$RUNNER_TEMP/rpm/new/"
+            cp -- "$RUNNER_TEMP/built/twt-deploy-$VERSION."{x86_64,aarch64}.rpm "$RUNNER_TEMP/rpm/new/"
           fi
           python3 packaging/ci/apt_channel_publish.py recover-stable "$RUNNER_TEMP/apt-stable"
           python3 packaging/ci/apt_channel_publish.py recover-test "$RUNNER_TEMP/apt-test"
@@ -96,16 +95,17 @@ jobs:
         run: docker build --tag pxe-rpm-repository -f packaging/rpm/repository.Dockerfile packaging/rpm
       - name: Sign in the protected environment, without network
         env:
-          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
-          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+          APT_SIGNING_KEY: ${{ inputs.channel == 'stable' && secrets.APT_SIGNING_KEY || '' }}
+          APT_TEST_SIGNING_KEY: ${{ inputs.channel == 'test' && secrets.APT_TEST_SIGNING_KEY || '' }}
+          APT_SIGNING_PASSPHRASE: ${{ inputs.channel == 'stable' && secrets.APT_SIGNING_PASSPHRASE || '' }}
+          APT_TEST_SIGNING_PASSPHRASE: ${{ inputs.channel == 'test' && secrets.APT_TEST_SIGNING_PASSPHRASE || '' }}
         run: |
           docker run --rm --network none --user "$(id -u):$(id -g)" \
-            -e APT_SIGNING_KEY -e APT_SIGNING_PASSPHRASE -e PYTHONDONTWRITEBYTECODE=1 \
+            -e APT_SIGNING_KEY -e APT_SIGNING_PASSPHRASE \
+            -e APT_TEST_SIGNING_KEY -e APT_TEST_SIGNING_PASSPHRASE -e PYTHONDONTWRITEBYTECODE=1 \
             -v "$GITHUB_WORKSPACE:/source:ro" -v "$RUNNER_TEMP/rpm:/work" pxe-rpm-repository \
             python3 /source/packaging/rpm/build-repository.py /work/signed --channel "$CHANNEL" \
-            --sign /work/new --keep /work/keep \
-            --primary-fingerprint 17410C3B457E574257281551CFC35C536A61C3CF \
-            --signing-fingerprint A807812C7D83085301C630CD1DC963B9AF9C6908
+            --sign /work/new --keep /work/keep
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version

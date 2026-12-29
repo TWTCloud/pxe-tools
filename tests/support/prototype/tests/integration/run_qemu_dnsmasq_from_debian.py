@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Fetch verified Debian inputs and exercise dnsmasq between isolated QEMU VMs.
 
 Requires an independently authenticated Debian archive keyring. Downloads and

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Run real Ansible from a persistent volume in the existing worker container.
 
 The wheelhouse is prepared separately for this disposable test. The worker and

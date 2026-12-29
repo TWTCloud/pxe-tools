@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Acquire authenticated Debian PXE firmware and matching GRUB modules.
 
 This uses an isolated temporary APT state and never installs a Debian package or

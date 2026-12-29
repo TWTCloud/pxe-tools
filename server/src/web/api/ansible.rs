@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! Ansible et les serveurs distants par l’API. Le moteur est celui de la commande
 //! `pxe-tools remote` et de la fiche d’un appareil. L’API y ajoute deux exigences : une approbation

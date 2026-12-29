@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
-"""Bind a published .deb to an approved version, tag, source and build run."""
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Verify a historical release from before the package exchange."""
 import argparse
 import hashlib
 import json

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Service settings and the signing key are kept in directories reserved for root."""
 import importlib.util
 import os

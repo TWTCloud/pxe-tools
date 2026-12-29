@@ -143,8 +143,8 @@ function Module({ r, secret, surSecret }: { r: ReglagesAnsible; secret: string |
       <Depliable titre="Redéploiement automatique (facultatif)" ouvertAuDepart={r.webhook.enabled || r.webhook.secret_saved || secret !== undefined}>
         <Checkbox label="Activer les redéploiements automatiques" checked={s.webhook_enabled} onCheckedChange={(v) => changer({ webhook_enabled: Boolean(v) })} />
         {refus.webhook_enabled && <p role="alert" className="m-0 text-base text-kumo-danger">{refus.webhook_enabled}</p>}
-        <p className={note}>Dans les réglages du dépôt GitHub, ajoutez un webhook pour les envois. Son adresse est celle de PXE Tools suivie de <span className="donnee">{r.webhook.path}</span>.</p>
-        <SensitiveInput label="Secret de signature (facultatif)" value={s.webhook_secret} onValueChange={(webhook_secret) => changer({ webhook_secret })} autoComplete="new-password" {...(refus.webhook_secret ? enErreur(refus.webhook_secret) : { description: r.webhook.secret_saved ? "Un secret est enregistré. Laissez vide pour le garder." : "La même valeur dans GitHub et dans PXE Tools." })} />
+        <p className={note}>Dans les réglages du dépôt GitHub, ajoutez un webhook pour les envois. Son adresse est celle de TWT Deploy suivie de <span className="donnee">{r.webhook.path}</span>.</p>
+        <SensitiveInput label="Secret de signature (facultatif)" value={s.webhook_secret} onValueChange={(webhook_secret) => changer({ webhook_secret })} autoComplete="new-password" {...(refus.webhook_secret ? enErreur(refus.webhook_secret) : { description: r.webhook.secret_saved ? "Un secret est enregistré. Laissez vide pour le garder." : "La même valeur dans GitHub et dans TWT Deploy." })} />
         {r.webhook.secret_saved && <Checkbox label="Supprimer le secret enregistré" checked={s.webhook_secret_clear} onCheckedChange={(v) => changer({ webhook_secret_clear: Boolean(v) })} />}
         {secret && <p className={texte} role="status">Nouveau secret, affiché cette seule fois : <Copiable valeur={secret} /></p>}
         <Button size="sm" variant="secondary" className="self-start" disabled={envoi} onClick={generer}>Générer un secret</Button>

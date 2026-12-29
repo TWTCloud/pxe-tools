@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Test the development .deb on an isolated, disposable Debian cloud VM.
 
 The supplied cloud image is checksum-checked, but its provenance depends on

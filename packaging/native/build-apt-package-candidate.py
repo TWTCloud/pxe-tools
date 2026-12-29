@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
-"""Build an unpublished pxe-tools package from the local source.
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Build an unpublished twt-deploy package from the local source.
 
 This command does not publish the result or establish its provenance.
 """
@@ -26,11 +26,11 @@ def main() -> None:
         raise RuntimeError('native package builder unavailable')
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
-    builder.build(args.destination, args.version, package_name='pxe-tools',
+    builder.build(args.destination, args.version, package_name='twt-deploy',
                   architecture=args.architecture, maintainer=args.maintainer,
                   rust_binary=args.rust_binary, rust_guided=True,
                   rust_notices=args.rust_notices, windows_helper=args.windows_helper)
-    print('Built unpublished PXE Tools package:', args.destination)
+    print('Built unpublished TWT Deploy package:', args.destination)
 
 
 if __name__ == '__main__':

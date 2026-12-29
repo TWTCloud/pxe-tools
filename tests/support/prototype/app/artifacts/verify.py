@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Verify a local artifact against a signed SHA256SUMS file.
 
 The caller supplies an independently trusted public keyring. This module does

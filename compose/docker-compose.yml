@@ -1,4 +1,4 @@
-# PXE Tools : appliance unique (interface, worker et services PXE).
+# TWT Deploy : appliance unique (interface, worker et services PXE).
 # Choisir explicitement une image locale avant le démarrage. Le réseau hôte
 # donne accès aux interfaces et ports de la machine ; l’administrateur doit
 # choisir et confirmer la configuration réseau avant d’activer le proxy DHCP.

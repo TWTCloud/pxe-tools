@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Ajoute à un noyau la signature Secure Boot de ce serveur, sans effet s’il la porte déjà.
 set -euo pipefail
 

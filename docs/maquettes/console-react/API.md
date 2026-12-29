@@ -213,7 +213,7 @@ Traités par la tâche M1 le 22 décembre 2026. Sauf mention contraire, **le tex
     - Fait. Onglet Disques : « estimés d’après le relevé SMART et les partitions ».
 10. [x] « Démarrage sur son disque » est sans effet sur un appareil prêt, en échec ou pas encore inventorié.
     - Fait. Mention « Sans effet pour l’instant » sur la fiche.
-11. [x] « Redémarrez le serveur PXE Tools » quand le traitement est arrêté : le service est `pxe-tools-worker`.
+11. [x] « Redémarrez le serveur TWT Deploy » quand le traitement est arrêté : le service est `pxe-tools-worker`.
     - Fait. Accueil et réglages nomment `pxe-tools-worker`.
 
 ### Installation
@@ -271,9 +271,9 @@ Traités par la tâche M1 le 22 décembre 2026. Sauf mention contraire, **le tex
     - Fait. Champs ajoutés, confirmation, redémarrage de la console annoncé.
 27. [x] « DNS » de la découverte : il ne fait que préremplir les adresses fixes.
     - Fait. Champ renommé « DNS proposé pour les adresses fixes ».
-28. [x] Mises à jour : installation de PXE Tools à dessiner ; pas d'installation des paquets système ; redémarrage
+28. [x] Mises à jour : installation de TWT Deploy à dessiner ; pas d'installation des paquets système ; redémarrage
     seulement s'il est requis et qu'aucune opération PXE n'est en cours.
-    - Fait. Plus de bouton pour les paquets ni de redémarrage permanent. → M2 : installation de PXE Tools et redémarrage quand il est requis.
+    - Fait. Plus de bouton pour les paquets ni de redémarrage permanent. → M2 : installation de TWT Deploy et redémarrage quand il est requis.
 29. [x] Aucune sonde « réponse aux appareils » (TFTP, dnsmasq).
     - Fait. Lignes retirées des services, annonce proxy DHCP comprise.
 30. [x] Certificat et clé séparés, ACME complet ; le changement de port est un essai à confirmer.

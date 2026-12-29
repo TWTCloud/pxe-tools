@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Runs inside build.Dockerfile, at the repository root, once console/dist is built.
 # Usage: build.sh OUTPUT_DIRECTORY VERSION...
 # PXE_WINDOWS_HELPER may name the compiled WinPE helper to include.
@@ -20,7 +20,7 @@ esac
 helper=()
 if [[ -n "${PXE_WINDOWS_HELPER:-}" ]]; then helper=(--windows-helper "$PXE_WINDOWS_HELPER"); fi
 for version; do
-    python3 packaging/rpm/build-package.py "$output/pxe-tools-$version.$(uname -m).rpm" \
+    python3 packaging/rpm/build-package.py "$output/twt-deploy-$version.$(uname -m).rpm" \
         --version "$version" --architecture "$architecture" --rust-binary "$binary" \
         --rust-notices /tmp/rust-notices "${helper[@]}"
 done

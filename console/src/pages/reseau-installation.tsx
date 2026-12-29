@@ -28,7 +28,7 @@ export function ReseauDeLInstallation({ cartes, dns, parCarte, champs, changer }
           <Select label="Carte principale du serveur installé" className="w-full" value={champs.network_primary ?? cleDe(demarrage.mac)}
             onValueChange={(v) => changer({ cartes: { ...champs, network_primary: String(v) } })}
             items={Object.fromEntries(cartes.map((c) => [cleDe(c.mac), libelle(c)]))}
-            description="Elle porte la route par défaut. L’installation passe toujours par la carte de démarrage PXE : laissez celle-ci en DHCP si la principale ne joint pas PXE Tools." />
+            description="Elle porte la route par défaut. L’installation passe toujours par la carte de démarrage PXE : laissez celle-ci en DHCP si la principale ne joint pas TWT Deploy." />
           {cartes.map((c) => <ReglagesDUneCarte key={c.mac} carte={c} dns={dns} champs={champs} changer={changer} />)}
         </>
       )}

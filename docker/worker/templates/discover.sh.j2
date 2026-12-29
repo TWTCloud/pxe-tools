@@ -1322,14 +1322,12 @@ render_status() {
         # Centré sur 100 colonnes : MARGIN recentre ensuite pour les autres largeurs.
         if [ "$B_COLS" -ge 27 ]; then
             printf '%36s%s\n' '' '+-------------------------+'
-            printf '%36s%s\n' '' '|        PXE Tools        |'
+            printf '%36s%s\n' '' '|       TWT Deploy        |'
             printf '%36s%s\n' '' '+-------------------------+'
-        elif [ "$B_COLS" -ge 9 ]; then
-            printf '%45s%s\n' '' 'PXE Tools'
-        elif [ "$B_COLS" -ge 3 ]; then
-            printf '%s\n' 'PXE'
+        elif [ "$B_COLS" -ge 10 ]; then
+            printf '%45s%s\n' '' 'TWT Deploy'
         else
-            printf '%s\n' 'P'
+            printf '\n'
         fi
         gap; gap
         echo "                  ================================================================"

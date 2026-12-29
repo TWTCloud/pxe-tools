@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** La connexion par mot de passe. L’annuaire n’existe pas sur le serveur d’essai : ses options sont remplacées. */
 import { expect, testNeuf, type Page } from "./outils/essai.ts";
 import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";

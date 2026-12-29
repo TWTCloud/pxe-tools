@@ -13,7 +13,7 @@ $errorMsg = match ($error) {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Connexion · PXE Tools</title>
+<title>Connexion · TWT Deploy</title>
 <!-- Applique le choix d'apparence avant la feuille de style. -->
 <script src="/theme-init.js?v=<?= @filemtime(__DIR__ . '/../../../public/theme-init.js') ?: time() ?>"></script>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -25,7 +25,7 @@ $errorMsg = match ($error) {
 <main class="flex items-center justify-center px-4" style="min-height: 100vh;">
   <div class="card w-full" style="max-width: 28rem;">
     <header class="mb-6">
-      <h1 class="text-2xl font-semibold tracking-tight m-0">PXE Tools <?= View::appVersionBadge() ?></h1>
+      <h1 class="text-2xl font-semibold tracking-tight m-0">TWT Deploy <?= View::appVersionBadge() ?></h1>
       <p class="text-sm mt-1" style="color: var(--color-text-secondary);">Connexion administrateur</p>
     </header>
 

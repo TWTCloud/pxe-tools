@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Ansible reaches a Windows Server through the SSH it opened, trusting only the host key it reported."""
 import base64
 from contextlib import contextmanager

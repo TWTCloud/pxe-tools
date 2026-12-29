@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Run the actual selected-bundle manager in an isolated disposable Debian VM.
 
 Debian executables and packages are verified against the supplied archive

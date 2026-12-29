@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 // =============================================================================
-// Front controller — PXE Tools admin (PHP + HTMX + SQLite)
+// Front controller — TWT Deploy admin (PHP + HTMX + SQLite)
 // =============================================================================
 
 // Autoload PSR-4 minimal pour Admin\

@@ -1,10 +1,10 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** L’usage, puis le réseau : rien n’est appliqué ici, seulement gardé pour la dernière étape. */
 import { expect, testNeuf, type Page } from "./outils/essai.ts";
 import { ouvrirEntree, parcourirAuClavier, verifierOuverture } from "./outils/controles.ts";
 import { ETH0, ETH1, brancher, creerCompte } from "./outils/premier-demarrage.ts";
 
-const USAGE = "Que voulez-vous faire avec PXE Tools ?";
+const USAGE = "Que voulez-vous faire avec TWT Deploy ?";
 const RESEAU = "Qui donne les adresses sur votre réseau ?";
 const ADRESSE_RESEAU = "/init/network?usage=reseau";
 
@@ -73,7 +73,7 @@ test("une reprise redemande l’usage avant le réseau", async ({ compte }) => {
 test("avec la box, une seule prise suffit et les limites partent si on les remplit", async ({ compte }) => {
   await brancher(compte, [ETH0]);
   await ouvrirEntree(compte, ADRESSE_RESEAU, RESEAU);
-  await expect(compte.getByText("PXE Tools répondra sur la prise eth0, adresse 192.0.2.10.")).toBeVisible();
+  await expect(compte.getByText("TWT Deploy répondra sur la prise eth0, adresse 192.0.2.10.")).toBeVisible();
   await compte.getByRole("button", { name: "Limiter à une partie du réseau" }).click();
   await compte.getByLabel("Adresses acceptées").fill("tout");
   await continuer(compte).click();
@@ -99,10 +99,10 @@ test("plusieurs prises : il faut choisir", async ({ compte }) => {
   expect(recu.demande).toMatchObject({ role: "external", networks: ["eth1|198.51.100.10"] });
 });
 
-test("PXE Tools donne les adresses : plage, avertissement et accord", async ({ compte }) => {
+test("TWT Deploy donne les adresses : plage, avertissement et accord", async ({ compte }) => {
   await brancher(compte, [ETH0]);
   await ouvrirEntree(compte, ADRESSE_RESEAU, RESEAU);
-  await compte.getByRole("radio", { name: /^PXE Tools/ }).check();
+  await compte.getByRole("radio", { name: /^TWT Deploy/ }).check();
   await expect(compte.getByText("Deux serveurs DHCP sur le même réseau provoquent des coupures.")).toBeVisible();
   await compte.getByLabel("Première adresse à donner").fill("192.0.2.100");
   await compte.getByLabel("Dernière adresse à donner").fill("192.0.2.50");
@@ -117,10 +117,10 @@ test("PXE Tools donne les adresses : plage, avertissement et accord", async ({ c
   expect(recu.demande).toMatchObject({ role: "server", dhcp: { first: "192.0.2.100", last: "192.0.2.200", gateway: "", dns: "", confirm: true } });
 });
 
-test("sans adresse fixe, PXE Tools ne peut pas donner les adresses", async ({ compte }) => {
+test("sans adresse fixe, TWT Deploy ne peut pas donner les adresses", async ({ compte }) => {
   await brancher(compte, [{ ...ETH0, fixed: false }]);
   await ouvrirEntree(compte, ADRESSE_RESEAU, RESEAU);
-  await compte.getByRole("radio", { name: /^PXE Tools/ }).check();
+  await compte.getByRole("radio", { name: /^TWT Deploy/ }).check();
   await expect(compte.getByText("Donnez d’abord une adresse fixe à ce serveur")).toBeVisible();
   await expect(compte.getByLabel("Première adresse à donner")).toBeHidden();
   await continuer(compte).click();
@@ -135,14 +135,14 @@ test("une prise débranchée se dit, et la nouvelle s’affiche", async ({ compt
   // Le vrai serveur refuse : cette prise n’existe pas sur la machine d’essai.
   await continuer(compte).click();
   await expect(compte.getByRole("alert")).toContainText("Vérifiez la prise réseau");
-  await expect(compte.getByText("PXE Tools répondra sur la prise eth1, adresse 198.51.100.10.")).toBeVisible();
+  await expect(compte.getByText("TWT Deploy répondra sur la prise eth1, adresse 198.51.100.10.")).toBeVisible();
 });
 
 test("un serveur muet garde les réponses", async ({ compte, surveillance }) => {
   surveillance.tolerer(/Failed to load resource|ERR_FAILED|NetworkError|due to access control checks/);
   await brancher(compte, [ETH0]);
   await ouvrirEntree(compte, ADRESSE_RESEAU, RESEAU);
-  await compte.getByRole("radio", { name: /^PXE Tools/ }).check();
+  await compte.getByRole("radio", { name: /^TWT Deploy/ }).check();
   await compte.getByLabel("Première adresse à donner").fill("192.0.2.100");
   await compte.getByLabel("Dernière adresse à donner").fill("192.0.2.200");
   await compte.getByRole("checkbox", { name: /^Je confirme/ }).check();

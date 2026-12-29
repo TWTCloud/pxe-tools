@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::schedule::{catalog_blocked, AUTO_CATALOG};
 use crate::{alpine::Service, connect};

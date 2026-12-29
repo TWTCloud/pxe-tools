@@ -1,5 +1,5 @@
 <?php
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 declare(strict_types=1);
 
 use Admin\Db;
@@ -8,7 +8,7 @@ use Admin\Models\ActionCheckpoints;
 date_default_timezone_set('UTC');
 $source = getenv('PXE_BENCH_APP');
 if ($source === false || !is_dir($source . '/src')) {
-    throw new RuntimeException('Checkout PXE Tools requis.');
+    throw new RuntimeException('Checkout TWT Deploy requis.');
 }
 
 if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === '--catalog') {

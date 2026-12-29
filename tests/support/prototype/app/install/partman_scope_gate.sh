@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Experimental, fail-closed check at a partman commit.d invocation. This does
 # not authenticate the booted code or cover writes performed outside partman.
 set -e

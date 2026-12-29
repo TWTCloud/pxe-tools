@@ -1,4 +1,4 @@
--- Schema initial — PXE Tools admin DB (MySQL / MariaDB)
+-- Schema initial — TWT Deploy admin DB (MySQL / MariaDB)
 -- Idempotent : utilisable en CREATE TABLE IF NOT EXISTS via wrapper au déploiement.
 -- Pendant de app/db/schema.sqlite.sql. Conserve les mêmes noms de colonnes et
 -- contraintes ; les divergences (AUTO_INCREMENT, COLLATE, ENGINE, triggers

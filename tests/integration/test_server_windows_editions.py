@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the Windows and Linux installer menus in an isolated network namespace.
 
 Run as root with an executable /run, as .github/workflows/installer-menus-ci.yml sets it up.
@@ -1576,7 +1576,7 @@ def check_startup_update(binary, root, tls, env):
         try:
             for _ in range(60):
                 try:
-                    assert 'Bienvenue dans PXE Tools'.encode() in request('/init/welcome', **secure)[2]
+                    assert 'Bienvenue dans TWT Deploy'.encode() in request('/init/welcome', **secure)[2]
                     break
                 except OSError:
                     time.sleep(.2)
@@ -1585,7 +1585,7 @@ def check_startup_update(binary, root, tls, env):
             for _ in range(60):
                 try:
                     status, _, page = request(endpoint, **secure)
-                    if status == 200 and b'ghcr.io/twtcloud/pxe-tools:v0.1.0-beta57' in page:
+                    if status == 200 and b'ghcr.io/twtcloud/twt-deploy:v0.1.0-beta57' in page:
                         break
                 except OSError:
                     pass
@@ -1672,7 +1672,7 @@ def check_lan(binary, root, tls, env):
                 assert f"script-src 'sha256-{digest}'" in policy.split('; ')
 
             css_path, welcome = wizard_page('/init/welcome', None)
-            assert 'Bienvenue dans PXE Tools'.encode() in welcome
+            assert 'Bienvenue dans TWT Deploy'.encode() in welcome
             assert b'href="/init/code" data-setup-next' in welcome and b'name="code"' not in welcome
             assert request('/init/db', **secure)[:2] == (302, '/init/admin')
             assert request('/init/admin', **secure)[:2] == (302, '/init/code')
@@ -1730,7 +1730,7 @@ def check_lan(binary, root, tls, env):
             assert 'Configurer le démarrage réseau'.encode() in network_page
             assert b'name="role" value="proxy" checked' in network_page
             assert 'Garder mon DHCP et ajouter le démarrage PXE'.encode() in network_page
-            assert 'Confier le DHCP et le démarrage PXE à PXE Tools'.encode() in network_page
+            assert 'Confier le DHCP et le démarrage PXE à TWT Deploy'.encode() in network_page
             assert 'Réseau des appareils à démarrer'.encode() in network_page
             assert all(f'name="{field}"'.encode() not in network_page
                        for field in ('pxe_ip', 'pxe_subnet', 'dhcp_proxy_cidr'))

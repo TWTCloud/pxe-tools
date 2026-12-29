@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Install the package on a throwaway Enterprise Linux 10 or Fedora machine with
 # its own kernel, serve DHCP, TFTP and HTTP on an isolated veth, and accept no SELinux
 # denial. A container cannot prove this. Never run it on a machine in use.
@@ -9,7 +9,7 @@ package=$(realpath "${1:?package}")
 client_probe=$(realpath "${2:?tests/integration/fixtures/dhcp_client.py}")
 newer=${3:+$(realpath "$3")}
 [[ $(id -u) == 0 && $(getenforce) == Enforcing ]] || { echo 'Root et SELinux enforcing requis.' >&2; exit 1; }
-if rpm -q pxe-tools >/dev/null || [[ -e /var/lib/pxe-tools || -e /etc/pxe-tools ]]; then
+if rpm -q twt-deploy >/dev/null || [[ -e /var/lib/pxe-tools || -e /etc/pxe-tools ]]; then
     echo 'Machine déjà utilisée : essai refusé.' >&2
     exit 1
 fi

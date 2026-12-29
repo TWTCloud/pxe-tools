@@ -1,4 +1,4 @@
-# Audit de l'interface de la console PXE Tools — 17 décembre 2026
+# Audit de l'interface de la console TWT Deploy — 17 décembre 2026
 
 Captures : non versionnées (224 PNG, données fictives uniquement). La méthode du §1 permet de les régénérer ; les noms de fichiers cités en « Preuve » sont ceux de cette série.
 Nommage : `NN-écran-largeur-thème.png` (`1440` ou `390`, `clair` ou `sombre`).

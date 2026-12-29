@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 pub(super) mod components;
 
@@ -118,7 +118,7 @@ const ENVELOPE: &str = "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6
 
 fn brand() -> String {
     format!(
-        r#"<span class="brand"><img src="{MARK}" width="32" height="32" alt=""><span class="brand-name">PXE Tools</span></span>"#
+        r#"<span class="brand"><img src="{MARK}" width="32" height="32" alt=""><span class="brand-name">TWT Deploy</span></span>"#
     )
 }
 
@@ -184,7 +184,7 @@ pub(super) enum SetupCodeHelp {
 pub(super) fn wizard_welcome(update: &str) -> Reply {
     wizard_document(
         None,
-        "Bienvenue dans PXE Tools",
+        "Bienvenue dans TWT Deploy",
         &format!(
             r#"<p class="wizard-intro">Après le code de configuration, créez votre compte, choisissez le mode de démarrage réseau et réglez les options de stockage et d’intégration. Vous vérifierez l’ensemble avant de l’appliquer.</p>{update}"#,
         ),
@@ -199,10 +199,10 @@ pub(super) fn wizard_with_setup_code(
     status: StatusCode,
 ) -> Reply {
     let (command, terminal) = match help {
-        SetupCodeHelp::Host => ("sudo pxe-tools setup", "sur le serveur PXE Tools"),
+        SetupCodeHelp::Host => ("sudo pxe-tools setup", "sur le serveur TWT Deploy"),
         SetupCodeHelp::Container => (
             "cat /run/pxe-tools-guided/setup-code",
-            "dans le conteneur PXE Tools",
+            "dans le conteneur TWT Deploy",
         ),
     };
     let content = format!(
@@ -266,7 +266,8 @@ pub(super) fn wizard_reset_failed(setup_available: bool) -> Reply {
     )
 }
 
-const CREDIT: &str = r#"<footer class="credit"><a href="https://www.twtcloud.com" target="_blank" rel="noopener noreferrer">Propulsé par TWT Cloud</a></footer>"#;
+// LICENSE_ADDITIONAL_TERMS asks to keep this line.
+const CREDIT: &str = r#"<a href="https://www.twtcloud.com" target="_blank" rel="noopener noreferrer">Propulsé par TWT Cloud</a>"#;
 
 fn wizard_document(
     step: Option<WizardStep>,
@@ -324,7 +325,7 @@ fn wizard_document(
     escape(&mut layout, title);
     layout.push_str("</h1>");
     layout.push_str(content);
-    write!(layout, "</section></main>{CREDIT}").expect("write to String");
+    write!(layout, "</section></main><footer class=\"credit\">{CREDIT}</footer>").expect("write to String");
     document("wizard", title, &layout, status, script, "")
 }
 
@@ -928,17 +929,17 @@ fn console(
         .map(|&(_, name, item, _)| (name, item))
         .chain(SETTINGS_LINKS.iter().map(|&(_, name, item)| (name, item)))
         .find_map(|(name, item)| (item == section).then_some(name))
-        .unwrap_or("PXE Tools");
+        .unwrap_or("TWT Deploy");
     let mut layout = format!(
         r##"<a class="skip-link" href="#main">Aller au contenu</a>
 <div class="workspace"><aside class="sidebar" data-sidebar>
-<a class="brand-link" href="{home}" aria-label="PXE Tools">{brand}</a>
+<a class="brand-link" href="{home}" aria-label="TWT Deploy">{brand}</a>
 <nav class="rail" id="desktop-navigation" aria-label="Navigation principale">{navigation}</nav>
 <footer class="sidebar-footer">{profile}<button type="button" class="button button--quiet sidebar-toggle" data-sidebar-toggle aria-label="Replier le panneau" title="Replier le panneau" aria-controls="desktop-navigation" aria-expanded="true">{}<span>Replier le panneau</span></button></footer>
 </aside><div class="console-body">
 <header class="masthead"><button type="button" class="button button--quiet mobile-toggle" aria-label="Ouvrir le menu de navigation" aria-haspopup="dialog" aria-controls="mobile-navigation" aria-expanded="false">{}</button>
 <span class="masthead-label">{section_title}</span><div class="masthead-actions">{notices}</div></header>
-<dialog id="mobile-navigation" class="mobile-drawer" aria-label="Navigation PXE Tools">
+<dialog id="mobile-navigation" class="mobile-drawer" aria-label="Navigation TWT Deploy">
 <div class="drawer-body"><div class="drawer-header"><a class="brand-link" href="{home}">{brand}</a><form method="dialog"><button type="submit" class="button button--quiet drawer-close" aria-label="Fermer le menu" autofocus>{}</button></form></div>
 <nav class="rail" aria-label="Navigation principale">{navigation}</nav>{drawer_profile}</div></dialog>
 <main id="main" class="console-main" tabindex="-1">"##,
@@ -951,7 +952,12 @@ fn console(
         Heading::Shared(header) => header.render(&mut layout),
     }
     layout.push_str(content);
-    write!(layout, "</main>{CREDIT}</div></div>").expect("write to String");
+    write!(
+        layout,
+        r#"</main><footer class="credit">{CREDIT} · <a href="{}" target="_blank" rel="noopener noreferrer">Code source</a></footer></div></div>"#,
+        super::updates::source()
+    )
+    .expect("write to String");
     layout.push_str(&search);
     document(
         "console",
@@ -989,7 +995,7 @@ fn guest_layout(title: &str, content: &str) -> String {
     escape(&mut layout, title);
     layout.push_str("</h1>");
     layout.push_str(content);
-    write!(layout, "</div></main>{CREDIT}</div>").expect("write to String");
+    write!(layout, "</div></main><footer class=\"credit\">{CREDIT}</footer></div>").expect("write to String");
     layout
 }
 
@@ -1017,7 +1023,7 @@ fn document(
         .unwrap_or_default();
     write!(
         html,
-        r#" · PXE Tools</title>{head}<meta name="color-scheme" content="light dark"><script>{source}</script>
+        r#" · TWT Deploy</title>{head}<meta name="color-scheme" content="light dark"><script>{source}</script>
 <link rel="icon" type="image/svg+xml" href="{MARK}">
 <link rel="stylesheet" href="/console-assets/style.css?v={style_version}"></head><body class="{class}"{session}>{layout}"#
     )
@@ -1120,9 +1126,19 @@ mod tests {
         for page in pages {
             let html = page.into_body().collect().await.unwrap().to_bytes();
             let html = std::str::from_utf8(&html).unwrap();
+            assert!(html.contains(" · TWT Deploy</title>"));
             assert_eq!(html.matches("Propulsé par TWT Cloud").count(), 1);
             assert!(html.contains(r#"<a href="https://www.twtcloud.com" target="_blank""#));
         }
+    }
+
+    #[tokio::test]
+    async fn the_console_links_to_its_source() {
+        let page = page(ConsoleSection::Overview, "Vue d’ensemble", "");
+        let html = page.into_body().collect().await.unwrap().to_bytes();
+        let html = std::str::from_utf8(&html).unwrap();
+        assert_eq!(html.matches(">Code source</a>").count(), 1);
+        assert!(html.contains(r#"<a href="https://github.com/TWTCloud/twt-deploy" target="_blank""#));
     }
 
     #[test]

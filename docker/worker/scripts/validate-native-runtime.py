@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Validate protected publication paths and recover the Docker TLS identity."""
 from contextlib import contextmanager
 import importlib.util

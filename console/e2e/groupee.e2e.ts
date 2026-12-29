@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** L’installation de plusieurs appareils, depuis la liste. */
 import { expect, test, type Page } from "./outils/essai.ts";
 import { preparer } from "./outils/appareils.ts";

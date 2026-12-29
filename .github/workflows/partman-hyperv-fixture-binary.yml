@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   hyperv-fixture-binary:
-    if: github.repository == 'TWTCloud/pxe-tools'
+    if: github.repository == 'TWTCloud/twt-deploy'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:

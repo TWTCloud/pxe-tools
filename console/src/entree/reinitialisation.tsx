@@ -28,7 +28,7 @@ export function Reinitialisation() {
     );
 
   return (
-    <Carte titre="PXE Tools se réinitialise" texte="Gardez cette page ouverte. Elle demandera ensuite le code de configuration.">
+    <Carte titre="TWT Deploy se réinitialise" texte="Gardez cette page ouverte. Elle demandera ensuite le code de configuration.">
       <div className="flex items-start gap-3 rounded-xl px-4 py-3.5 text-base text-kumo-default ring ring-kumo-hairline" role="status">
         <span className="flex h-6 items-center" aria-hidden="true"><Loader size={16} /></span>
         {erreur ? "La console redémarre. Cette page se reconnecte seule." : "Le serveur coupe le démarrage par le réseau et efface les fichiers de démarrage."}

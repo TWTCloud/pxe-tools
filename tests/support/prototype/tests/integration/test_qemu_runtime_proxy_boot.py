@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Exercise the selected-bundle manager with separate DHCP and a BIOS client.
 
 This helper is called by test_qemu_runtime_manager after all guest binaries and

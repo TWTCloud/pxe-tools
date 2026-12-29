@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Des appareils jetables : un essai qui écrit crée le sien, pour ne rien changer à ce que lisent les autres. */
 import { randomBytes } from "node:crypto";
 import { expect, type Serveur } from "./essai.ts";
@@ -20,7 +20,7 @@ export async function declarer(serveur: Serveur): Promise<Appareil> {
   return { id, nom, mac };
 }
 
-/** Le même, avec le relevé matériel qu’il aurait envoyé : prêt à installer. Un seul disque laisse le choix à PXE Tools. */
+/** Le même, avec le relevé matériel qu’il aurait envoyé : prêt à installer. Un seul disque laisse le choix à TWT Deploy. */
 export async function preparer(serveur: Serveur, { unSeulDisque = false } = {}): Promise<Appareil> {
   const appareil = await declarer(serveur);
   serveur.base((b) => {

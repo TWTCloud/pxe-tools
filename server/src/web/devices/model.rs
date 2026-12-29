@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 //! « Enregistrer comme modèle » : les réglages de la dernière installation, sans aucun secret.
 

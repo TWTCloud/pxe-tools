@@ -62,8 +62,8 @@ export const FAMILLES: FamilleSysteme[] = [
   { id: "windows", nom: "Windows", logo: windows, usage: "Pour un poste de travail. Demande une licence Microsoft.", editeur: "Microsoft", uefi: true },
   { id: "proxmox", nom: "Proxmox VE", logo: proxmox, usage: "Pour faire tourner plusieurs machines virtuelles.", editeur: "Proxmox", uefi: true },
   { id: "fedora", nom: "Fedora Server", logo: fedora, usage: "Des logiciels récents, une nouvelle version tous les six mois.", editeur: "Projet Fedora", uefi: true },
-  { id: "almalinux", nom: "AlmaLinux", logo: almalinux, usage: "Compatible Red Hat, gratuit, suivi pendant dix ans.", editeur: "AlmaLinux OS Foundation", uefi: true },
-  { id: "rocky", nom: "Rocky Linux", logo: rocky, usage: "Compatible Red Hat, gratuit, suivi pendant dix ans.", editeur: "RESF", uefi: true },
+  { id: "almalinux", nom: "AlmaLinux", logo: almalinux, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "AlmaLinux OS Foundation", uefi: true },
+  { id: "rocky", nom: "Rocky Linux", logo: rocky, usage: "Compatible avec Red Hat, suivi pendant dix ans.", editeur: "RESF", uefi: true },
   { id: "centos", nom: "CentOS Stream", logo: centos, usage: "La version de préparation de Red Hat Enterprise Linux.", editeur: "Projet CentOS", uefi: true },
   { id: "rhel", nom: "Red Hat Enterprise Linux", logo: redhat, usage: "Pour les entreprises. Demande un compte Red Hat.", editeur: "Red Hat", uefi: true },
 ];
@@ -106,7 +106,7 @@ export interface VersionCatalogue {
   version: string;
   precision?: string;
   taille?: string;
-  /** Téléchargée par PXE Tools, même si le reste de la famille demande un fichier. */
+  /** Téléchargée par TWT Deploy, même si le reste de la famille demande un fichier. */
   libre?: boolean;
   /** Retirée des téléchargements courants par son éditeur : rangée à part. */
   archive?: boolean;
@@ -228,13 +228,13 @@ export interface Appareil {
   installeLe?: string;
   note?: string;
   secours?: boolean;
-  /** Le petit système de PXE Tools est allumé et attend une instruction : minutes avant qu’il éteigne la machine. */
+  /** Le petit système de TWT Deploy est allumé et attend une instruction : minutes avant qu’il éteigne la machine. */
   attente?: number;
   /** L’attente est passée : la machine s’est éteinte. */
   eteint?: boolean;
   /** Ce que fait l’appareil quand il passe par le réseau et que rien n’est prévu. */
   demarrageLocal?: "auto" | "manuel" | "desactive";
-  /** Adresse réservée par PXE Tools, quand c’est lui qui les distribue. */
+  /** Adresse réservée par TWT Deploy, quand c’est lui qui les distribue. */
   reservation?: string;
 }
 
@@ -367,8 +367,8 @@ export const APPAREILS: Appareil[] = [
 
 /** Les neuf points de passage du moteur (checkpoints.json), dits simplement. */
 export const ETAPES = [
-  { titre: "Démarrage de l’appareil", aide: "L’appareil s’allume et appelle PXE Tools par le réseau." },
-  { titre: "Préparation de l’installation", aide: "PXE Tools lui envoie les réglages que vous avez choisis." },
+  { titre: "Démarrage de l’appareil", aide: "L’appareil s’allume et appelle TWT Deploy par le réseau." },
+  { titre: "Préparation de l’installation", aide: "TWT Deploy lui envoie les réglages que vous avez choisis." },
   { titre: "Lancement de l’installateur", aide: "L’installateur du système démarre sur l’appareil." },
   { titre: "Installation du système", aide: "Le disque est effacé, puis le système est copié. C’est l’étape la plus longue." },
   { titre: "Finalisation de l’installation", aide: "Le compte et les derniers réglages sont enregistrés." },
@@ -456,7 +456,7 @@ export interface Activite {
   duree?: string;
   /** Le dernier message reçu. */
   detail?: string;
-  /** Qui l’a demandée. Absent pour ce que PXE Tools fait de lui-même. */
+  /** Qui l’a demandée. Absent pour ce que TWT Deploy fait de lui-même. */
   auteur?: string;
 }
 

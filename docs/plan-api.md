@@ -1,4 +1,4 @@
-# Plan : piloter PXE Tools par l'API
+# Plan : piloter TWT Deploy par l'API
 
 Date : 27 décembre 2026. État du code lu : `main` au commit `e35c0db1`.
 
@@ -125,7 +125,7 @@ secret tout de suite. Aucun délai de grâce à ajouter.
 
 ## Ansible et serveurs existants (lot 4)
 
-Le moteur existait déjà : la commande `pxe-tools remote`, la fiche d'un appareil et l'API appellent les mêmes
+Le moteur existait déjà : la commande `twt-deploy remote`, la fiche d'un appareil et l'API appellent les mêmes
 fonctions (`server/src/remote_hosts.rs`, `server/src/web/device_ansible.rs`).
 
 | Méthode et chemin | Droit |
@@ -193,16 +193,16 @@ désactivée, refus sans effet. La relance d'Ansible sur une machine installée 
 
 ## Plus tard : raccordement à un hyperviseur
 
-Rien n'est à coder pour l'instant. L'autre service demanderait une machine à PXE Tools, et **ne contacterait
+Rien n'est à coder pour l'instant. L'autre service demanderait une machine à TWT Deploy, et **ne contacterait
 jamais l'hyperviseur lui-même**.
 
-1. PXE Tools demande à Proxmox VE de copier un modèle de machine virtuelle déjà prêt. C'est plus rapide qu'une
+1. TWT Deploy demande à Proxmox VE de copier un modèle de machine virtuelle déjà prêt. C'est plus rapide qu'une
    installation, et le résultat ne change pas d'une fois à l'autre.
 2. Il fournit la clé d'hôte SSH à la création. Il connaît donc l'identité de la machine avant la première
    connexion, sans empreinte à recopier.
 3. Il applique le playbook approuvé, avec le même suivi qu'aujourd'hui.
 
-Accès à Proxmox VE : un compte dédié, avec un jeton limité au groupe de ressources où PXE Tools crée ses machines. Il
+Accès à Proxmox VE : un compte dédié, avec un jeton limité au groupe de ressources où TWT Deploy crée ses machines. Il
 ne peut ni toucher aux autres machines, ni administrer l'hyperviseur. Le certificat de l'hyperviseur est vérifié.
 
 À vérifier par un essai avant de décider :

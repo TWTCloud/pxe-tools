@@ -42,27 +42,27 @@ export function FenetreAction({ demande, fermer }: { demande: DemandeAction | nu
   switch (active.nom) {
     case "redemarrer":
       return (
-        <Confirmation {...commun} titre={`Redémarrer ${nom} ?`} texte="PXE Tools demande à l’appareil de redémarrer, ou le réveille s’il est éteint. Cela ne marche pas toujours : sans réaction, redémarrez-le à la main. Ses programmes en cours seront fermés, ses disques ne sont pas modifiés." action="Redémarrer"
+        <Confirmation {...commun} titre={`Redémarrer ${nom} ?`} texte="TWT Deploy demande à l’appareil de redémarrer, ou le réveille s’il est éteint. Cela ne marche pas toujours : sans réaction, redémarrez-le à la main. Ses programmes en cours seront fermés, ses disques ne sont pas modifiés." action="Redémarrer"
           surAction={() => { commander(appareil.id, "Redémarrage demandé", "S’il ne redémarre pas dans quelques minutes, faites-le à la main."); annoncer("Redémarrage demandé", nom); }} />
       );
     case "arreter":
       return (
-        <Confirmation {...commun} titre={`Arrêter ${nom} ?`} texte="PXE Tools demande à l’appareil de s’éteindre. S’il ne répond pas à distance, éteignez-le à la main. Il restera éteint jusqu’à ce que quelqu’un le rallume." action="Arrêter" danger
+        <Confirmation {...commun} titre={`Arrêter ${nom} ?`} texte="TWT Deploy demande à l’appareil de s’éteindre. S’il ne répond pas à distance, éteignez-le à la main. Il restera éteint jusqu’à ce que quelqu’un le rallume." action="Arrêter" danger
           surAction={() => { commander(appareil.id, "Arrêt demandé", "S’il reste allumé, éteignez-le à la main."); annoncer("Arrêt demandé", nom); }} />
       );
     case "inventaire":
       return (
-        <Confirmation {...commun} titre={`Refaire l’inventaire ${de(nom)} ?`} texte="PXE Tools essaie de redémarrer l’appareil par le réseau, puis relit son matériel. S’il ne redémarre pas, faites-le à la main. La demande ne s’annule pas. Les disques ne sont pas modifiés." action="Refaire l’inventaire"
+        <Confirmation {...commun} titre={`Refaire l’inventaire ${de(nom)} ?`} texte="TWT Deploy essaie de redémarrer l’appareil par le réseau, puis relit son matériel. S’il ne redémarre pas, faites-le à la main. La demande ne s’annule pas. Les disques ne sont pas modifiés." action="Refaire l’inventaire"
           surAction={() => { refaireInventaire(appareil.id); annoncer("Inventaire demandé", nom, "info"); }} />
       );
     case "secours":
       return (
-        <Confirmation {...commun} titre={`Démarrer ${nom} en mode récupération ?`} texte="Au prochain démarrage par le réseau, l’appareil lancera un petit système de secours, sans toucher à ses disques. PXE Tools essaie de le redémarrer ; sans réaction, faites-le à la main. Il y reviendra à chaque démarrage, jusqu’à ce que vous quittiez ce mode." action="Démarrer en récupération"
+        <Confirmation {...commun} titre={`Démarrer ${nom} en mode récupération ?`} texte="Au prochain démarrage par le réseau, l’appareil lancera un petit système de secours, sans toucher à ses disques. TWT Deploy essaie de le redémarrer ; sans réaction, faites-le à la main. Il y reviendra à chaque démarrage, jusqu’à ce que vous quittiez ce mode." action="Démarrer en récupération"
           surAction={() => { majAppareil(appareil.id, { secours: true }); demander(appareil.id, null); annoncer("Mode récupération demandé", nom); }} />
       );
     case "quitter-secours":
       return (
-        <Confirmation {...commun} titre="Quitter le mode récupération ?" texte="L’appareil retrouvera son système habituel au prochain démarrage. PXE Tools ne le redémarre pas : faites-le à la main, ou demandez un redémarrage." action="Quitter ce mode"
+        <Confirmation {...commun} titre="Quitter le mode récupération ?" texte="L’appareil retrouvera son système habituel au prochain démarrage. TWT Deploy ne le redémarre pas : faites-le à la main, ou demandez un redémarrage." action="Quitter ce mode"
           surAction={() => { majAppareil(appareil.id, { secours: false }); annoncer("Mode récupération quitté", nom); }} />
       );
     case "tester":
@@ -75,7 +75,7 @@ export function FenetreAction({ demande, fermer }: { demande: DemandeAction | nu
       return (
         <Confirmation {...commun} danger bloque={saisie !== "SUPPRIMER"} action="Supprimer"
           titre={plusieurs ? `Supprimer ${active.appareils.length} appareils ?` : `Supprimer ${nom} ?`}
-          texte="PXE Tools oublie l’appareil et son historique. L’ordinateur lui-même n’est pas modifié ; il réapparaîtra s’il démarre à nouveau par le réseau."
+          texte="TWT Deploy oublie l’appareil et son historique. L’ordinateur lui-même n’est pas modifié ; il réapparaîtra s’il démarre à nouveau par le réseau."
           surAction={() => {
             supprimerAppareils(active.appareils.map((a) => a.id));
             aller("/appareils");
@@ -119,7 +119,7 @@ function Test({ ouvert, fermer, appareil }: PropsDisques) {
   return (
     <Confirmation
       ouvert={ouvert} fermer={fermer} bloque={disques.length === 0} titre={`Tester les disques ${de(nomAppareil(appareil))}`} action="Lancer le test"
-      texte="PXE Tools essaie de redémarrer l’appareil, qui reste indisponible pendant le test. S’il ne redémarre pas, faites-le à la main. Ces tests lisent les disques sans rien effacer ; ceux qui écrivent sont dans « Effacer des disques »."
+      texte="TWT Deploy essaie de redémarrer l’appareil, qui reste indisponible pendant le test. S’il ne redémarre pas, faites-le à la main. Ces tests lisent les disques sans rien effacer ; ceux qui écrivent sont dans « Effacer des disques »."
       surAction={() => {
         const choix = Object.fromEntries(choisis.map((d) => [d.id, TESTS[parDisque ? (modes[d.id] ?? test) : test]]));
         tester(appareil.id, choix, apres, `Test ${de(choisis.length > 1 ? `${choisis.length} disques` : `disque ${choisis[0]?.chemin ?? ""}`)}`);
@@ -194,7 +194,7 @@ function Effacement({ ouvert, fermer, appareil }: PropsDisques) {
   return (
     <Confirmation
       ouvert={ouvert} fermer={fermer} danger bloque={disques.length === 0 || saisie !== mot} titre={`Effacer des disques ${de(nomAppareil(appareil))}`}
-      texte="PXE Tools redémarre l’appareil dès qu’il le peut, et les fichiers des disques choisis sont perdus pour de bon. S’il ne redémarre pas, faites-le à la main."
+      texte="TWT Deploy redémarre l’appareil dès qu’il le peut, et les fichiers des disques choisis sont perdus pour de bon. S’il ne redémarre pas, faites-le à la main."
       action={disques.length === 0 ? "Effacer" : operation === "effacer" ? `Effacer ${nombre}` : `Tester et effacer ${nombre}`}
       surAction={() => {
         const libelles: Record<string, string> = METHODES[operation];

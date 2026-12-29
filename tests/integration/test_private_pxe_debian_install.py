@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """BIOS PXE to Debian installation using the application's generated menu/preseed.
 
 The client has a single new qcow2 disk and a QEMU restricted user network. Its
@@ -21,7 +21,7 @@ import tempfile
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[2]
-# Verification and QEMU bench helpers kept with the tests (LGPL-3.0, reviewed).
+# Verification and QEMU bench helpers kept with the tests (AGPL-3.0, reviewed).
 PROTOTYPE = ROOT / 'tests/support/prototype'
 sys.path.insert(0, str(PROTOTYPE / 'tests/integration'))
 sys.path.insert(0, str(PROTOTYPE / 'app'))

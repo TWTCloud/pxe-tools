@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 """Stand in for curl and gpgv during the isolated Proxmox catalogue test."""
 from hashlib import sha256
 import os

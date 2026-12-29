@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 use super::{admin::escape, plain, ui, ErrorBox, Reply};
 use crate::{apt_updates::{self, Phase, State, Step}, configured_database, connect};
@@ -17,8 +17,8 @@ use std::{
 pub(super) const STATUS: &str = "/init/update-status";
 pub(super) const RETRY: &str = "/init/update-retry";
 pub(super) const INSTALL: &str = "/init/update-install";
-const DOCKER_IMAGE: &str = "ghcr.io/twtcloud/pxe-tools";
-const RELEASES: &str = "https://github.com/TWTCloud/pxe-tools/releases/tag/";
+const DOCKER_IMAGE: &str = "ghcr.io/twtcloud/twt-deploy";
+const RELEASES: &str = "https://github.com/TWTCloud/twt-deploy/releases/tag/";
 const RESULT_LIFETIME: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +31,7 @@ enum Channel {
 struct Versions {
     installed: String,
     candidate: Option<String>,
+    package: Option<String>,
     #[serde(default)]
     channel: apt_updates::Channel,
 }
@@ -172,14 +173,19 @@ pub(super) fn approved_apt_offer(candidate: &str) -> Option<State> {
 }
 
 fn initial_state(release: &Versions, candidate: &str) -> Option<State> {
+    let package = match release.package.as_deref() {
+        None | Some(apt_updates::CORE) => apt_updates::CORE,
+        Some(apt_updates::RENAMED_CORE) => apt_updates::RENAMED_CORE,
+        _ => return None,
+    };
     (release.candidate.as_deref() == Some(candidate)).then(|| State {
         phase: Phase::InstallQueued,
         channel: release.channel,
         candidate_channel: release.channel,
         source_channel: release.channel,
         initial_setup: true,
-        installed: [(apt_updates::CORE.to_owned(), release.installed.clone())].into(),
-        candidates: [(apt_updates::CORE.to_owned(), candidate.to_owned())].into(),
+        installed: [(package.to_owned(), release.installed.clone())].into(),
+        candidates: [(package.to_owned(), candidate.to_owned())].into(),
         ..State::default()
     })
 }
@@ -226,7 +232,7 @@ fn versions(versions: &Versions, candidate: &str) -> String {
 }
 
 fn docker_instructions(candidate: &str) -> String {
-    let mut html = String::from(r#"<p>Sur l’hôte Docker, mettez à jour l’image PXE Tools dans la configuration du projet Compose. Avec le fichier Compose fourni, renseignez <code>PXE_TOOLS_IMAGE</code> avec cette valeur.</p><pre><code>"#);
+    let mut html = String::from(r#"<p>Sur l’hôte Docker, mettez à jour l’image de TWT Deploy dans la configuration du projet Compose. Avec le fichier Compose fourni, renseignez <code>PXE_TOOLS_IMAGE</code> avec cette valeur.</p><pre><code>"#);
     escape(&mut html, &format!("{DOCKER_IMAGE}:{candidate}"));
     html.push_str(r#"</code></pre><p>Dans le dossier du projet, relancez le service en conservant ses volumes.</p><pre><code>docker compose -f compose/docker-compose.yml up -d --pull always pxe-tools</code></pre>"#);
     html.push_str(r#"<p><a href=""#);
@@ -239,11 +245,11 @@ const CONTINUE: &str = r#"<div class="form-actions wizard-footer"><a class="butt
 const PENDING: &str = r#"<p class="wizard-catalog-loading" data-startup-pending><span aria-hidden="true"></span>Recherche d’une mise à jour…</p>
 <noscript><p><a href="/init/welcome">Actualiser le résultat</a></p></noscript>"#;
 const UNAVAILABLE: &str = r#"<h2>Vérification indisponible</h2>
-<p>PXE Tools n’a pas pu vérifier les mises à jour. Vérifiez la connexion Internet du serveur ou passez à la configuration.</p>
+<p>TWT Deploy n’a pas pu vérifier les mises à jour. Vérifiez la connexion Internet du serveur ou passez à la configuration.</p>
 <form class="form-actions wizard-footer" method="post" action="/init/update-retry" data-startup-retry>
 <a class="button button--quiet" href="/init/code" data-setup-next>Passer</a><button type="submit">Réessayer</button></form>"#;
-const INSTALL_PENDING: &str = r#"<h2>Préparation de la mise à jour</h2><p>PXE Tools vérifie le paquet signé avant son installation.</p>"#;
-const RECONNECTING: &str = r#"<h2>Reconnexion à PXE Tools</h2><p class="wizard-catalog-loading"><span aria-hidden="true"></span>La console peut être brièvement indisponible pendant la mise à jour.</p>"#;
+const INSTALL_PENDING: &str = r#"<h2>Préparation de la mise à jour</h2><p>TWT Deploy vérifie le paquet signé avant son installation.</p>"#;
+const RECONNECTING: &str = r#"<h2>Reconnexion à TWT Deploy</h2><p class="wizard-catalog-loading"><span aria-hidden="true"></span>La console peut être brièvement indisponible pendant la mise à jour.</p>"#;
 const AUTHORIZE: &str = r#"<h2>Autoriser la mise à jour</h2>
 <p>Sur le serveur, exécutez <code>sudo pxe-tools setup</code> et ouvrez le lien affiché pour lancer la mise à jour.</p>
 <div class="form-actions wizard-footer"><a class="button button--quiet" href="/init/code" data-setup-next>Passer</a></div>"#;
@@ -281,30 +287,30 @@ fn welcome_result(channel: Channel, check: &Check) -> String {
         Check::Finished(release) => match release.candidate.as_deref() {
             Some(candidate) => format!("<h2>Mise à jour disponible</h2>{}{}",
                 versions(release, candidate), install_action(channel, candidate)),
-            None => format!(r#"<p class="welcome-update-current">PXE Tools est à jour.</p>{CONTINUE}"#),
+            None => format!(r#"<p class="welcome-update-current">TWT Deploy est à jour.</p>{CONTINUE}"#),
         },
         Check::Idle => CONTINUE.to_owned(),
     }
 }
 
 fn install_result(state: &State, running_version: Option<&str>) -> (bool, String) {
-    if state.phase == Phase::Installed && state.installed.get(apt_updates::CORE).map(String::as_str) == running_version
+    if state.phase == Phase::Installed && apt_updates::version(&state.installed, apt_updates::CORE).map(String::as_str) == running_version
         && running_version.is_some()
     {
         let mut installed = String::new();
         escape(&mut installed, running_version.unwrap_or_default());
         return (false, format!(r#"<div data-startup-installed><h2>Mise à jour terminée</h2>
-<p>PXE Tools {installed} est prêt. Récupérez le code actuel dans le terminal du serveur.</p>{CONTINUE}</div>"#));
+<p>TWT Deploy {installed} est prêt. Récupérez le code actuel dans le terminal du serveur.</p>{CONTINUE}</div>"#));
     }
     if state.phase == Phase::Installed {
         return (true, format!(r#"<div data-startup-installing>{RECONNECTING}</div>"#));
     }
     if matches!(state.phase, Phase::InstallQueued | Phase::Installing) {
         let (heading, message) = match state.step {
-            Some(Step::Download) => ("Téléchargement de la mise à jour", "Le paquet provient du dépôt APT signé de PXE Tools."),
+            Some(Step::Download) => ("Téléchargement de la mise à jour", "Le paquet provient du dépôt APT signé de TWT Deploy."),
             Some(Step::Prepare) => ("Préparation de l’installation", "APT vérifie les dépendances."),
             Some(Step::Apply) => ("Installation de la mise à jour", "La console peut être brièvement indisponible."),
-            _ => ("Préparation de la mise à jour", "PXE Tools vérifie le paquet signé avant son installation."),
+            _ => ("Préparation de la mise à jour", "TWT Deploy vérifie le paquet signé avant son installation."),
         };
         let value = state.progress.map_or_else(String::new, |percent| format!(r#" value="{percent}""#));
         let percent = state.progress.map_or_else(String::new, |percent| format!("{percent} %"));
@@ -401,7 +407,7 @@ pub(super) async fn view(config: &Path) -> Value {
 
 fn describe(channel: Channel, update: Option<&State>, check: &Check, running: Option<&str>) -> Value {
     if let Some(update) = update {
-        let version = |versions: &std::collections::BTreeMap<String, String>| versions.get(apt_updates::CORE).cloned();
+        let version = |versions: &std::collections::BTreeMap<String, String>| apt_updates::version(versions, apt_updates::CORE).cloned();
         let state = match update.phase {
             Phase::Installed if running.is_some() && version(&update.installed).as_deref() == running => "installed",
             Phase::Installed => "restarting",
@@ -480,13 +486,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn both_saved_package_names_report_a_completed_installation() {
+        for package in ["pxe-tools", "twt-deploy"] {
+            let update: State = serde_json::from_str(&format!(
+                r#"{{"phase":"installed","installed":{{"{package}":"1.1"}}}}"#
+            )).unwrap();
+            assert_eq!(describe(Channel::Apt, Some(&update), &Check::Idle, Some("1.1"))["state"], "installed");
+            assert!(!install_result(&update, Some("1.1")).0);
+        }
+    }
+
+    #[test]
     fn each_answer_names_one_screen() {
-        let offer = Check::Finished(Versions { installed: "1.0".into(), candidate: Some("1.1".into()), channel: apt_updates::Channel::default() });
+        let offer = Check::Finished(Versions { installed: "1.0".into(), candidate: Some("1.1".into()), package: None, channel: apt_updates::Channel::default() });
         let state = |channel, update: Option<&State>, check: &Check| describe(channel, update, check, Some("1.1"));
         assert_eq!(state(Channel::Apt, None, &Check::Idle)["state"], "checking");
         assert_eq!(state(Channel::Apt, None, &Check::Unavailable)["state"], "unavailable");
         assert_eq!(state(Channel::Apt, None, &offer), json!({"state": "available", "installed": "1.0", "candidate": "1.1", "image": null}));
-        assert_eq!(state(Channel::Docker, None, &offer)["image"], "ghcr.io/twtcloud/pxe-tools:1.1");
+        assert_eq!(state(Channel::Docker, None, &offer)["image"], "ghcr.io/twtcloud/twt-deploy:1.1");
 
         // An installation in progress hides the offer it came from.
         let mut update = State {
@@ -515,7 +532,7 @@ mod tests {
             (r#"{"installed":"0.1.0~beta71","candidate":"0.1.0~beta72","channel":"stable"}"#, "stable"),
         ] {
             let release: Versions = serde_json::from_str(probe).unwrap();
-            assert!(initial_state(&release, "0.1.0~beta73").is_none());
+            assert!(initial_state(&release, "0.1.0~beta74").is_none());
             let queued = serde_json::to_value(initial_state(&release, "0.1.0~beta72").unwrap()).unwrap();
             assert_eq!(queued["phase"], "install_queued");
             assert_eq!(queued["initial_setup"], true);

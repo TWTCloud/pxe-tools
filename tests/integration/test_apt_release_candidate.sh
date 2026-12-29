@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Exercise the actual signed snapshot builder with disposable data and key.
 set -euo pipefail
 
@@ -26,16 +26,19 @@ Package: $name
 Version: $version
 Architecture: amd64
 Maintainer: Fixture <fixture@example.invalid>
-Description: synthetic fixture, no PXE Tools application
+Description: synthetic fixture, no TWT Deploy application
 CONTROL
     dpkg-deb --build --root-owner-group "$dir" "$destination" >/dev/null
 }
 make_package pxe-tools "$fixture/good.deb"
 make_package pxe-tools-local-test "$fixture/wrong.deb"
 gpg --homedir "$gnupg" --batch --pinentry-mode loopback --passphrase '' \
-    --quick-generate-key 'PXE fixture <fixture@example.invalid>' ed25519 sign 1d >/dev/null 2>&1
-fingerprint=$(gpg --homedir "$gnupg" --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1=="fpr" && !found {print $10;found=1}')
-gpg --homedir "$gnupg" --batch --export "$fingerprint" > "$fixture/key.gpg"
+    --quick-generate-key 'PXE fixture <fixture@example.invalid>' ed25519 cert 1d >/dev/null 2>&1
+fixture_primary=$(gpg --homedir "$gnupg" --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1=="fpr" && !found {print $10;found=1}')
+gpg --homedir "$gnupg" --batch --pinentry-mode loopback --passphrase '' \
+    --quick-add-key "$fixture_primary" ed25519 sign 1d >/dev/null 2>&1
+fingerprint=$(gpg --homedir "$gnupg" --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1=="ssb" {subkey=1;next} subkey && $1=="fpr" && !found {print $10;found=1}')
+gpg --homedir "$gnupg" --batch --export "$fixture_primary" > "$fixture/key.gpg"
 builder="$root/packaging/native/build-apt-release-candidate.py"
 python3 "$builder" "$fixture/good.deb" "$fixture/repository" --gnupg-home "$gnupg" --fingerprint "$fingerprint" --valid-days 1 >/dev/null
 
@@ -66,7 +69,7 @@ updater_changelog="${deb_path%.deb}.changelog"
 canonical_changelog="$fixture/changelog-repository/changelogs/$changelog"
 cmp "$canonical_changelog" "$fixture/changelog-repository/$updater_changelog"
 python3 "$root/packaging/native/prepare-static-apt.py" "$fixture/changelog-repository" "$fixture/changelog-assets" \
-    --keyring "$fixture/key.gpg" --primary-fingerprint "$fingerprint" --signing-fingerprint "$fingerprint" >/dev/null
+    --keyring "$fixture/key.gpg" --primary-fingerprint "$fixture_primary" --signing-fingerprint "$fingerprint" >/dev/null
 cmp "$canonical_changelog" "$fixture/changelog-assets/apt/$updater_changelog"
 python3 "$builder" "$fixture/good.deb" "$fixture/changelog-next" --gnupg-home "$gnupg" --fingerprint "$fingerprint" \
     --previous "$fixture/changelog-repository" >/dev/null
@@ -184,16 +187,29 @@ if grep -q 'fixture-passphrase-only' "$fixture/wrong-pass.log"; then
 fi
 keyring_builder="$root/packaging/native/build-archive-keyring.py"
 gpg --homedir "$protected" --batch --export "$primary" > "$fixture/public.gpg"
-python3 "$keyring_builder" "$fixture/public.gpg" "$fixture/keyring.deb" --fingerprint "$primary" --version '1.0~fixture1' --maintainer 'Fixture <fixture@example.invalid>' >/dev/null
+for suite in stable test; do
+    mkdir -p "$fixture/keys/$suite"
+    cp "$fixture/public.gpg" "$fixture/keys/$suite/archive.gpg"
+    printf '%s\n' "$primary" > "$fixture/keys/$suite/primary.txt"
+    printf '%s\n' "$subkey" > "$fixture/keys/$suite/signing.txt"
+done
+python3 "$keyring_builder" "$fixture/keyring.deb" --keys "$fixture/keys" --version '1.0~fixture1' --maintainer 'Fixture <fixture@example.invalid>' >/dev/null
 mkdir "$fixture/keyring-unpacked"
 dpkg-deb -x "$fixture/keyring.deb" "$fixture/keyring-unpacked"
-cmp "$fixture/public.gpg" "$fixture/keyring-unpacked/usr/share/keyrings/pxe-tools-archive-keyring.gpg"
-if python3 "$keyring_builder" "$fixture/public.gpg" "$fixture/mismatch.deb" --fingerprint "$fingerprint" --version 1 --maintainer Fixture > "$fixture/mismatch.log" 2>&1; then
+test "$(dpkg-deb -f "$fixture/keyring.deb" Package)" = twt-deploy-archive-keyring
+test "$(dpkg-deb -f "$fixture/keyring.deb" Architecture)" = all
+for suite in stable test; do
+    cmp "$fixture/public.gpg" "$fixture/keyring-unpacked/usr/share/keyrings/twt-deploy-$suite-archive-keyring.gpg"
+done
+printf '%s\n' "$fingerprint" > "$fixture/keys/test/primary.txt"
+if python3 "$keyring_builder" "$fixture/mismatch.deb" --keys "$fixture/keys" --version 1 --maintainer Fixture > "$fixture/mismatch.log" 2>&1; then
     echo 'Wrong public key unexpectedly accepted' >&2; exit 1
 fi
 test ! -e "$fixture/mismatch.deb"
 gpg --homedir "$protected" --batch --pinentry-mode loopback --passphrase-file "$fixture/passphrase" --export-secret-keys "$primary" > "$fixture/secret.gpg"
-if python3 "$keyring_builder" "$fixture/secret.gpg" "$fixture/secret.deb" --fingerprint "$primary" --version 1 --maintainer Fixture > "$fixture/secret.log" 2>&1; then
+printf '%s\n' "$primary" > "$fixture/keys/test/primary.txt"
+cp "$fixture/secret.gpg" "$fixture/keys/test/archive.gpg"
+if python3 "$keyring_builder" "$fixture/secret.deb" --keys "$fixture/keys" --version 1 --maintainer Fixture > "$fixture/secret.log" 2>&1; then
     echo 'Secret key unexpectedly accepted' >&2; exit 1
 fi
 test ! -e "$fixture/secret.deb"

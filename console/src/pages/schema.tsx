@@ -89,7 +89,7 @@ function NoeudSysteme({ a, moi, large }: { a: FicheAppareil; moi: Moi | undefine
     return (
       <Noeud large={large ?? false} icone={<StackIcon size={16} />} titre={aucun ? "Aucun système choisi" : "Système non indiqué"}>
         <p className="m-0 text-pretty">
-          {aucun ? "Choisissez un système : il sera envoyé à l’appareil par le réseau." : "PXE Tools ne dit pas quel système est sur cet appareil pour le moment. Le contenu des disques en donne une idée."}
+          {aucun ? "Choisissez un système : il sera envoyé à l’appareil par le réseau." : "TWT Deploy ne dit pas quel système est sur cet appareil pour le moment. Le contenu des disques en donne une idée."}
         </p>
         {a.display_state === "pret" && peut(moi, "deployments.write") && <a href={lien(`/appareils/${a.id}/installer`)} className="mt-1.5 inline-block text-kumo-link">Choisir un système</a>}
       </Noeud>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** Les comptes et leurs droits, « Mon compte », et les jetons d’accès. */
 import { randomBytes } from "node:crypto";
 import { COMPTE, expect, surveiller, test, type Page, type Serveur } from "./outils/essai.ts";
@@ -43,7 +43,7 @@ const ouvrirComptes = (page: Page) => ouvrirSection(page, "comptes");
 
 test("« Mon compte » s’ouvre en clair et en sombre à 320 et 390 px", async ({ page }) => {
   await verifierOuverture(page, "/compte", "Mon compte");
-  await expect(page.getByText(`Compte « ${COMPTE} », administrateur de PXE Tools.`)).toBeVisible();
+  await expect(page.getByText(`Compte « ${COMPTE} », administrateur de TWT Deploy.`)).toBeVisible();
 });
 
 test("les fenêtres des comptes tiennent à 320 px, se ferment avec Échap et rendent le focus", async ({ page }) => {

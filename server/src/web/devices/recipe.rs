@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 
 // Disques de l’appareil attribués à ceux qu’une recette RAID ou LVM désigne.
 

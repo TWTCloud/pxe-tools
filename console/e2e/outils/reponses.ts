@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Des réponses jouées à la place du serveur, seulement quand la vraie changerait la machine (réseau, mises à jour,
  * réinitialisation) ou demanderait un service absent des essais. Tout le reste passe par le vrai serveur.

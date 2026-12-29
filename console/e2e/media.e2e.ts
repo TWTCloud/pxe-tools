@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 /** La fenêtre qui reçoit un fichier Windows ou Red Hat, depuis le catalogue. */
 import { expect, test } from "./outils/essai.ts";
 import { ouvreEtFermeAuClavier, ouvrir, sansDebordement } from "./outils/controles.ts";

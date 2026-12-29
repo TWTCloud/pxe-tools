@@ -8,7 +8,7 @@ En mode Authentik, un administrateur connecté via le proxy de confiance peut ac
 
 Avec un fournisseur OpenID Connect (Keycloak, Authentik, Authelia, Cloudflare Access), chaque personne se connecte à un compte local lié à son identité. Une personne inconnue reçoit un code de liaison qu’un administrateur saisit dans **Comptes et droits** ; un administrateur avec mot de passe et sans identité liée reste toujours disponible comme compte de secours. Voir le [guide de connexion OpenID Connect](connexion-oidc.md).
 
-La désactivation d’un compte local ou la réinitialisation de son mot de passe invalide ses sessions et révoque ses jetons. La désactivation d’un compte Authentik bloque son accès à la console et révoque également ses jetons. Les retraits de droits restreignent immédiatement les jetons déjà délivrés. Une opération déjà acceptée n’est pas annulée : une installation ou un effacement en attente aura lieu au prochain démarrage de l’appareil. Une installation programmée peut être annulée depuis son suivi. Pour revenir à une version antérieure de PXE Tools, restaurez d’abord une sauvegarde antérieure à la mise à niveau, y compris la configuration Authentik.
+La désactivation d’un compte local ou la réinitialisation de son mot de passe invalide ses sessions et révoque ses jetons. La désactivation d’un compte Authentik bloque son accès à la console et révoque également ses jetons. Les retraits de droits restreignent immédiatement les jetons déjà délivrés. Une opération déjà acceptée n’est pas annulée : une installation ou un effacement en attente aura lieu au prochain démarrage de l’appareil. Une installation programmée peut être annulée depuis son suivi. Pour revenir à une version antérieure de TWT Deploy, restaurez d’abord une sauvegarde antérieure à la mise à niveau, y compris la configuration Authentik.
 
 ## Comptes de service
 
@@ -68,7 +68,7 @@ Un jeton émis avant une mise à jour garde ses droits : pour lui en ajouter, re
 
 **Une installation efface le disque choisi.** L’API applique les mêmes contrôles que la console. Elle installe Debian à partir d’un modèle guidé qui contient un mot de passe ou une clé SSH et n’autorise pas la connexion de `root`. Les autres systèmes se lancent depuis la console.
 
-Il faut un appareil déjà inventorié et un jeton avec `deployments.write` et `activity.read` : le suivi demande les deux. Pour un programme, prenez le jeton d’un [compte de service](#comptes-de-service). Dans les exemples, `$PXE` contient l’adresse de la console et `$JETON` le secret. Si le certificat vient de l’autorité locale de PXE Tools, donnez cette autorité à `curl` avec `--cacert` ; ne coupez pas la vérification.
+Il faut un appareil déjà inventorié et un jeton avec `deployments.write` et `activity.read` : le suivi demande les deux. Pour un programme, prenez le jeton d’un [compte de service](#comptes-de-service). Dans les exemples, `$PXE` contient l’adresse de la console et `$JETON` le secret. Si le certificat vient de l’autorité locale de TWT Deploy, donnez cette autorité à `curl` avec `--cacert` ; ne coupez pas la vérification.
 
 ### 1. Choisir
 
@@ -170,7 +170,7 @@ Une installation commencée n’est plus annulable : la réponse est `409 not_ca
 
 ## Configurer un serveur existant par l’API
 
-PXE Tools peut appliquer un playbook à un serveur qu’il n’a pas installé, appelé ici **serveur distant**. L’API ajoute le serveur, vérifie son identité, joue le playbook et donne le résultat.
+TWT Deploy peut appliquer un playbook à un serveur qu’il n’a pas installé, appelé ici **serveur distant**. L’API ajoute le serveur, vérifie son identité, joue le playbook et donne le résultat.
 
 **L’API ne joue que des playbooks approuvés.** Dans les réglages Ansible, un administrateur doit exiger l’approbation des sources, puis approuver le playbook. La console peut se passer de cette approbation, l’API non. Des sources approuvées demandent aussi un inventaire Ansible explicite, hors du dépôt (`ANSIBLE_INVENTORY`).
 
@@ -200,14 +200,14 @@ curl -sS -X POST "$PXE/api/v1/remote-hosts" \
 {"id": 3}
 ```
 
-- `fingerprint` est obligatoire. Si vous ne pouvez pas la connaître, envoyez à la place `"accept_first_contact": true` : PXE Tools retient la première empreinte présentée, et rien ne prouve alors que le bon serveur répond.
+- `fingerprint` est obligatoire. Si vous ne pouvez pas la connaître, envoyez à la place `"accept_first_contact": true` : TWT Deploy retient la première empreinte présentée, et rien ne prouve alors que le bon serveur répond.
 - `port` vaut 22 par défaut. `account` reprend par défaut le compte technique des réglages Ansible. `root` est refusé.
-- L’API n’accepte ni variables ni groupe Ansible. Un serveur qui en a besoin s’ajoute avec `sudo pxe-tools remote add`, puis se lance par l’API.
+- L’API n’accepte ni variables ni groupe Ansible. Un serveur qui en a besoin s’ajoute avec `sudo twt-deploy remote add`, puis se lance par l’API.
 - Le nom est unique : renvoyer la même demande donne `409 duplicate_server`, sans rien changer.
 
-### 2. Autoriser PXE Tools, puis vérifier
+### 2. Autoriser TWT Deploy, puis vérifier
 
-`GET /api/v1/remote-hosts/3` donne `public_key`, la clé publique de PXE Tools, la même pour tous les serveurs. Autorisez-la pour le compte de connexion, qui doit obtenir `sudo` sans mot de passe. Python 3 doit être installé. La commande locale `sudo pxe-tools remote prepare srv-distant` affiche une commande qui prépare le serveur.
+`GET /api/v1/remote-hosts/3` donne `public_key`, la clé publique de TWT Deploy, la même pour tous les serveurs. Autorisez-la pour le compte de connexion, qui doit obtenir `sudo` sans mot de passe. Python 3 doit être installé. La commande locale `sudo twt-deploy remote prepare srv-distant` affiche une commande qui prépare le serveur.
 
 ```bash
 curl -sS -X POST "$PXE/api/v1/remote-hosts/3/verify" \
@@ -236,7 +236,7 @@ curl -sS -X POST "$PXE/api/v1/remote-hosts/3/runs" \
 | --- | --- |
 | `409 approval_disabled` | Faire exiger l’approbation des sources par un administrateur |
 | `409 playbook_not_approved`, `variables_not_approved` | Faire approuver le playbook ou les variables. Un playbook modifié depuis son approbation est refusé |
-| `409 host_key_changed` | L’empreinte a changé : vérifier le serveur. Seul un administrateur le débloque, avec `sudo pxe-tools remote trust` |
+| `409 host_key_changed` | L’empreinte a changé : vérifier le serveur. Seul un administrateur le débloque, avec `sudo twt-deploy remote trust` |
 | `409 server_not_verified` | Lancer la vérification |
 | `409 server_busy` | Attendre la fin de la tâche en cours |
 | `409 ansible_disabled` | Activer le module Ansible |
@@ -260,7 +260,7 @@ curl -sS -H "Authorization: Bearer $JETON" "$PXE/api/v1/remote-hosts/3/runs/58"
 }
 ```
 
-`pending` attend son tour, ou le déverrouillage du coffre Ansible. `running` est en cours. `success` et `failed` sont définitifs. `message` donne la raison d’un échec. L’API ne donne ni la sortie d’Ansible ni les variables, qui peuvent contenir un secret : lisez le journal dans la console ou avec `sudo pxe-tools remote log`.
+`pending` attend son tour, ou le déverrouillage du coffre Ansible. `running` est en cours. `success` et `failed` sont définitifs. `message` donne la raison d’un échec. L’API ne donne ni la sortie d’Ansible ni les variables, qui peuvent contenir un secret : lisez le journal dans la console ou avec `sudo twt-deploy remote log`.
 
 ### Relancer Ansible sur une machine installée
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Run on a disposable native Linux Docker host with outbound HTTPS to Debian.
 set -euo pipefail
 
@@ -37,7 +37,7 @@ if [ "$mode" = apt ]; then
         test "$(stat -c %s "$work/candidate-$arch.deb")" -le 26214400
         stat -c '%s %n' "$work/candidate-$arch.deb"
     done
-    python3 packaging/native/build-local-ansible-package.py "$work/ansible.deb" --release --version "$version"
+    python3 packaging/native/build-local-ansible-package.py "$work/ansible.deb" --legacy-fixture --version "$version"
     install -d -m 0700 "$work/gnupg"
     gpg --homedir "$work/gnupg" --batch --pinentry-mode loopback --passphrase '' \
         --quick-generate-key 'PXE fixture <fixture@example.invalid>' rsa2048 sign 1d
@@ -91,11 +91,11 @@ APT_GUEST
 else
     image="${PXE_DOCKER_TEST_IMAGE:-$name}"
     labels=(--label "org.opencontainers.image.revision=$(git rev-parse HEAD)"
-            --label 'org.opencontainers.image.source=https://github.com/TWTCloud/pxe-tools')
+            --label 'org.opencontainers.image.source=https://github.com/TWTCloud/twt-deploy')
     if [ -n "${PXE_DOCKER_DOCUMENTATION:-}" ]; then
         labels+=(--label "org.opencontainers.image.documentation=$PXE_DOCKER_DOCUMENTATION")
     fi
-    docker build --platform "linux/$architecture" \
+    docker build --platform "linux/$architecture" --build-arg "PXE_SOURCE_COMMIT=$(git rev-parse HEAD)" \
         "${labels[@]}" -f docker/pxe-tools/Dockerfile -t "$image" .
     # Use the shipped importer and worker with only a temporary Git repository
     # and SQLite database. Skip the image entrypoint and disable networking.

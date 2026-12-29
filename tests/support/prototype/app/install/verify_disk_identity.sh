@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: LGPL-3.0-only
+# SPDX-License-Identifier: AGPL-3.0-only
 # Experimental read-only guard. Read a /dev path and raw serial on stdin.
 # This alone does not authorize or carry out an installation.
 set -eu
