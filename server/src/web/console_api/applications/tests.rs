@@ -315,6 +315,12 @@ async fn les_applications_et_debian_sont_programmes_dans_la_meme_transaction() {
     let db = bench.database.open();
     crate::web::testing::debian_media();
     db.execute_batch(INSTALLABLE).unwrap();
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES ('ansible_ssh_pubkey',?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif"],
+    )
+    .unwrap();
     let mut body: Value = serde_json::from_str(include_str!(
         "../../../../../console/contract/install-debian-request.json"
     ))
