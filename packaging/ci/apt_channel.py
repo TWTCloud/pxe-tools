@@ -34,7 +34,9 @@ PROOF = runpy.run_path(str(Path(__file__).with_name('apt-proof.py')))
 channel_keys = PROOF['channel_keys']
 require_distinct_keys = PROOF['require_distinct_keys']
 KEYRING_PACKAGE = 'twt-deploy-archive-keyring'
-PACKAGE_SETS = {1: PACKAGE_NAMES, 2: EXCHANGE_NAMES, 3: {**EXCHANGE_NAMES, 'keyring-all': KEYRING_PACKAGE}}
+KEYRING_NAMES = {**EXCHANGE_NAMES, 'keyring-all': KEYRING_PACKAGE}
+ORDINARY_BUILD_SCHEMA = 4
+PACKAGE_SETS = {1: PACKAGE_NAMES, 2: EXCHANGE_NAMES, 3: KEYRING_NAMES, ORDINARY_BUILD_SCHEMA: KEYRING_NAMES}
 ORIGIN = 'https://packages.pxetools.com/apt/'
 DEB_LIMIT = 25 * 1024 * 1024
 METADATA_LIMIT = 1024 * 1024
@@ -82,8 +84,8 @@ def compare(left, relation, right):
     return result.returncode == 0
 
 
-def test_version(stable, sequence, source):
-    return validate_version(f'{stable}+git.{sequence}.{source[:12]}')
+def test_version(base_version, sequence, source):
+    return validate_version(f'{base_version}+git.{sequence}.{source[:12]}')
 
 
 def asset_name(version, key, schema=1):
@@ -110,7 +112,7 @@ def check_package(path, version, arch, metadata, schema=1):
         if command('dpkg-deb', '--field', str(path), field).decode().strip() != expected:
             raise ValueError(f'{arch} package {field} differs from the build manifest')
 
-    if schema == 3 and arch in ('amd64', 'arm64'):
+    if 'keyring-all' in names and arch in ('amd64', 'arm64'):
         depends = command('dpkg-deb', '--field', str(path), 'Depends').decode().split(',')
         if f'{KEYRING_PACKAGE} (>= {version})' not in {item.strip() for item in depends}:
             raise ValueError(f'{arch} package lacks the matching archive keyring dependency')
@@ -146,10 +148,19 @@ def validate_plan(plan):
     if not compare(version, 'gt', stable):
         raise ValueError('Test version must be newer than the approved Stable version at build time')
     if plan['numbered']:
+        if plan['schema'] == ORDINARY_BUILD_SCHEMA:
+            raise ValueError('schema 4 is reserved for ordinary Test builds')
         if '+git.' in version:
             raise ValueError('numbered release cannot use the Test build suffix')
-    elif version != test_version(stable, plan['sequence'], plan['source_commit']):
-        raise ValueError('ordinary Test version does not match the main commit')
+    else:
+        # Schema 4 may use the version tracked in the source commit. The
+        # publisher rechecks that version against Git in verify_source.
+        base_version = stable
+        if plan['schema'] == ORDINARY_BUILD_SCHEMA:
+            base_version = validate_version(version.partition('+git.')[0])
+        if not compare(base_version, 'ge', stable) or version != test_version(
+                base_version, plan['sequence'], plan['source_commit']):
+            raise ValueError('ordinary Test version does not match the main commit')
 
 
 def validate_manifest(manifest, packages=None):
@@ -296,7 +307,7 @@ def release_notes(source, version):
     return notes
 
 
-def version_for_commit(source, stable, sequence, *, base=None):
+def version_for_commit(source, stable, sequence, *, base=None, schema=ORDINARY_BUILD_SCHEMA):
     tracked = tracked_version(source)
     parent = tracked_version(base or f'{source}^1')
     if tracked != parent:
@@ -304,6 +315,11 @@ def version_for_commit(source, stable, sequence, *, base=None):
             raise ValueError('the tracked release version must increase')
         release_notes(source, tracked)
         return tracked, True
+    if schema == ORDINARY_BUILD_SCHEMA:
+        base_version = tracked if compare(tracked, 'gt', stable) else stable
+        return test_version(base_version, sequence, source), False
+
+    # Keep verifying existing build artifacts with their original version rule.
     snapshot = test_version(stable, sequence, source)
     if compare(tracked, 'gt', stable) and not compare(snapshot, 'lt', tracked):
         raise ValueError('Test version must sort below the pending numbered release')
@@ -325,7 +341,8 @@ def make_plan(source, pr_base=None):
     if numbered and pr_base is None:
         require_distinct_keys()
     plan = {
-        'schema': 3, 'repository': REPOSITORY, 'source_commit': source, 'sequence': sequence,
+        'schema': 3 if numbered else ORDINARY_BUILD_SCHEMA,
+        'repository': REPOSITORY, 'source_commit': source, 'sequence': sequence,
         'application_run_id': int(os.environ['GITHUB_RUN_ID']) if pr_base else application_run(source),
         'build_run_id': int(os.environ['GITHUB_RUN_ID']),
         'version': version, 'stable_version': stable, 'numbered': numbered,
@@ -340,7 +357,7 @@ def verify_source(manifest, protected_tip):
             or source not in git('rev-list', '--first-parent', protected_tip).splitlines()
             or int(git('rev-list', '--first-parent', '--count', source)) != manifest['sequence']):
         raise ValueError('build source is not the exact main commit in the manifest')
-    expected = version_for_commit(source, manifest['stable_version'], manifest['sequence'])
+    expected = version_for_commit(source, manifest['stable_version'], manifest['sequence'], schema=manifest['schema'])
     if (manifest['version'], manifest['numbered']) != expected:
         raise ValueError('manifest version differs from the approved product source')
 
@@ -395,7 +412,7 @@ def download_build(run_id, directory, protected_tip, *, expected_source=None):
         with archive.open('xb') as output:
             subprocess.run(['gh', 'api', f'repos/{REPOSITORY}/actions/artifacts/{artifact["id"]}/zip'],
                            stdout=output, check=True, timeout=300)
-        if (archive.stat().st_size > len(PACKAGE_SETS[3]) * DEB_LIMIT + METADATA_LIMIT
+        if (archive.stat().st_size > len(KEYRING_NAMES) * DEB_LIMIT + METADATA_LIMIT
                 or f'sha256:{file_hash(archive)}' != artifact['digest']):
             raise ValueError('downloaded build artifact differs from GitHub digest')
         manifest = extract_artifact(archive, directory)
@@ -404,9 +421,10 @@ def download_build(run_id, directory, protected_tip, *, expected_source=None):
     check_run(api(f'actions/runs/{manifest["application_run_id"]}'), manifest['application_run_id'],
               APPLICATION, source)
     verify_source(manifest, protected_tip)
-    if manifest['schema'] != 3 and compare(manifest['version'], 'ge', EXCHANGE_VERSION):
+    has_keyring = 'keyring-all' in manifest['packages']
+    if not has_keyring and compare(manifest['version'], 'ge', EXCHANGE_VERSION):
         raise ValueError('TWT Deploy publication requires the approved archive keyring package')
-    if 'keyring-all' in manifest['packages']:
+    if has_keyring:
         check_keyring_sources(directory / manifest['packages']['keyring-all']['asset'], source)
     return manifest
 
