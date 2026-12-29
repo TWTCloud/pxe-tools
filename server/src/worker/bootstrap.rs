@@ -249,10 +249,10 @@ fn finish(
                     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
                    [crate::now().to_string()])?;
     }
-    if updated == 1 && ok && iso_share::enabled(&tx)? {
+    if updated == 1 && iso_share::enabled(&tx)? {
         let changes_share = tx.query_row(
-            "SELECT job_type IN (?2,?3) FROM init_jobs WHERE id=?1",
-            params![id, iso_share::IMPORT, iso_share::REMOVE], |row| row.get::<_, bool>(0),
+            "SELECT job_type=?3 OR (job_type=?2 AND ?4) FROM init_jobs WHERE id=?1",
+            params![id, iso_share::IMPORT, iso_share::REMOVE, ok], |row| row.get::<_, bool>(0),
         )?;
         if changes_share {
             iso_share::queue(&tx, "Mise à jour des images du partage NFS")?;

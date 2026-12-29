@@ -1,4 +1,5 @@
 import { client } from "./client.ts";
+import { partageIso } from "./partage-iso.ts";
 import { surveillerSession } from "./session.ts";
 import { resumerSystemes } from "./systemes-prets.ts";
 import { envoyerFichier } from "./televersement.ts";
@@ -125,6 +126,7 @@ export const source: Source = {
   publierModele: (id) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/publish`),
   resoudreModele: (id, choice, conflict) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/resolve`, { choice, conflict }),
   reglages: () => client.lire<ReglagesGeneraux>("/admin/api/settings"),
+  partageIso,
   services: () => client.lire<ServicesServeur>("/admin/api/settings/services"),
   reglerDecouverte: (reglage) => client.ecrire<void>("PATCH", "/admin/api/settings/discovery", reglage),
   reglerDns: (addresses) => client.ecrire<void>("PUT", "/admin/api/settings/dns", { addresses }),

@@ -186,6 +186,7 @@ La plupart des guides sont en français.
 - [Noms internes après le renommage](docs/noms-internes.md) pour les identifiants que vous verrez encore sur le serveur.
 - [Guide d’installation native](docs/native-preparation.md) pour le paquet Debian, ses chemins et ses limites.
 - [Guide d’exploitation](docs/operations.md) pour la configuration initiale, le réseau, les mises à jour, le stockage des médias et le secours.
+- [Partage des ISO en NFS](docs/partage-nfs-images.md) pour le partage en lecture seule et l’ajout d’une ISO par URL HTTPS et empreinte SHA-256.
 - [Guide des accès et de l’API](docs/access-api.md) pour les comptes, les droits et les jetons d’API.
 - [Guide de connexion OpenID Connect](docs/connexion-oidc.md) pour la connexion par Keycloak, Authentik, Authelia ou Cloudflare Access, et le compte de secours.
 - [Issues](https://github.com/TWTCloud/twt-deploy/issues) pour les bugs reproductibles et les retours sur le projet.

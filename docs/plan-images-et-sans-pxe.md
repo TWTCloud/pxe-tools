@@ -125,8 +125,10 @@ nouvelle validation par un administrateur.
 Idée du 26 décembre 2026 : ne stocker chaque ISO qu'une fois. TWT Deploy les télécharge et les vérifie déjà ;
 il les exposerait en lecture seule (NFS) pour qu'un hyperviseur Proxmox VE s'en serve comme stockage d'ISO.
 
-État du code : par défaut, l'ISO est supprimée après extraction des fichiers de démarrage ; le réglage
-`keep_iso` la conserve sur le volume configuré. Aucun partage réseau n'existe.
+Le partage NFS est désactivé à l’installation. Dans la bibliothèque d’images PXE, Ubuntu conserve son ISO
+pour l’installateur. Les téléchargements Debian depuis une ISO suivent le réglage de conservation, accessible
+dans **Réglages → Partage des ISO**. Une image ajoutée par URL suit le cycle du partage, de son téléchargement
+vérifié jusqu’au retrait demandé dans cette rubrique.
 
 Deux voies pour une machine virtuelle, complémentaires :
 

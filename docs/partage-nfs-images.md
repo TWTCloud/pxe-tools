@@ -17,8 +17,8 @@ stockage. Chaque ISO n'est stockée qu'une fois.
 
 ## Régler le partage
 
-Il n'y a pas encore d'écran (lot 11 du [plan](plan-images-et-sans-pxe.md)). Le réglage passe par
-`/settings/iso-share`, réservé aux administrateurs.
+Dans la console, ouvrez **Réglages → Partage des ISO**. Les mêmes réglages sont disponibles sur
+`/settings/iso-share`. La rubrique et ses routes sont réservées aux administrateurs.
 
 `GET` renvoie l'état :
 
@@ -29,11 +29,15 @@ Il n'y a pas encore d'écran (lot 11 du [plan](plan-images-et-sans-pxe.md)). Le 
   "unavailable": null,
   "export": "/var/lib/pxe-tools-share",
   "mount_options": "vers=4.2",
+  "keep_debian_iso": true,
   "job": { "id": "12", "status": "success", "error": null }
 }
 ```
 
-`POST` reçoit un formulaire : `enabled` (`on` ou `off`) et `clients`, répété pour chaque adresse ou sous-réseau.
+`POST` reçoit un formulaire avec `enabled` (`on` ou `off`) et `clients`, répété pour chaque adresse ou sous-réseau.
+Le champ facultatif `keep_debian_iso` (`on` ou `off`) demande de conserver les images du catalogue Debian
+téléchargées sous forme d’ISO. Le téléchargement netboot de la version courante utilise les fichiers de démarrage
+du miroir Debian et continue ainsi. Pour partager son ISO complète, ajoutez-la par URL.
 
 | Réponse | Sens |
 |---|---|
@@ -48,12 +52,13 @@ l'activation.
 
 ## Ajouter une ISO par URL
 
-Préparez le nom du fichier, l’adresse HTTPS de téléchargement et l’empreinte SHA-256 publiée par son éditeur.
+Dans **ISO ajoutées par URL**, indiquez le nom du fichier, l’adresse HTTPS de téléchargement et l’empreinte
+SHA-256 publiée par son éditeur.
 L’ajout utilise les routes d’administration suivantes, avec la même session que le réglage du partage.
 
 | Route | Paramètres et résultat |
 |---|---|
-| `GET /settings/iso-share/images` | `images` donne les imports, leur progression et une éventuelle erreur. `published` donne les noms disponibles dans `template/iso`. |
+| `GET /settings/iso-share/images` | `share` donne les réglages, `images` donne les imports et leur progression. `published` donne les noms disponibles dans `template/iso`. |
 | `POST /settings/iso-share/images` | Formulaire `name`, `url`, `sha256`. Réponse 202 avec l’`id` de la tâche. |
 | `POST /settings/iso-share/images/remove` | Formulaire `id`, identifiant de l’import à retirer. Réponse 202 avec l’`id` de la tâche de retrait. |
 

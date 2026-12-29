@@ -5,6 +5,7 @@
 use super::super::{jobs::json_reply, onboarding::store, ErrorBox, Reply};
 use crate::{
     connect,
+    setting,
     worker::bootstrap::iso_share::{self, Client},
 };
 use hyper::{body::Bytes, StatusCode};
@@ -64,6 +65,7 @@ fn state(db: &Connection, unavailable: Option<&str>) -> Result<Value, ErrorBox> 
         "unavailable": unavailable,
         "export": EXPORT,
         "mount_options": MOUNT_OPTIONS,
+        "keep_debian_iso": setting(db, "keep_iso")? == "on",
         "job": job,
     }))
 }
@@ -77,10 +79,14 @@ fn save(path: &Path, form: &[u8], unavailable: Option<&str>) -> Result<Reply, Er
         refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", field, message)
     };
     let mut enabled = None;
+    let mut keep_debian_iso = None;
     let mut clients = Vec::new();
     for (key, value) in form_urlencoded::parse(form) {
         match (key.as_ref(), value.trim()) {
             ("enabled", value @ ("on" | "off")) if enabled.is_none() => enabled = Some(value == "on"),
+            ("keep_debian_iso", value @ ("on" | "off")) if keep_debian_iso.is_none() => {
+                keep_debian_iso = Some(value.to_owned());
+            }
             ("clients", "") => {}
             ("clients", value) => match value.parse::<Client>() {
                 Ok(client) if clients.contains(&client) => {}
@@ -112,6 +118,9 @@ fn save(path: &Path, form: &[u8], unavailable: Option<&str>) -> Result<Reply, Er
     let apply = enabled || iso_share::enabled(&tx)? || state(&tx, unavailable)?["job"]["status"] == "failed";
     store(&tx, iso_share::ENABLED, if enabled { "on" } else { "off" })?;
     store(&tx, iso_share::CLIENTS, &serde_json::to_string(&clients)?)?;
+    if let Some(value) = keep_debian_iso {
+        store(&tx, "keep_iso", &value)?;
+    }
     if apply {
         iso_share::queue(&tx, "Application du partage NFS des images")?;
     }

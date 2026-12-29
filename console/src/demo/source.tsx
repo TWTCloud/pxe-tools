@@ -30,6 +30,7 @@ import {
   activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, retirerMediaDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo, usagesMediaDemo,
 } from "./systemes.ts";
 import { choisirStockageDemo, creationDemo, creerDossierDemo, dossiersDemo, stockageDemo } from "./stockage.ts";
+import { partageIsoDemo } from "./partage-iso.ts";
 
 type Parc = "exemple" | "vide";
 
@@ -250,6 +251,7 @@ export const source: Source = {
     return tache;
   },
   reglages: async () => reglagesDemo(),
+  partageIso: partageIsoDemo,
   services: async () => servicesDemo(etat.traitementArrete),
   reglerDecouverte: async (r) => reglerDemo({
     ...(r.boot_protocol ? { boot_protocol: r.boot_protocol } : {}),

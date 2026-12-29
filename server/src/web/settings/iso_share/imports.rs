@@ -41,7 +41,7 @@ fn job(status: String, log: Option<String>) -> Value {
 }
 
 fn state(db: &Connection, export: &Path) -> Result<Value, ErrorBox> {
-    let share = super::state(db, None)?;
+    let share = super::state(db, unavailable())?;
     let published = if share["enabled"] == true && share["job"]["status"] != "failed" {
         filenames(&export.join("template/iso"))?
     } else {
@@ -76,7 +76,7 @@ fn state(db: &Connection, export: &Path) -> Result<Value, ErrorBox> {
             Ok(image)
         })?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({"images": images, "published": published}))
+    Ok(json!({"share": share, "images": images, "published": published}))
 }
 
 fn filenames(path: &Path) -> std::io::Result<Vec<String>> {
