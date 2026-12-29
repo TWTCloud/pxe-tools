@@ -32,7 +32,7 @@ class MaintainerScripts(unittest.TestCase):
         cls.scripts = runpy.run_path(str(ROOT / 'packaging/native/build-local-package.py'))
 
     def run_script(self, action, disable_status, *, dangling=False, unit_present=False, list_status=0,
-                   fail_unlink=False):
+                   fail_unlink=False, empty_list=False):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             wants = root / 'etc/systemd/system/multi-user.target.wants'
@@ -43,6 +43,10 @@ class MaintainerScripts(unittest.TestCase):
                 link.symlink_to('../../../../lib/systemd/system/' + unit)
             unrelated = wants / 'local.service'
             unrelated.symlink_to('/usr/lib/systemd/system/local.service')
+            admin = wants / 'pxe-tools-admin.target'
+            admin.symlink_to('/etc/systemd/system/custom-admin.target')
+            pxe = wants / 'pxe-tools.target'
+            pxe.symlink_to('../../../../lib/systemd/system/pxe-tools.target')
             if fail_unlink:
                 (root / 'sitecustomize.py').write_text('''import os
 unlink = os.unlink
@@ -69,6 +73,7 @@ case "$2 $3" in
         [ "$4" = list-unit-files ]
         # The real command fails when a pattern matches no unit file.
         [ "$#" = 4 ] || exit 1
+        if [ "$EMPTY_LIST" = 1 ]; then exit 1; fi
         printf 'local.service enabled enabled\n'
         if [ "$UNIT_PRESENT" = 1 ]; then printf '%s enabled enabled\n' "$UNIT"; fi
         exit "$LIST_STATUS"
@@ -92,10 +97,14 @@ exit 2
                 ['/bin/sh', '-c', script, 'maintainer-script', action, EXCHANGE_VERSION],
                 env=dict(os.environ, PATH=f'{root}:{Path(sys.executable).parent}:{os.environ["PATH"]}',
                          PYTHONPATH=str(root), DPKG_ROOT=str(root), DISABLE_STATUS=str(disable_status),
-                         UNIT=unit, UNIT_PRESENT=str(int(unit_present)), LIST_STATUS=str(list_status)),
+                         UNIT=unit, UNIT_PRESENT=str(int(unit_present)), LIST_STATUS=str(list_status),
+                         EMPTY_LIST=str(int(empty_list))),
                 capture_output=True, text=True,
             )
             self.assertTrue(unrelated.is_symlink())
+            self.assertEqual(os.readlink(admin), '/etc/systemd/system/custom-admin.target')
+            if action == 'purge' and result.returncode == 0:
+                self.assertFalse(pxe.is_symlink())
             return result, link.is_symlink()
 
     def test_absent_units_and_orphan_links_on_configure_remove_and_purge(self):
@@ -106,6 +115,11 @@ exit 2
                         result, link_exists = self.run_script(action, status, dangling=dangling)
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertFalse(link_exists)
+
+    def test_purge_removes_legacy_link_when_systemd_255_lists_no_units(self):
+        result, link_exists = self.run_script('purge', 1, dangling=True, empty_list=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(link_exists)
 
     def test_disable_failure_with_a_present_unit_or_failed_lookup_stops_operation(self):
         for unit_present, list_status in ((True, 0), (False, 1)):
