@@ -46,8 +46,8 @@ PLAN_FIELDS = {
 }
 
 
-def command(*args):
-    return subprocess.check_output(args, timeout=300)
+def command(*args, timeout=300):
+    return subprocess.check_output(args, timeout=timeout)
 
 
 def git(*args):
@@ -226,16 +226,17 @@ def application_run(source):
     raise ValueError('Application behavior did not finish in time on the main push')
 
 
-def fetch(relative, limit, destination=None, *, origin=ORIGIN):
+def fetch(relative, limit, destination=None, *, origin=ORIGIN, timeout=None):
     if not matches(r'[A-Za-z0-9.+~/_-]+', relative) or '..' in relative.split('/'):
         raise ValueError('unsafe origin path')
     with tempfile.TemporaryDirectory(prefix='pxe-apt-public-') as temporary:
         output = Path(temporary) / 'asset'
         result = command('curl', '--proto', '=https', '--silent', '--show-error',
-                         '--max-time', '60', '--max-filesize', str(limit),
+                         '--max-time', '60' if timeout is None else str(timeout), '--max-filesize', str(limit),
                          '--user-agent', 'curl/8.14.1', '--header', 'Cache-Control: no-cache',
                          '--output', str(output),
-                         '--write-out', '%{http_code}', origin + relative)
+                         '--write-out', '%{http_code}', origin + relative,
+                         **({} if timeout is None else {'timeout': timeout}))
         if result == b'404':
             return None
         if result != b'200' or output.stat().st_size > limit:

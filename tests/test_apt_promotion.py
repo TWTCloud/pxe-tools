@@ -8,13 +8,55 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'packaging/ci'))
 import apt_channel as channel
 import apt_promotion as promotion
 import apt_stable_channel as stable_channel
+
+
+class PublicCacheTest(unittest.TestCase):
+    relative = 'dists/stable/InRelease'
+
+    def test_only_a_missing_public_file_is_retried(self):
+        with (patch.object(promotion.time, 'monotonic', return_value=0),
+              patch.object(promotion.time, 'sleep') as sleep,
+              patch.object(channel, 'fetch', side_effect=[None, None, b'signed']) as fetch):
+            self.assertEqual(promotion.fetch_after_publication(self.relative, 12, deadline=120), b'signed')
+            self.assertEqual(sleep.call_args_list, [call(10), call(25)])
+            self.assertEqual(fetch.call_args_list, [call(self.relative, 12, None, timeout=60)] * 3)
+            sleep.reset_mock()
+            fetch.reset_mock(side_effect=True)
+            fetch.side_effect = ValueError('unexpected public response')
+            with self.assertRaisesRegex(ValueError, 'unexpected public response'):
+                promotion.fetch_after_publication(self.relative, 12, deadline=120)
+            fetch.assert_called_once()
+            sleep.assert_not_called()
+
+    def test_a_persistent_404_names_the_file_and_respects_the_deadline(self):
+        with (patch.object(promotion.time, 'monotonic', side_effect=[0, 0, 46, 56, 83, 108, 110]),
+              patch.object(promotion.time, 'sleep') as sleep,
+              patch.object(channel, 'fetch', return_value=None) as fetch):
+            with self.assertRaisesRegex(ValueError, f'{self.relative} .*HTTP 404'):
+                promotion.fetch_after_publication(self.relative, 12, deadline=120)
+            self.assertEqual(sleep.call_args_list, [call(10), call(25)])
+            self.assertEqual([attempt.kwargs['timeout'] for attempt in fetch.call_args_list], [60, 60, 12])
+
+    def test_finish_verifies_the_signed_release_after_a_cache_miss(self):
+        manifest = {}
+        with (patch.object(promotion, 'preflight', return_value=(None, None, None, set())),
+              patch.object(promotion, 'check_stable_release', side_effect=ValueError('bad signed release')),
+              patch.object(channel, 'public_release', return_value='Release') as release,
+              patch.object(channel, 'fetch', side_effect=[None, b'signed']),
+              patch.object(promotion.time, 'sleep') as sleep,
+              patch.object(promotion, 'write_api') as write):
+            with self.assertRaisesRegex(ValueError, 'bad signed release'):
+                promotion.finish(manifest, Path('packages'), Path('notes'))
+        release.assert_called_once_with('stable', signed=b'signed')
+        sleep.assert_called_once_with(10)
+        write.assert_not_called()
 
 
 class PromotionTest(unittest.TestCase):
@@ -52,7 +94,7 @@ class PromotionTest(unittest.TestCase):
             'application_run_id': 123, 'build_run_id': 124, 'stable_version': self.previous,
             'version': self.version, 'numbered': True,
         }, self.build)
-        self.public = {}
+        self.public = {'dists/stable/InRelease': b'signed Stable fixture'}
         self.test = self.release('test')
         self.stable = self.release('stable')
         self.prior_stable = f'X-PXE-Package-Version: {self.previous}\n'
@@ -96,7 +138,7 @@ class PromotionTest(unittest.TestCase):
             metadata += f'X-PXE-Test-Provenance-SHA256: {hashlib.sha256(provenance).hexdigest()}\n'
         return metadata + ''.join(algorithm.upper() + ':\n' + ''.join(rows) for algorithm, rows in sections.items())
 
-    def fetch(self, relative, limit, destination=None):
+    def fetch(self, relative, limit, destination=None, *, timeout=None):
         data = self.public.get(relative)
         if data is None:
             return None
@@ -230,6 +272,7 @@ class PromotionTest(unittest.TestCase):
         with (patch.object(promotion, 'git_tag_commit', return_value=None),
               patch.object(promotion, 'existing_release', return_value=None),
               patch.object(promotion, 'write_api') as write,
+              patch.object(channel, 'fetch', side_effect=self.fetch),
               patch.object(channel, 'public_release', return_value=wrong_commit)):
             with self.assertRaisesRegex(ValueError, 'public Stable proof differs'):
                 promotion.finish(self.manifest, self.build, self.changelogs)
