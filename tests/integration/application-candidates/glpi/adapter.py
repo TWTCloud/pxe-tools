@@ -28,6 +28,7 @@ def services(app):
             './data/glpi:/var/glpi',
             './support:/var/pxe-tools-support:ro',
             './support/session.ini:/usr/local/etc/php/conf.d/zz-pxe-tools-session.ini:ro',
+            './support/proxy-https.conf:/etc/apache2/conf-enabled/zz-pxe-tools-proxy-https.conf:ro',
         ], {'GLPI_SKIP_AUTOINSTALL': 'true', 'GLPI_SKIP_AUTOUPDATE': 'true'}),
     }
 
