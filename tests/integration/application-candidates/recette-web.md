@@ -1,7 +1,7 @@
 # Recette des applications web
 
-Les versions et les empreintes des index OCI sont dans les manifestes des
-candidats. Les index officiels ont été vérifiés le 29 décembre 2026 pour
+Les versions et les empreintes des index OCI figurent dans les manifestes
+des applications. Les index officiels ont été vérifiés le 29 décembre 2026 pour
 `linux/amd64` et `linux/arm64`.
 
 | Application | Version initiale → mise à jour | Licence vérifiée | Image et notes de version |
@@ -10,7 +10,7 @@ candidats. Les index officiels ont été vérifiés le 29 décembre 2026 pour
 | Umami | 3.5.0 → 3.5.1 | [MIT 3.5.0](https://github.com/umami-software/umami/blob/v3.5.0/LICENSE) · [MIT 3.5.1](https://github.com/umami-software/umami/blob/v3.5.1/LICENSE) | [Images du projet](https://github.com/umami-software/umami/pkgs/container/umami) · [Umami 3.5.1](https://github.com/umami-software/umami/releases/tag/v3.5.1) |
 | Gitea | 28.5.0 → 29.0.0 | [MIT 28.5.0](https://github.com/go-gitea/gitea/blob/v28.5.0/LICENSE) · [MIT 29.0.0](https://github.com/go-gitea/gitea/blob/v29.0.0/LICENSE) | [Images du projet](https://hub.docker.com/r/gitea/gitea) · [Gitea 29.0.0](https://github.com/go-gitea/gitea/releases/tag/v29.0.0) |
 
-## Comportement des candidats
+## Comportement des applications
 
 - WordPress initialise le site et le compte par le cœur PHP et utilise
   MariaDB. Le cœur est livré en lecture seule par l’image et ses migrations
@@ -48,3 +48,7 @@ Les trois scénarios vérifient le remplacement de données et de fichiers aprè
 une restauration et après une mise à jour interrompue. La mise au catalogue
 dépend de la réussite de la restauration et de sa vérification sur un autre
 serveur. Le relevé du banc indique les architectures effectivement essayées.
+
+WordPress a passé le cycle complet et la restauration sur une seconde VM
+Debian 13, sur Hyper-V AMD64 et Virtualization.framework ARM64. Son manifeste
+est dans le catalogue.

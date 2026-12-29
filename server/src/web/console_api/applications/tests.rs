@@ -100,20 +100,22 @@ async fn post(bench: &Bench, user: &str, path: &str, body: Value) -> RoutingRepl
 async fn catalogue_et_fiches_ne_rendent_que_les_donnees_de_la_console() {
     let bench = bench();
     let catalogue = get(&bench, ROOT, "/admin/api/applications").await;
-    assert_eq!(catalogue["items"].as_array().unwrap().len(), 3);
-    assert!(catalogue["items"][0].get("images").is_none());
-    assert!(catalogue["items"][0]["fields"].is_array());
-    let manifeste = catalogue["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|app| app["id"] == "nextcloud")
-        .unwrap();
+    let items = catalogue["items"].as_array().unwrap();
+    let manifests = crate::applications::catalogue(std::path::Path::new(super::CATALOGUE)).unwrap();
+    assert_eq!(items.len(), manifests.len());
+    for item in items {
+        assert!(item.get("images").is_none());
+        assert!(item["fields"].is_array());
+    }
+    let manifeste = items.iter().find(|app| app["id"] == "nextcloud").unwrap();
     assert_eq!(
         manifeste["description"]["fr"],
         "Fichiers et agendas partagés"
     );
-    assert_eq!(manifeste["field_groups"]["email"]["fr"], "Envoi des e-mails");
+    assert_eq!(
+        manifeste["field_groups"]["email"]["fr"],
+        "Envoi des e-mails"
+    );
     assert!(manifeste["fields"]
         .as_array()
         .unwrap()

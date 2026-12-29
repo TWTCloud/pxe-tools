@@ -159,7 +159,8 @@ class Deployment(unittest.TestCase):
             with self.subTest(application=app_id):
                 app = manage.App(app_id, lambda *_: None)
                 supplied = dict(hostname=f'{app_id}.example.test', admin_email='tester@example.test',
-                                admin_name='Compte de test', admin_login='tester', company='Exemple')
+                                admin_name='Compte de test', admin_login='tester', company='Exemple',
+                                site_title='Site de qualification')
                 values = runtime.settings(manifest['fields'], {
                     field['name']: supplied[field['name']]
                     for field in manifest['fields'] if field['name'] in supplied
