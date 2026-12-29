@@ -123,7 +123,7 @@ fn fin_acceptee_apres_cloture() {
                 level: "",
                 acknowledge: true,
                 request_id: None,
-                ip: Ipv4Addr::LOCALHOST.into(),
+                ip: Ipv4Addr::new(192, 0, 2, 10).into(),
                 proxy_headers_seen: false,
                 body: b"",
             },

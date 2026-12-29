@@ -90,6 +90,28 @@ class Engine(unittest.TestCase):
                              ('demo', 'pxe-test', '192.0.2.7', fingerprint))
             opened.assert_called_once()
 
+    def test_pxe_target_with_a_contested_identity_is_not_contacted(self):
+        with worker.db_connect() as db:
+            db.executescript("""
+                UPDATE machines SET install_config_json='{"linux_deployment":{"ansible":{"user":"exemple"}}}';
+                INSERT INTO machine_events(machine_id,action_id,level,checkpoint,message) VALUES
+                    (7,8,'warning','install_identity_contested','Identité contestée'),
+                    (7,8,'info','os_first_boot','checkpoint:os_first_boot {"_observed_remote_ip":"192.0.2.7"}');
+            """)
+            db.execute("INSERT INTO machine_events(machine_id,action_id,level,checkpoint,message) "
+                       "VALUES (7,8,'info','install_ssh_identity',?)",
+                       ('Empreinte SSH déclarée par l’installateur : SHA256:' + 'A' * 43,))
+        job = {'machine_action_id': 8, 'machine_id': 7}
+        with (patch.object(worker, 'ansible_execution_identity', return_value=(1, 1, {})),
+              patch.object(remote_hosts, 'accepted_key', return_value=('fixture', 'fixture')) as scan,
+              patch.object(subprocess, 'run', return_value=Mock(stdout='fixture-key')),
+              patch.object(remote_hosts, 'session') as opened):
+            with self.assertRaisesRegex(worker.RemoteRefused, "Vérifiez la machine, puis relancez l’installation"), \
+                    worker.application_machine_session(job):
+                pass
+            scan.assert_not_called()
+            opened.assert_not_called()
+
     def test_linux_redeployment_reuses_the_identity_of_the_last_installation(self):
         with worker.db_connect() as db:
             db.execute("UPDATE machines SET hostname='srv-demo',install_config_json=?",

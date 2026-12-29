@@ -2174,6 +2174,11 @@ def machine_session(machine, action, *, hostname=None, installing=False):
             "AND (checkpoint='install_ssh_identity' OR message GLOB 'Empreinte SSH déclarée par Debian Installer : *') "
             "ORDER BY id DESC LIMIT 1", (action, machine)).fetchone()
         config = db.execute("SELECT install_config_json FROM machines WHERE id=?", (machine,)).fetchone()
+        contested = db.execute(
+            "SELECT 1 FROM machine_events WHERE action_id=? AND machine_id=? "
+            "AND checkpoint='install_identity_contested' LIMIT 1", (action, machine)).fetchone()
+    if contested:
+        raise RemoteRefused("Vérifiez la machine, puis relancez l’installation.")
     if installing:
         expected = (("success", "running", "running"),)
     else:

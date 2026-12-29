@@ -131,7 +131,7 @@ impl Action {
     fn changes_rights(&self) -> bool {
         match self {
             Self::Users(form) | Self::Profile(form) => form.is_some(),
-            Self::ApiAccounts(_) => true,
+            Self::ApiAccounts(_) | Self::Settings(super::settings::Route::FactoryReset, _) => true,
             _ => false,
         }
     }
@@ -141,11 +141,18 @@ impl Action {
             self,
             Self::Device(..)
                 | Self::Linux(..)
+                | Self::Register(_)
                 | Self::WindowsTarget(..)
                 | Self::Bulk(..)
+                | Self::ApiDevices(super::console_api::devices::Route::Create(_))
                 | Self::ApiDeviceActions(_)
                 | Self::ApiInstall(..)
                 | Self::ApiAnsible(_)
+                | Self::ApiApplications(_)
+                | Self::ApiPresets(super::console_api::presets::Route::Delete(_), _)
+                | Self::Preset(super::presets::Route::Detail(_), ..)
+                | Self::ApiSettings(super::console_api::settings::Route::ResetInventory(_), _)
+                | Self::Settings(super::settings::Route::ResetDevices, _)
                 | Self::Activity(..)
                 | Self::ApiActivity(..)
                 | Self::Jobs(_)

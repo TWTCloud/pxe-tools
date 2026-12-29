@@ -522,6 +522,7 @@ fn handle(
                         bearer(request),
                         install::EndReport {
                             status: value("status"),
+                            source: ip,
                             expect_first_boot: arg(&form, "first_boot") == Some("1"),
                             ssh_fingerprint: arg(&form, "ssh_host_fingerprint"),
                             anaconda_log: arg(&form, "anaconda_log"),

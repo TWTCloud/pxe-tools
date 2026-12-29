@@ -204,6 +204,7 @@ fn handle(
             token,
             install::EndReport {
                 status: "success",
+                source: Some(IpAddr::V4(peer)),
                 expect_first_boot: true,
                 ..Default::default()
             },

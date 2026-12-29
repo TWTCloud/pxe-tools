@@ -263,6 +263,54 @@ mod tests {
     }
 
     #[test]
+    fn les_declarations_d_installation_sont_verifiees_sur_le_reseau() {
+        TABLE.set(ARP.to_owned());
+        let token = "c".repeat(64);
+        for (peer, accepted) in [
+            ("192.0.2.66", false),
+            ("192.0.2.10", true),
+            ("192.0.2.68", true),
+        ] {
+            let site = Site::new();
+            let db = site.open();
+            db.execute_batch(&format!(
+                "UPDATE machines SET status='installing' WHERE id=1;
+                 INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,1,'install_only','running','{token}');
+                 INSERT INTO installations(machine_id,action_id,install_status) VALUES(1,3,'in_progress');"
+            ))
+            .unwrap();
+            let (status, _) = site.send(
+                Method::Post,
+                peer,
+                &format!("/api/install-end?mac={WIPED}"),
+                &token,
+                "",
+            );
+            let (_, receipt) = site.send(
+                Method::Post,
+                peer,
+                &format!("/api/internal/checkpoint?mac={WIPED}&code=os_first_boot&ack=1"),
+                &token,
+                "{}",
+            );
+            let boot: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM machine_events WHERE action_id=3 AND checkpoint='os_first_boot')",
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(
+                (status, receipt.as_str(), boot),
+                if accepted {
+                    (200, "accepted\n", true)
+                } else {
+                    (403, "", false)
+                },
+                "{peer}"
+            );
+        }
+    }
+
+    #[test]
     fn an_inventory_is_only_replaced_from_a_card_of_its_device() {
         TABLE.set(ARP.to_owned());
         let site = Site::new();
