@@ -158,13 +158,15 @@ export function EtatPort({ etat, nomHote }: { etat: PortConsole; nomHote: string
   const [port, setPort] = useState(String(etat.port));
   const [refus, setRefus] = useState<string>();
   const ouvrir = useRef<HTMLAnchorElement>(null);
-  const poursuivreAuClavier = useRef(false);
+  const declencheur = useRef<HTMLButtonElement>(null);
   const portEssaye = etat.trial?.mine ? etat.trial.port : undefined;
-  // Le bouton Essayer disparaît quand le serveur a ouvert le port. Le focus suit sa prochaine action.
+  // React peut réutiliser le bouton Essayer pour Annuler l’essai. Le focus va vers le nouveau port
+  // si la personne est encore sur ce bouton ou si le navigateur a perdu le focus en le retirant.
   useEffect(() => {
-    if (portEssaye === undefined || !poursuivreAuClavier.current) return;
-    poursuivreAuClavier.current = false;
-    if (document.activeElement === document.body) ouvrir.current?.focus();
+    const bouton = declencheur.current;
+    if (portEssaye === undefined || !bouton) return;
+    declencheur.current = null;
+    if (document.activeElement === bouton || document.activeElement === document.body) ouvrir.current?.focus();
   }, [portEssaye]);
   const correct = /^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536 && Number(port) !== etat.http_port;
   if (!etat.direct)
@@ -182,13 +184,13 @@ export function EtatPort({ etat, nomHote }: { etat: PortConsole; nomHote: string
     );
   }
   const essayer = (e: MouseEvent<HTMLButtonElement>) => {
-    poursuivreAuClavier.current = document.activeElement === e.currentTarget;
+    declencheur.current = document.activeElement === e.currentTarget ? e.currentTarget : null;
     setRefus(undefined);
     source.essayerPort(Number(port)).then(
       () => invalider(),
-      (e: Error) => {
-        poursuivreAuClavier.current = false;
-        setRefus(e instanceof ErreurApi ? e.message : "La demande n’a pas abouti.");
+      (erreur: Error) => {
+        declencheur.current = null;
+        setRefus(erreur instanceof ErreurApi ? erreur.message : "La demande n’a pas abouti.");
       },
     );
   };
