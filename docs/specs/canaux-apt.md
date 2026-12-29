@@ -24,12 +24,15 @@ devient une PR de version, sa validation dans Test et une décision de William.
 2. Une fusion qui augmente `packaging/ci/release-version.txt` par rapport
    à son premier parent utilise ce numéro exact. Les deux changelogs Debian
    doivent porter ce numéro. Une autre fusion utilise
-   `<stable>+git.<hauteur>.<sha-court>`, où `stable` vient du dépôt stable
-   signé et la hauteur compte les commits de la chaîne des premiers parents.
-   Avec la bêta 71, `dpkg` ordonne
-   `0.1.0~beta71 < 0.1.0~beta71+git.319.0123456789ab < 0.1.0~beta72`.
+   `<version-de-base>+git.<hauteur>.<sha-court>`. La version de base est la
+   plus récente entre le numéro suivi dans le commit et celui de Stable signé.
+   La hauteur compte les commits de la chaîne des premiers parents. Avec
+   Stable en bêta 73, `dpkg` ordonne les versions Test
+   `0.1.0~beta75 < 0.1.0~beta75+git.497.0123456789ab < 0.1.0~beta76`.
    Les paquets utilisent la même version Debian. La version respecte la
-   longueur acceptée par les constructeurs.
+   longueur acceptée par les constructeurs. Le schéma 4 de la provenance
+   identifie cette règle. Les builds ordinaires des schémas 1 à 3 gardent
+   leur version calculée depuis Stable.
 3. La publication consomme l’artefact immuable après le succès de la
    première tentative du run de construction. Elle vérifie l’identité
    du dépôt, des workflows et du run **Application behavior**, le SHA
@@ -38,11 +41,11 @@ devient une PR de version, sa validation dans Test et une décision de William.
    jobs protégés de `main` dans `prod`. Les artefacts de PR ou de fork
    sont réservés aux vérifications.
 
-Pendant la validation d’un numéro exact, celui-ci reste supérieur aux builds
-ordinaires calculés depuis la stable courante. Une installation avec
-`apt install twt-deploy=VERSION` permet de choisir une version renommée
-encore indexée. Si le module est installé, sélectionnez le même numéro
-pour `twt-deploy-ansible`.
+Les builds ordinaires qui suivent une version numérotée peuvent mettre à
+jour les machines du canal Test avant la promotion de cette version. Une
+installation avec `apt install twt-deploy=VERSION` permet de choisir une
+version encore indexée. Si le module est installé, sélectionnez le même
+numéro pour `twt-deploy-ansible`.
 
 ## Isolation, rétention et renouvellement
 
