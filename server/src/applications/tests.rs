@@ -269,7 +269,12 @@ fn settings_and_one_time_access_are_encrypted_and_expire() {
 #[test]
 fn changing_a_supplied_adapter_blocks_the_whole_bundle() {
     let apps = catalogue(module_root()).unwrap();
-    assert_eq!(apps.len(), 3);
+    let manifests = fs::read_dir(module_root().join("catalogue"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("application.json"))
+        .filter(|manifest| manifest.is_file())
+        .count();
+    assert_eq!(apps.len(), manifests);
     assert!(apps.iter().any(|app| app["id"] == "nextcloud"
         && app["fields"]
             .as_array()
