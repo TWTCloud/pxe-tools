@@ -56,3 +56,6 @@ est dans le catalogue.
 Umami a passé le même cycle sur les deux architectures. Une recette dédiée
 a validé l’installation neuve de 3.5.1, la réinitialisation et l’absence du
 secret dans les sorties `psql` et PostgreSQL en cas de refus pendant `COPY`.
+
+Gitea a passé le même cycle sur les deux architectures. Les deux VM natives
+ont aussi vérifié le premier compte sur une installation neuve de 29.0.0.
