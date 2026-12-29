@@ -3,8 +3,7 @@
 TWT Deploy peut exposer ses ISO par NFS, en lecture seule, pour qu'un hyperviseur Proxmox VE s'en serve comme
 stockage. Chaque ISO n'est stockée qu'une fois.
 
-> **Pas encore essayé sur un vrai Proxmox VE.** Le partage est désactivé par défaut. Les points à confirmer
-> sont en fin de page.
+Le partage est désactivé par défaut. Le montage et le démarrage d’une ISO ont été vérifiés avec Proxmox VE 9.3.1.
 
 ## Conditions
 
@@ -76,6 +75,32 @@ pvesm add nfs pxe-tools --server ADRESSE_DE_PXE_TOOLS --export /var/lib/pxe-tool
 Garder `iso` comme seul contenu : le partage est en lecture seule. Garder `vers=4.2` : sans cette option,
 Proxmox VE cherche le partage par des services que TWT Deploy n'ouvre pas.
 
+## Retirer le stockage de Proxmox VE
+
+Arrêtez les machines qui utilisent des ISO sur ce stockage ou éjectez leurs ISO. Retirez ensuite le stockage de
+la configuration Proxmox VE.
+
+```bash
+pvesm remove pxe-tools
+```
+
+Sur chaque nœud qui utilisait le stockage, vérifiez le point de montage exact. Sur Proxmox VE 9.3.1, le retrait
+du stockage a laissé le montage NFS et son sous-montage en place. Dans cet exemple, le chemin du stockage
+`pxe-tools` est `/mnt/pve/pxe-tools`.
+
+```bash
+findmnt --submounts --mountpoint /mnt/pve/pxe-tools
+```
+
+Si le montage listé correspond au partage retiré, démontez ce point et les sous-montages encore présents,
+puis vérifiez que `findmnt` ne liste plus ce point. Si un démontage échoue parce qu’un lecteur utilise encore
+l’ISO, arrêtez-le avant de réessayer. [Manuel d’`umount`](https://man7.org/linux/man-pages/man8/umount.8.html)
+
+```bash
+umount --recursive -- /mnt/pve/pxe-tools
+findmnt --submounts --mountpoint /mnt/pve/pxe-tools
+```
+
 ## Ce qui est posé sur le serveur
 
 - L'unité `pxe-tools-nfs.service`, et l'export dans `/etc/exports.d/pxe-tools.exports`.
@@ -95,16 +120,17 @@ images ne sont jamais modifiées. Si l'application échoue, le partage est retir
 - Avec `firewalld`, les règles vont dans la zone par défaut. Si `firewalld` est arrêté au moment du retrait, ses
   règles permanentes restent, sans export derrière.
 
-## À confirmer sur un vrai Proxmox VE (lot 8)
+## Recette sur Proxmox VE (lot 8)
 
-Chaque point tient dans une constante : en tête de `docker/worker/scripts/iso-share.py`, ou dans
-`server/src/web/settings/iso_share.rs` pour les options de montage.
+Sur Hyper-V AMD64, Proxmox VE 9.3.1 (noyau `7.0.14-37-pve`) a monté sur le seul port 2049/tcp le partage
+fourni par Debian 13.8 avec UFW et le paquet TWT Deploy `0.1.0~beta75+git.498.93a03c157312`. Le lien et
+le sous-montage de `debian-13.8.0-amd64-netinst.iso` ont été suivis. Son empreinte concorde, l’écriture est
+refusée et le client hors liste reçoit un refus même quand le pare-feu laisse passer le port. Une VM avec KVM
+actif a démarré cette ISO jusqu’à l’installateur Debian.
 
-1. Les liens de `template/iso` et les répertoires montés sous `sources` sont suivis, dans la liste des ISO comme
-   au démarrage d'une machine virtuelle (`ISO_DIRECTORY`, `SOURCES`).
-2. Un stockage en lecture seule est accepté quand `template/iso` existe déjà et que son seul contenu est `iso`.
-3. `vers=4.2` et le seul port 2049/tcp suffisent (`MOUNT_OPTIONS`, `PORT`).
-4. La lecture passe avec `all_squash` et `subtree_check` (`EXPORT_OPTIONS`).
-5. Les ISO Debian et Ubuntu conservées démarrent telles quelles (`ORIGINAL_ISOS`).
-6. L'hyperviseur reste utilisable quand le partage est absent, puis le retrouve ; le retrait du stockage démonte
-   aussi les sous-montages.
+À l’arrêt du partage, le stockage local de Proxmox VE reste utilisable et la liste du stockage NFS devient
+temporairement indisponible. Après réactivation, le même montage a retrouvé l’ISO sans remontage manuel.
+
+Cette recette a utilisé une ISO Debian déjà présente dans le banc. Le téléchargement d’une ISO par URL et
+le montage NFS d’un import ont leurs propres essais. Le démarrage d’une ISO Ubuntu conservée via ce partage
+reste à essayer sur Proxmox VE.
