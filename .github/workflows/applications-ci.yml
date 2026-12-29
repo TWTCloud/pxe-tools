@@ -71,7 +71,8 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    # Paperless-ngx runs migrations each time the web service starts again.
+    timeout-minutes: ${{ matrix.application == 'paperless-ngx' && 40 || 20 }}
     steps:
       - name: Récupérer le candidat
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
