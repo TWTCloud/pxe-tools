@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
+import base64
 import contextlib
 import importlib.util
 import json
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import unittest
 from unittest.mock import Mock, patch
@@ -222,6 +224,43 @@ class Engine(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         steps = [match.groups() for line in run.stdout.splitlines() if (match := worker.APPLICATION_STEP.fullmatch(line))]
         self.assertEqual(steps, [('controle', 'ok')])
+
+    def test_delegated_application_io_works_without_the_default_ssh_home(self):
+        executable = shutil.which('ansible-playbook')
+        if not executable:
+            self.skipTest('ansible-playbook indisponible')
+        with socket.socket(socket.AF_UNIX) as probe:
+            try:
+                probe.bind(str(self.root / 'rpc-test'))
+            except PermissionError:
+                self.skipTest('socket local interdit dans le bac à sable')
+        source = (ROOT / 'modules/applications/applications.yml').read_text()
+        tasks = []
+        for marker in ('    - name: Examiner la demande et la destination sur le contrôleur\n',
+                       '        - name: Écrire le résultat privé sur le contrôleur\n'):
+            task = marker + source.split(marker, 1)[1].split('\n\n', 1)[0]
+            tasks.append(textwrap.indent(textwrap.dedent(task), '    '))
+        playbook = self.root / 'controller-io.yml'
+        playbook.write_text('---\n- hosts: target\n  gather_facts: false\n  tasks:\n' + '\n'.join(tasks) + '\n')
+        request = self.root / 'request.json'
+        request.write_text('{}')
+        request.chmod(0o600)
+        result = self.root / 'result.json'
+        outcome = {'changed': False}
+        variables = {'applications_request': str(request), 'applications_result': str(result),
+                     'application_outcome': {'content': base64.b64encode(json.dumps(outcome).encode()).decode()}}
+        unavailable_home = self.root / 'unavailable-home'
+        unavailable_home.touch()
+        config = self.root / 'ansible.cfg'
+        config.write_text('[defaults]\n')
+        run = subprocess.run([executable, '-i', 'target,', '-e', json.dumps(variables), playbook],
+                             env={**os.environ, 'HOME': str(self.root), 'ANSIBLE_NOCOLOR': '1',
+                                  'ANSIBLE_CONFIG': str(config), 'ANSIBLE_STDOUT_CALLBACK': 'default',
+                                  'ANSIBLE_REMOTE_TMP': str(unavailable_home / 'tmp'), 'ANSIBLE_PIPELINING': '0'},
+                             cwd=self.root, text=True, capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(json.loads(result.read_text()), outcome)
+        self.assertEqual(result.stat().st_mode & 0o777, 0o600)
 
     def test_worker_runs_maintenance_and_preserves_backup_metadata(self):
         address = 'https://app.example.test'

@@ -23,6 +23,9 @@
     - name: Examiner la demande et la destination sur le contrôleur
       become: false
       delegate_to: localhost
+      vars:
+        # Le compte du contrôleur peut ne pas avoir de répertoire personnel utilisable.
+        ansible_remote_tmp: "{{ applications_request | dirname }}/.ansible-tmp"
       no_log: true
       ansible.builtin.stat:
         path: "{{ item }}"
@@ -161,6 +164,8 @@
           no_log: true
           become: false
           delegate_to: localhost
+          vars:
+            ansible_remote_tmp: "{{ applications_request | dirname }}/.ansible-tmp"
           ansible.builtin.copy:
             content: "{{ application_outcome.content | b64decode }}"
             dest: "{{ applications_result }}"
