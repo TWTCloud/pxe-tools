@@ -209,6 +209,7 @@ Most guides are in French.
 - [Internal names after the rename](docs/noms-internes.md#internal-names) explains the identifiers you will still see on the server.
 - [Native installation guide](docs/native-preparation.md) covers the Debian package, its paths, and its limits.
 - [Operations guide](docs/operations.md) covers initial setup, networking, updates, media storage, and recovery.
+- [NFS ISO sharing](docs/partage-nfs-images.md) covers the read-only export and importing an ISO by HTTPS URL and SHA-256.
 - [API and access guide](docs/access-api.md) covers accounts, permissions, and API tokens.
 - [OpenID Connect sign-in guide](docs/connexion-oidc.md) covers Keycloak, Authentik, Authelia and Cloudflare Access sign-in, and the break-glass account.
 - [Issues](https://github.com/TWTCloud/twt-deploy/issues) for reproducible bugs and project feedback.

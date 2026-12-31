@@ -8,6 +8,10 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::{fmt, net::Ipv4Addr, path::Path, str::FromStr};
 
 pub(crate) const JOB: &str = "system:apply_iso_share";
+pub(crate) const IMPORT: &str = "system:import_shared_iso";
+pub(crate) const REMOVE: &str = "system:remove_shared_iso";
+pub(crate) const IMAGE_KEY: &str = "iso_share_image_";
+pub(crate) const REMOVE_KEY: &str = "iso_share_remove_";
 pub(crate) const ENABLED: &str = "iso_share_enabled";
 pub(crate) const CLIENTS: &str = "iso_share_clients";
 /// Wider than the largest private network, a subnet no longer restricts anything.

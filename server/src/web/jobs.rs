@@ -8,7 +8,7 @@ use super::{
     ui::{page, status_badge, ConsoleSection},
     ErrorBox, Reply,
 };
-use crate::{connect, media, worker::bootstrap::APPLY_NETWORK};
+use crate::{connect, media, worker::bootstrap::{iso_share, APPLY_NETWORK}};
 use hyper::{Method, Response, StatusCode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 use serde::Serialize;
@@ -217,7 +217,7 @@ pub(super) fn requeue(db: &Connection, id: i64) -> rusqlite::Result<bool> {
         "UPDATE init_jobs SET status='pending', created_at=CURRENT_TIMESTAMP, started_at=NULL, ended_at=NULL,
            updated_at=NULL, progress_percent=0, message=NULL,
            log=CASE WHEN job_type LIKE 'image:delete:%' THEN log ELSE '' END
-         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3,?4) AND job_type NOT GLOB 'remote:*'
+         WHERE id=?1 AND status='failed' AND job_type NOT IN (?2,?3,?4,?5,?6) AND job_type NOT GLOB 'remote:*'
            AND NOT EXISTS (
              SELECT 1 FROM init_jobs AS active
              WHERE active.job_type=init_jobs.job_type AND active.status IN ('pending','running')
@@ -226,7 +226,9 @@ pub(super) fn requeue(db: &Connection, id: i64) -> rusqlite::Result<bool> {
             id,
             media::REDHAT_JOB,
             APPLY_NETWORK,
-            crate::iso_storage::CREATE_JOB
+            crate::iso_storage::CREATE_JOB,
+            iso_share::IMPORT,
+            iso_share::REMOVE,
         ],
     )? != 0)
 }
@@ -250,7 +252,7 @@ pub(super) fn retryable(db: &Connection, id: i64, kind: &str, status: &str) -> r
     Ok(status == "failed"
         && !windows
         && !kind.starts_with("remote:")
-        && ![media::REDHAT_JOB, APPLY_NETWORK, crate::iso_storage::CREATE_JOB].contains(&kind))
+        && ![media::REDHAT_JOB, APPLY_NETWORK, crate::iso_storage::CREATE_JOB, iso_share::IMPORT, iso_share::REMOVE].contains(&kind))
 }
 
 /// Ce que dit l’application du réseau PXE dans cet état, avec l’échec relevé dans son journal.
@@ -302,6 +304,9 @@ pub(super) fn title(kind: &str) -> &str {
         "system:nginx_reload" => "Mise à jour de l’interface",
         media::JOB => "Préparation d’un média",
         crate::iso_storage::CREATE_JOB => "Création d’un dossier ISO",
+        iso_share::JOB => "Application du partage NFS",
+        iso_share::IMPORT => "Téléchargement d’une ISO pour le partage NFS",
+        iso_share::REMOVE => "Retrait d’une ISO du partage NFS",
         media::REDHAT_JOB => "Téléchargement et préparation de RHEL",
         kind if kind.starts_with("image:delete:") && kind.contains('/') => "Retrait d’un média",
         kind if kind.starts_with("image:delete:") => "Suppression d’une image",

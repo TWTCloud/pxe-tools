@@ -1,7 +1,8 @@
 # Plan : images retirables, Alpine exigée pour PXE, usage sans PXE
 
-Date : 26 décembre 2026. État : lots 1, 2 et 4 fusionnés, lot 3 fusionné côté serveur
-(voir « État des lots 1 à 4 »). Les écrans attendent la pile de la console React.
+Date : 26 décembre 2026. Le serveur couvre les lots 1 à 4. Dans **Systèmes → Système de service**, la
+console permet de préparer Alpine à l’avance, de suivre le téléchargement, de le relancer après un
+échec et de demander le retrait quand le serveur PXE est désactivé.
 
 ## Règles décidées
 
@@ -41,16 +42,17 @@ Pourquoi la règle 3 : un serveur PXE sans image de découverte laisse une machi
 | 6. Écrans | Boutons « Retirer » et messages dans la console React. | 4, 5 et pile de la console |
 | 7. Sans PXE | Dire dans l'assistant et les réglages que l'outil peut servir au seul provisionnement ; masquer ou refuser ce qui a besoin du réseau PXE (nouvel inventaire, secours). Suite : serveurs distants, PR 453. | 6 |
 
-### État des lots 1 à 4 (26 décembre 2026)
+### État des lots 1 à 4
 
-| Lot | Fusionné dans `main` | Reste à faire |
-|---|---|---|
-| 1. Alpine exigée | PR 470 : contrôle avant chaque démarrage de dnsmasq (réglages, « Appliquer la configuration », tâche réseau, assistant, redémarrage). Sans image vérifiée, ni DHCP ni TFTP, et la tâche échoue en disant de télécharger Alpine. | Essais sur VM |
-| 2. Alpine vérifiée | PR 470 : empreintes SHA-256 enregistrées à la préparation, recalculées à chaque démarrage du réseau PXE. | Essais sur VM |
-| 3. Télécharger Alpine à l'avance | PR 474, côté serveur : API d'état et de téléchargement, progression, raison d'un échec, relance. | Écrans, essais sur VM |
-| 4. Retirer Alpine | PR 474, côté serveur : API de retrait, refus prévus, nom vérifié par le serveur, conditions revérifiées par le worker. | Bouton dans la console (lot 6), essais sur VM |
+| Lot | Fusionné dans `main` |
+|---|---|
+| 1. Alpine exigée | PR 470 : contrôle avant chaque démarrage de dnsmasq (réglages, « Appliquer la configuration », tâche réseau, assistant, redémarrage). Sans image vérifiée, ni DHCP ni TFTP, et la tâche échoue en disant de télécharger Alpine. |
+| 2. Alpine vérifiée | PR 470 : empreintes SHA-256 enregistrées à la préparation, recalculées à chaque démarrage du réseau PXE. |
+| 3. Télécharger Alpine à l'avance | PR 474 : API d'état et de téléchargement, progression, raison d'un échec, relance. En mode console seule, l’API permet de préparer une image absente. |
+| 4. Retirer Alpine | PR 474 : API de retrait, refus prévus, nom vérifié par le serveur, conditions revérifiées par le worker. |
 
-Les essais sur VM sont listés dans les PR 470 et 474.
+La console affiche la raison d’un retrait bloqué. Quand le retrait est possible, elle demande de
+saisir `Alpine`. Le service de traitement revérifie les conditions au moment du retrait.
 
 Choix retenu : le refus se fait dans la tâche réseau, pas à l'enregistrement des réglages. PXE reste noté
 « activé », mais le serveur ne répond à aucune machine. Raison : le worker lance alors lui-même le
@@ -65,12 +67,24 @@ Un refus à l'enregistrement supprimerait cette reprise, et ne couvrirait pas un
   efface toutes les versions.
 - Retrait d'un média Windows ou Red Hat utilisé par une installation en cours : refus, comme pour les autres.
 
-## Essais réels à prévoir
+## Recettes Alpine sur machine
 
-- Activation depuis les réglages sans Alpine : refus, puis réussite après téléchargement.
-- Téléchargement d'Alpine interrompu : le serveur PXE reste éteint.
-- Retrait d'Alpine avec PXE actif : refus ; avec PXE désactivé : réussite, puis réactivation qui la retélécharge.
-- Machine BIOS et machine UEFI démarrées pendant le téléchargement : aucune réponse du serveur.
+- Sur Debian 13 AMD64 sous Hyper-V, les clients BIOS Gen1 et UEFI Gen2 en mode standard ne reçoivent ni DHCP ni
+  TFTP quand Alpine manque, pendant son premier téléchargement ou après la coupure de ce transfert. La console
+  répond et le téléchargement vérifié réactive le réseau. Lors de la rotation, les deux clients démarrent sur
+  Alpine 3.24.3 pendant le téléchargement de 3.24.4, puis sur 3.24.4 après sa vérification. La recette couvre
+  également une mise à niveau du paquet avec PXE actif. [Recette Hyper-V de #470](https://github.com/TWTCloud/twt-deploy/pull/470#issuecomment-8088252529)
+- Le 29 décembre, le rejeu sous Hyper-V confirme le refus au redémarrage de dnsmasq avec le `modloop` de l’image
+  officielle Alpine 3.24.4 absent ou tronqué. La remise en place du fichier d’origine puis, lors d’un second
+  essai, son téléchargement vérifié par le worker rétablissent DHCP et TFTP.
+- Sur Hyper-V, le retrait par API est refusé avec PXE actif. Après désactivation et confirmation du nom, il
+  retire les deux versions préparées et préserve le fichier témoin. Après le nouveau téléchargement vérifié,
+  le worker réactive PXE et les deux clients terminent leur découverte. [Recette Hyper-V de #474](https://github.com/TWTCloud/twt-deploy/pull/474#issuecomment-8088800506)
+- Sur le Mac mini, Debian 13 ARM64 a vérifié le redémarrage d’un téléchargement interrompu et la reprise d’un
+  retrait interrompu dans la même tâche. AlmaLinux 10.3 ARM64 a confirmé le cycle de retrait et de réactivation
+  avec SELinux en mode `Enforcing`. [Recette APT ARM64](https://github.com/TWTCloud/twt-deploy/pull/474#issuecomment-8088564503) · [Recette RPM ARM64](https://github.com/TWTCloud/twt-deploy/pull/474#issuecomment-8088659360)
+
+Il reste à essayer un démarrage PXE sur une machine ARM64 physique et à mesurer la durée de vérification sur disque lent.
 
 ## Direction du produit (précisée le 26 décembre 2026)
 
@@ -125,8 +139,10 @@ nouvelle validation par un administrateur.
 Idée du 26 décembre 2026 : ne stocker chaque ISO qu'une fois. TWT Deploy les télécharge et les vérifie déjà ;
 il les exposerait en lecture seule (NFS) pour qu'un hyperviseur Proxmox VE s'en serve comme stockage d'ISO.
 
-État du code : par défaut, l'ISO est supprimée après extraction des fichiers de démarrage ; le réglage
-`keep_iso` la conserve sur le volume configuré. Aucun partage réseau n'existe.
+Le partage NFS est désactivé à l’installation. Dans la bibliothèque d’images PXE, Ubuntu conserve son ISO
+pour l’installateur. Les téléchargements Debian depuis une ISO suivent le réglage de conservation, accessible
+dans **Réglages → Partage des ISO**. Une image ajoutée par URL suit le cycle du partage, de son téléchargement
+vérifié jusqu’au retrait demandé dans cette rubrique.
 
 Deux voies pour une machine virtuelle, complémentaires :
 
@@ -158,8 +174,9 @@ Lots, après les lots 1 à 7 :
 | 10. ISO libre | Ajout par adresse et empreinte, progression, retrait (lot 5), place disponible vérifiée avant le téléchargement. | 9 |
 | 11. Écrans et API | Réglages du partage, liste des images partagées, mêmes actions par l'API. | 10 et pile de la console |
 
-Lot 9 codé avant l'essai du lot 8, faute de machine : le partage reste désactivé par défaut, et ce que l'essai
-doit confirmer est listé dans [partage-nfs-images.md](partage-nfs-images.md).
+Le partage reste désactivé par défaut. La recette Hyper-V avec Proxmox VE 9.3.1 a confirmé le lot 8 pour une ISO
+Debian et relevé qu’un démontage explicite peut être nécessaire au retrait du stockage. Le guide indique la
+procédure et les essais restants. [Partage des ISO](partage-nfs-images.md)
 
 ## Repérer une machine en découverte (demandé le 26 décembre 2026)
 

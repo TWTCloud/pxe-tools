@@ -135,7 +135,7 @@ passent par l’API de la console, avec les droits **Consulter les images PXE** 
 
 | Demande | Effet |
 |---|---|
-| `GET /admin/api/systems/service` | État (`absent`, `pending`, `preparing`, `ready`, `failed`, `deleting`), progression, raison d’un échec, place occupée, actions permises avec le motif d’un refus. |
+| `GET /admin/api/systems/service` | État (`absent`, `pending`, `preparing`, `ready`, `failed`, `deleting`), opération associée (`prepare` ou `remove`), progression, raison d’un échec, place occupée, actions permises avec le motif d’un refus. |
 | `POST /admin/api/systems/service/prepare` avec `{}` | Télécharge et vérifie Alpine, ou relance après un échec. Le réseau PXE n’est pas démarré. |
 | `DELETE /admin/api/systems/service` avec `{"confirm":"Alpine"}` | Retire toutes les versions d’Alpine présentes. |
 
