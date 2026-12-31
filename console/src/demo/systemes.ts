@@ -1,6 +1,6 @@
 /** Les systèmes de la maquette : ce qui se télécharge ou se supprime ici ne dure que le temps de la page. */
 import { ErreurApi } from "../api/client.ts";
-import type { Catalogue, EtatCatalogue, EtatSysteme, MediaImporte, OffresMedias, Systeme, Systemes, SystemeService, UsagesSysteme } from "../api/types.ts";
+import type { Catalogue, EtatCatalogue, EtatSysteme, MediaImporte, OffresMedias, Systeme, Systemes, UsagesSysteme } from "../api/types.ts";
 
 const LIBRE = { allowed: true, reason: null };
 
@@ -23,23 +23,6 @@ let medias: MediaImporte[] = [
   { key: `windows/${"b".repeat(64)}`, family: "windows", title: "Windows 11", version: null, arch: "amd64", editions: ["Windows 11 Famille", "Windows 11 Professionnel"], state: "ready", size_bytes: 6_900_000_000, delete: LIBRE },
 ];
 let automatique: Catalogue["auto"] = { enabled: false, interval_hours: 168 };
-let servicePresent = true;
-
-export function systemeServiceDemo(): SystemeService {
-  return {
-    name: "Alpine", version: "3.22", state: servicePresent ? "ready" : "absent",
-    progress: null, message: null, job: null, size_bytes: servicePresent ? 512 * 1024 * 1024 : 0,
-    actions: { download: servicePresent ? null : LIBRE, delete: servicePresent ? LIBRE : null },
-  };
-}
-
-export function preparerServiceDemo() {
-  servicePresent = true;
-}
-
-export function retirerServiceDemo() {
-  servicePresent = false;
-}
 
 export function bibliothequeDemo(vide: boolean): Systemes {
   const presentes = vide ? images.slice(0, 1) : images;

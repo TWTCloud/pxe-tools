@@ -8,13 +8,12 @@ import type {
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
   ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, ConfirmationPartition, DemandePartition, ModelePropose, NouveauModele,
   VerificationPartition, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
-  ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
+  ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, SystemeService, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
   ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
   ChangementCompte, Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SaisieCompte, SaisieGroupe, SaisieJeton, SecretJeton,
   Stockage, Dossiers, DossierDemande, OffresMedias,
-  SystemeService,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
