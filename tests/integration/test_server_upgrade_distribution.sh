@@ -255,7 +255,7 @@ if [ "$variant" = apt ]; then
             # The package refuses to stop a worker that still has a subprocess.
             settled=0
             for _ in {1..120}; do
-                busy=$(sqlite3 -readonly /var/lib/pxe-tools/pxe-tools.sqlite \
+                busy=$(sqlite3 -readonly -cmd '.timeout 5000' /var/lib/pxe-tools/pxe-tools.sqlite \
                     "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE status IN ('pending','running'));")
                 worker=$(systemctl show -p MainPID --value pxe-tools-worker.service)
                 group=$(systemctl show -p ControlGroup --value pxe-tools-worker.service)
@@ -411,9 +411,9 @@ if [[ "$variant" == apt ]]; then
         for _ in {1..90}; do
             pid=$(systemctl show --property=MainPID --value "$worker")
             group=$(systemctl show --property=ControlGroup --value "$worker")
-            busy=$(sqlite3 -readonly "$db" \
+            busy=$(sqlite3 -readonly -cmd '.timeout 5000' "$db" \
                 "SELECT EXISTS (SELECT 1 FROM init_jobs WHERE status IN ('pending','running'));")
-            phase=$(sqlite3 -readonly "$db" \
+            phase=$(sqlite3 -readonly -cmd '.timeout 5000' "$db" \
                 "SELECT json_extract(value,'$.phase') FROM settings WHERE key='apt_console_update';")
             updater_state=$(systemctl show --property=ActiveState --value "$updater")
             if [[ "$pid" =~ ^[1-9][0-9]*$ && "$group" == /* && "$busy" == 0 ]] &&
