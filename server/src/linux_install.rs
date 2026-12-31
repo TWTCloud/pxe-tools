@@ -42,7 +42,7 @@ impl Source {
         }
         matches!(self, Self::Rpm { distro, version }
             if distro == "fedora" || (distro == "oracle" && version == "10.3")
-                || (distro == "rocky" && version == "10" && arch == "amd64"))
+                || (distro == "rocky" && version == "10" && matches!(arch, "amd64" | "arm64")))
             .then_some("rd.live.ram=1")
     }
 
