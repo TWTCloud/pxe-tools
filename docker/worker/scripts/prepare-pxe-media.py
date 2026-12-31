@@ -408,9 +408,9 @@ def claim_upload(directory, name, target):
 
 def rhel_members(iso, *, extra_files=(), prefixes=RHEL_PREFIXES, boot_only=False):
     allowed = {".treeinfo", *RHEL_BOOT} if boot_only else RHEL_FILES.union(extra_files)
-    required = [".treeinfo", *RHEL_BOOT]
+    required = list(RHEL_BOOT)
     if not boot_only:
-        required += ["BaseOS/repodata/repomd.xml", "AppStream/repodata/repomd.xml"]
+        required += [".treeinfo", "BaseOS/repodata/repomd.xml", "AppStream/repodata/repomd.xml"]
     return iso_members(iso, lambda name: name in allowed or name.startswith(prefixes), required)
 
 
@@ -504,12 +504,20 @@ def prepare_oracle(iso, boot_iso, root, version, arch):
     destination = folder / "oracle-install"
     keys = ("RPM-GPG-KEY-oracle", "RPM-GPG-KEY-oracle-ol9", "RPM-GPG-KEY-oracle-ol10")
     dvd_members = rhel_members(iso, extra_files=keys, prefixes=(*RHEL_PREFIXES, "UEK/", "UEKR7/", "UEKR8/"))
-    boot_members = rhel_members(boot_iso, prefixes=(), boot_only=True)
+    boot_files, boot_size = rhel_members(boot_iso, prefixes=(), boot_only=True)
+    if boot_files.get(".treeinfo") == 0:
+        raise MediaError("Les métadonnées du média de démarrage Oracle Linux sont vides.")
     with tempfile.TemporaryDirectory(prefix=".oracle-image-", dir=folder) as scratch:
         tree = Path(scratch) / "oracle-install"
         tree.mkdir(mode=0o755)
         extract_rpm_iso(iso, tree / "repo", *dvd_members)
-        extract_rpm_iso(boot_iso, tree / "boot", *boot_members)
+        extract_rpm_iso(boot_iso, tree / "boot", boot_files, boot_size)
+        if ".treeinfo" not in boot_files:
+            # Some Oracle boot ISOs only carry the image. Anaconda reads its
+            # location from the boot tree metadata when fetching stage2 over HTTP.
+            boot_info = tree / "boot/.treeinfo"
+            boot_info.write_text("[stage2]\nmainimage = images/install.img\n", encoding="ascii")
+            boot_info.chmod(0o444)
         (tree / "boot" / RHEL_KERNEL).rename(tree / "linux")
         (tree / "boot/images/pxeboot/initrd.img").rename(tree / "initrd.gz")
         sign_kernel(tree / "linux")

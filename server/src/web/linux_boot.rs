@@ -819,10 +819,15 @@ pub(super) fn automatic(
                     entry.arguments,
                     " autoinstall 'ds=nocloud-net;s={seed}' ---"
                 )?,
-                Source::Rhel9(_) | Source::Rpm { .. } => write!(
-                    entry.arguments,
-                    " inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks"
-                )?,
+                Source::Rhel9(_) | Source::Rpm { .. } => {
+                    write!(
+                        entry.arguments,
+                        " inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks"
+                    )?;
+                    if source.stage2_in_ram() {
+                        entry.arguments.push_str(" rd.live.ram=1");
+                    }
+                }
             }
             render_grub_entry(&entry)
         }

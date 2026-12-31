@@ -1,8 +1,7 @@
 # AlmaLinux, Rocky Linux, Fedora et les autres systèmes Kickstart sur les appareils
 
-Ce plan couvre les systèmes installés par TWT Deploy. Pour héberger le serveur sur
-ces distributions, consultez le [plan des systèmes serveurs](plan-systemes-serveurs.md).
-Les essais sur machine restent à faire.
+Ce plan couvre les systèmes installés par TWT Deploy. Pour héberger le serveur
+sur ces distributions, consultez le [plan du serveur RPM](plan-serveur-rpm.md).
 
 ## Point de départ
 
@@ -113,12 +112,20 @@ disque seul reste à qualifier.
 - [x] 3. Disques retrouvés à l’installation, recettes Kickstart et vérification
   dans la console.
 - [x] 4. Choix du playbook Ansible et préparation de son accès après le premier démarrage.
-- [ ] 5. Fedora : essais et particularités (version tous les six mois).
+- [ ] 5. Fedora : installation de Fedora 45 vérifiée sur AMD64. Restent Fedora 45
+  avec Secure Boot et l’installation sur ARM64.
+
+Sur Hyper-V Gen2, le serveur compilé depuis `004e11cd` a installé Fedora 45 AMD64
+en UEFI avec Secure Boot désactivé. Après permutation des VHDX, le garde a
+retrouvé par WWID sous `/dev/sda` le disque choisi sous `/dev/sdb`. Le premier
+démarrage et la connexion SSH ont confirmé la racine LVM/XFS sur ce disque. Le
+VHDX témoin est resté vierge. [PR #563](https://github.com/TWTCloud/twt-deploy/pull/563)
 
 ## À essayer
 
-Rien n'est validé tant que ces essais n'ont pas eu lieu. arm64 : Mac mini. amd64 :
-Hyper-V. Pas d'émulation.
+Ces essais complètent les résultats ci-dessus et ceux du
+[plan des systèmes serveurs](plan-systemes-serveurs.md). ARM64 sur Mac mini,
+AMD64 sur Hyper-V, sans émulation.
 
 1. AlmaLinux 10 et Rocky Linux 10, sans puis avec Secure Boot : installation, premier
    démarrage signalé, connexion SSH.
