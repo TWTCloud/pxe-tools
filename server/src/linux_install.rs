@@ -295,17 +295,20 @@ impl Plan {
                     _ => "minimal-environment",
                 };
                 let signals = install_signals(&authority, &machine_mac, token);
-                let repo = match &self.source {
+                let (repo, mut appstream) = match &self.source {
                     Source::Rhel9(repo) if repo.starts_with(crate::media::RHEL_PREFIX) => {
-                        format!("http://{authority}{repo}")
+                        (format!("http://{authority}{repo}"), None)
                     }
-                    Source::Rhel9(repo) => repo.clone(),
+                    Source::Rhel9(repo) => (repo.clone(), None),
                     Source::Rpm { distro, version } if distro == "oracle" => {
                         let media = crate::catalog::oracle::media(version, &self.arch)?;
-                        format!("http://{authority}{}/repo/", media.path)
+                        (
+                            format!("http://{authority}{}", media.repo),
+                            media.appstream.map(|path| format!("http://{authority}{path}")),
+                        )
                     }
                     Source::Rpm { distro, version } => {
-                        crate::catalog::rpm_repository(distro, version, &self.arch)?
+                        (crate::catalog::rpm_repository(distro, version, &self.arch)?, None)
                     }
                     Source::Ubuntu(_)
                     | Source::Proxmox(_)
@@ -323,16 +326,19 @@ impl Plan {
                 for key in preseed::public_keys(&self.admin_user_pubkeys) {
                     accounts.push_str(&sshkey(&self.login, key));
                 }
-                let (packages, appstream) = match (&self.ansible, &self.source) {
-                    (None, _) if accounts.is_empty() => ("", String::new()),
-                    (None, _) => ("\nopenssh-server", String::new()),
+                let packages = match (&self.ansible, &self.source) {
+                    (None, _) if accounts.is_empty() => "",
+                    (None, _) => "\nopenssh-server",
                     // Le Python d’origine d’Enterprise Linux 8 est trop ancien pour Ansible Core.
-                    (Some(_), Source::Rpm { version, .. }) if version == "8" => (
-                        "\nopenssh-server\nsudo\npython3.11\niproute",
-                        format!("repo --name=pxe-appstream --baseurl={}\n", repo.replacen("/BaseOS/", "/AppStream/", 1)),
-                    ),
-                    (Some(_), _) => ("\nopenssh-server\nsudo\npython3\niproute", String::new()),
+                    (Some(_), Source::Rpm { version, .. }) if version == "8" => {
+                        appstream = Some(repo.replacen("/BaseOS/", "/AppStream/", 1));
+                        "\nopenssh-server\nsudo\npython3.11\niproute"
+                    }
+                    (Some(_), _) => "\nopenssh-server\nsudo\npython3\niproute",
                 };
+                let appstream = appstream
+                    .map(|url| format!("repo --name=pxe-appstream --baseurl={url}\n"))
+                    .unwrap_or_default();
                 if !accounts.is_empty() {
                     accounts.push_str("services --enabled=sshd\n");
                 }
