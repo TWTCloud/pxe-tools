@@ -2,8 +2,8 @@
 import { source } from "@donnees";
 import { Banner, Button, Checkbox, Collapsible, Input, InputArea, LinkButton, Loader, Radio, Select, SensitiveInput, cn } from "@cloudflare/kumo";
 import { CaretRightIcon, CheckIcon, HardDriveIcon, ProhibitIcon, StackIcon, WarningIcon, WarningOctagonIcon, XIcon } from "@phosphor-icons/react";
-import { useCallback, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { SessionTerminee } from "../api/client.ts";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ErreurApi, SessionTerminee } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import type { AppareilListe, BlocageInstallation, DemandePartition, FicheAppareil, OptionsInstallation, RequeteListe, VerificationPartition } from "../api/types.ts";
@@ -234,6 +234,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   // Une vérification partie avant un changement de saisie ne doit plus pouvoir être confirmée.
   const version = useRef(0);
   const moi = useMoi();
+  const [champRefuse, setChampRefuse] = useState<string>();
 
   const enTest = fiche.display_state === "diagnostic";
   const systemes = systemesDe(options);
@@ -261,6 +262,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
   const changer = (choix: Partial<Reglages>) => {
     version.current += 1;
     setRevue(null);
+    if (champRefuse && choix.fins && choix.fins[champRefuse] !== reglages.fins[champRefuse]) setRefus("");
     setReglages((avant) => ({ ...avant, ...choix }));
   };
   const partitionner = (plan: Partitionnement | null) => {
@@ -280,6 +282,11 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
     changer({ modeleId: REPRISE, autreImage: false });
   };
 
+  const signalerRefus = (erreur: Error, message: string) => {
+    setChampRefuse(erreur instanceof ErreurApi && erreur.statut === 422 ? erreur.champ : undefined);
+    setRefus(message);
+  };
+
   const lancer = (saisie: Saisie, redemarrer: boolean) => {
     const envoye = garde(() => source.installer(fiche.id, demandeDe(saisie, choisi?.valeur ?? "", { enTest, redemarrer })));
     if (!envoye) return;
@@ -296,7 +303,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
         setEnvoi(false);
         if (erreur instanceof SessionTerminee) return;
         const retour = apresRefus(erreur, messageDEchec(erreur));
-        setRefus(retour.message);
+        signalerRefus(erreur, retour.message);
         if (retour.etape === "disque") setVise("");
         setEtape(retour.etape === "disque" && !choisitSonDisque(saisie.systeme) ? "reglages" : retour.etape);
         invalider();
@@ -315,7 +322,7 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
         setEnvoi(false);
         if (erreur instanceof SessionTerminee) return;
         const retour = retourPartition(erreur, messageDEchec(erreur));
-        setRefus(retour.message);
+        signalerRefus(erreur, retour.message);
         setRevue(null);
         setEtape(retour.etape === "verification" ? "reglages" : retour.etape);
         invalider();
@@ -348,7 +355,11 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
     manuel ? "À la main" : systeme && !choisitSonDisque(systeme) ? "Sur l’appareil" : choisi ? `${taille(choisi.disque.size_bytes)}, ${typeDisque(choisi.disque)}` : undefined,
     reglages.nom || undefined,
   ];
-  const bandeau = refus && <Banner className="mb-4" variant="alert" title="Rien n’a été programmé" description={refus} />;
+  const refusFin = refus && champRefuse && debian && montree === "reglages"
+    && options.debian.settings.some((groupe) => groupe.fields.some((champ) => champ.key === champRefuse))
+    ? { champ: champRefuse, message: refus }
+    : undefined;
+  const bandeau = refus && !refusFin && <Banner className="mb-4" variant="alert" title="Rien n’a été programmé" description={refus} />;
 
   return (
     <Cadrage
@@ -422,7 +433,9 @@ function Assistant({ fiche, options, sujet }: { fiche: FicheAppareil; options: O
       {montree === "reglages" && systeme && (
         <>
           {bandeau}
-          <EtapeReglages fiche={fiche} options={options} saisie={{ systeme, modele, reglages, manuel: manuel !== null }} modeles={manuel ? [] : modeles} envoi={envoi} changer={changer}
+          <EtapeReglages
+            refusFin={refusFin}
+            fiche={fiche} options={options} saisie={{ systeme, modele, reglages, manuel: manuel !== null }} modeles={manuel ? [] : modeles} envoi={envoi} changer={changer}
             suite={manuel ? verifier : () => { setRefus(""); setEtape("verification"); }} retour={() => setEtape(choisitSonDisque(systeme) ? "disque" : "systeme")} />
         </>
       )}
@@ -477,9 +490,10 @@ function Repli({ ouvert, ouvrir, titre, children }: { ouvert: boolean; ouvrir: (
   );
 }
 
-function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite, retour }: {
+function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite, retour, refusFin }: {
   fiche: FicheAppareil; options: OptionsInstallation; saisie: Saisie; modeles: ModeleChoix[]; envoi: boolean;
   changer: (c: Partial<Reglages>) => void; suite: () => void; retour: () => void;
+  refusFin?: { champ: string; message: string };
 }) {
   const { systeme, modele, reglages: r } = saisie;
   const [essaye, setEssaye] = useState(false);
@@ -501,6 +515,25 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
   const compteASaisir = systeme.type === "linux" && !modele;
   const evaluation = windows && (systeme.modeles[0]?.evaluation ?? false);
   const erreurs = erreursDe(saisie);
+  const champRefuse = refusFin?.champ;
+  const reglageRefuse = useRef<HTMLDivElement>(null);
+  const focusEnAttente = useRef(false);
+  useEffect(() => {
+    focusEnAttente.current = Boolean(champRefuse);
+    if (champRefuse) {
+      setPropre(true);
+      setFin(true);
+    }
+  }, [champRefuse]);
+  useEffect(() => {
+    if (!champRefuse || !propre || !fin || !focusEnAttente.current) return;
+    // Le titre prend le focus au montage de l’étape. Déplacer ensuite le focus fait défiler jusqu’au réglage.
+    const attente = window.requestAnimationFrame(() => {
+      focusEnAttente.current = false;
+      reglageRefuse.current?.querySelector<HTMLElement>("input:not([type=hidden]), textarea, [role=combobox]")?.focus();
+    });
+    return () => window.cancelAnimationFrame(attente);
+  }, [champRefuse, propre, fin]);
   const montrer = (e: string | undefined) => (essaye && e ? { error: e, "aria-invalid": true } : {});
   const aide = (champ: keyof Reglages, texte: string) => (essaye && erreurs[champ] ? {} : { description: texte });
 
@@ -637,7 +670,12 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
               {options.debian.settings.map((g) => (
                 <fieldset key={g.id} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
                   <legend className="mb-4 p-0 text-base font-medium text-kumo-default">{g.title}</legend>
-                  {g.fields.map((c) => <ChampLibre key={c.key} c={c} valeur={r.fins[c.key] ?? ""} changer={(x) => changer({ fins: { ...r.fins, [c.key]: x } })} erreur={undefined} />)}
+                  {g.fields.map((c) => (
+                    <div key={c.key} className="contents" ref={champRefuse === c.key ? reglageRefuse : undefined}>
+                      <ChampLibre c={c} valeur={r.fins[c.key] ?? ""} changer={(x) => changer({ fins: { ...r.fins, [c.key]: x } })}
+                        erreur={refusFin?.champ === c.key ? refusFin.message : undefined} />
+                    </div>
+                  ))}
                 </fieldset>
               ))}
             </Repli>

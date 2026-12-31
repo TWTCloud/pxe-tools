@@ -60,6 +60,56 @@ test("un long nom de modèle tient à 320 px", async ({ page }) => {
   await sansDebordement(page);
 });
 
+test("un refus du serveur rend le réglage Debian à corriger visible", async ({ page, serveur, surveillance }) => {
+  const { id } = await preparer(serveur);
+  surveillance.tolerer(new RegExp(`status of 422.*/admin/api/devices/${id}/install/debian`));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ouvrir(page, `/appareils/${id}/installer`, "Installer un système");
+  await page.getByRole("button", { name: /^Debian 13\.7\.0/ }).click();
+  await page.getByRole("button", { name: /nvme0n1/ }).click();
+  await page.getByRole("combobox", { name: "Modèle d’installation" }).click();
+  await page.getByRole("option", { name: /^Debian 13 · Standard/ }).click();
+
+  const compte = page.getByRole("button", { name: "Compte administrateur et réglages de cette installation" });
+  const fins = page.getByRole("button", { name: "Réglages fins de Debian" });
+  if (await compte.getAttribute("aria-expanded") === "false") await compte.click();
+  await fins.click();
+  const repertoire = page.getByRole("textbox", { name: "Répertoire du miroir" });
+  await repertoire.fill("debian");
+
+  const refuser = async () => {
+    await page.getByRole("button", { name: "Vérifier avant d’installer" }).click();
+    await page.getByRole("checkbox", { name: /^J’ai compris que/ }).check();
+    const [reponse] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith(`/admin/api/devices/${id}/install/debian`) && r.request().method() === "POST"),
+      page.getByRole("button", { name: "Effacer le disque et installer" }).click(),
+    ]);
+    expect(reponse.status()).toBe(422);
+    return reponse.json();
+  };
+
+  const message = "Vérifiez le réglage « Répertoire du miroir ».";
+  expect(await refuser()).toMatchObject({ error: "invalid_request", field: "opt_directory", message });
+  await expect(compte).toHaveAttribute("aria-expanded", "true");
+  await expect(fins).toHaveAttribute("aria-expanded", "true");
+  await expect(repertoire).toBeFocused();
+  await expect(repertoire).toBeInViewport();
+  await expect(repertoire).toHaveAttribute("aria-invalid", "true");
+  await expect(repertoire).toHaveAccessibleDescription(message);
+  await expect(repertoire).toHaveValue("debian");
+  await expect(page.getByText("Rien n’a été programmé")).not.toBeVisible();
+
+  await repertoire.fill("");
+  await expect(repertoire).toBeFocused();
+  await expect(repertoire).not.toHaveAttribute("aria-invalid", "true");
+  await page.getByRole("textbox", { name: "Fuseau horaire" }).fill("invalide");
+  const global = await refuser();
+  expect(global).not.toHaveProperty("field");
+  await expect(page.getByText("Rien n’a été programmé")).toBeVisible();
+  await expect(page.getByText("Fuseau horaire IANA invalide")).toBeVisible();
+  expect(serveur.base((b) => b.prepare("SELECT COUNT(*) AS n FROM actions WHERE machine_id=?").get(id))).toEqual({ n: 0 });
+});
+
 test("chaque système proposé montre ses réglages sans rien couper", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 720 });
   for (const systeme of [/^Ubuntu/, /^Windows Server/]) {
