@@ -41,7 +41,8 @@ impl Source {
             return Some("rd.live.ram=1 rd.live.overlay.overlayfs=1");
         }
         matches!(self, Self::Rpm { distro, version }
-            if distro == "fedora" || (distro == "oracle" && version == "10.3"))
+            if distro == "fedora" || (distro == "oracle" && version == "10.3")
+                || (distro == "rocky" && version == "10" && arch == "amd64"))
             .then_some("rd.live.ram=1")
     }
 
@@ -1186,6 +1187,7 @@ mod kickstart {
         for (distro, version, environment, ram_stage2) in [
             ("almalinux", "10", "@^minimal-environment", false),
             ("rocky", "9", "@^minimal-environment", false),
+            ("rocky", "10", "@^minimal-environment", true),
             ("centos", "10", "@^minimal-environment", false),
             ("fedora", "45", "@^custom-environment", true),
             ("oracle", "10.3", "@^minimal-environment", true),
