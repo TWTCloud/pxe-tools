@@ -137,6 +137,11 @@ fonctions (`server/src/remote_hosts.rs`, `server/src/web/device_ansible.rs`).
 | `GET /api/v1/remote-hosts/{id}/runs`, `GET /api/v1/remote-hosts/{id}/runs/{run}` | `remote_hosts.read` |
 | `POST /api/v1/devices/{id}/ansible/redeploy`, `POST /api/v1/devices/{id}/ansible/retry` | `ansible.run` |
 
+Après une relance sur un appareil, `GET /api/v1/jobs/{job_id}` donne l’état de la tâche avec `jobs.read`.
+Pour `retry`, `Location` donne l’adresse du déploiement, et la réponse indique son `deployment_id`.
+Avec `activity.read`, retrouver l’entrée correspondante par `deployment_id` dans `GET /api/v1/installations`
+et lire son `ansible_status`. `GET /api/v1/installations/{id}` prend l’`id` propre à cette entrée.
+
 **Deux droits nouveaux.** Jusqu'ici, seule la commande locale, lancée en `root`, touchait aux serveurs distants. Aucun
 droit de la console ne les ouvrait. Avec `ansible.run` seul, un compte qui relance Ansible sur les machines installées
 aurait pu choisir une machine de plus, et lui faire remettre les secrets d'un playbook. L'ajout a son propre droit : un
@@ -184,7 +189,11 @@ jeton d'avant la mise à jour. Le lot 4 fait de même pour `ansible.run`, `remot
 Essai du lot 2, le 27 décembre 2026, sur Hyper-V : installation de Debian 13.8 lancée et suivie jusqu'au premier
 démarrage, demande renvoyée sans doublon, annulation avant le début avec un disque intact. Sur ce client BIOS, trois
 étapes sont restées `unreported` alors qu'elles avaient eu lieu : `dhcp_request_install`,
-`grub_config_served_install` et `install_reboot_done`. Le résultat final reste juste.
+`grub_config_served_install` et `install_reboot_done`. Le correctif ultérieur reconnaît les deux premières étapes
+quand PXELINUX demande puis lance son menu et la troisième lors du démarrage réseau suivant ou de l’accusé
+du premier démarrage sur disque. Les tests d’intégration couvrent ces deux voies de redémarrage.
+[Correctif BIOS](https://github.com/TWTCloud/twt-deploy/commit/6ef1ef66f4739bb3cb614dfc483d6afc5f33bd68) ·
+[Tests](../tests/integration/test_bios_install_tracking.py)
 
 Essai du lot 4, le 27 décembre 2026, entre deux machines virtuelles Debian 13 ARM64 : serveur ajouté avec son empreinte,
 vérifié, puis configuré par un playbook approuvé ; demande renvoyée sans rejouer le playbook ; clé d'hôte remplacée,
