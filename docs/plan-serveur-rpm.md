@@ -202,7 +202,10 @@ et le contenu des secteurs.
   arm64. Un binaire construit sur Debian 13 demanderait une glibc plus récente que
   celle d'EL10.
 - Le binaire ne dépend que de la glibc (rustls, SQLite embarqué).
-- Fedora 45 apporte Python 3.15 : les scripts sont à essayer avec cette version.
+- Les recettes natives de Fedora 45 ont exécuté les scripts du RPM sous Python
+  3.15 et vérifié la mise à niveau et le service PXE en AMD64 et ARM64. Le
+  serveur AMD64 a aussi installé des clients Debian en BIOS et en UEFI avec
+  Secure Boot. [Réception sur Fedora](#lot-5)
 
 ## Coût
 

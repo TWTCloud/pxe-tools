@@ -1,26 +1,20 @@
 # AlmaLinux, Rocky Linux et Fedora sur les appareils
 
-Plan du 25 décembre 2026 sur `main` (`a2e45a6`). Il s'agit des systèmes installés
-par TWT Deploy. Le serveur TWT Deploy hébergé sur ces distributions fait l'objet d'un
-plan séparé (PR 439).
+État au 31 décembre 2026 des installations d’AlmaLinux, Rocky Linux et Fedora par
+TWT Deploy. Les recettes indiquent le binaire et le dernier point atteint dans
+chaque essai. [Matrice de réception](recette-systemes-serveurs.md)
 
-Établi par lecture du code, des sources d'Anaconda et des index officiels. Rien n'a
-été installé ni essayé.
+L’installation du serveur TWT Deploy sur ces distributions est décrite dans le
+[plan du serveur RPM](plan-serveur-rpm.md).
 
 ## Point de départ
 
-Le parcours existe depuis la bêta 21 : catalogue, téléchargement vérifié, menu
-« Autres installateurs Linux », Kickstart ciblé par numéro de série et formulaire sur
-la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au bout.
-
-| Constat | Effet |
-| --- | --- |
-| Le noyau garde la signature de son éditeur, inconnue de notre shim | Secure Boot refuse de démarrer l'installateur |
-| Les dépôts `/9/` et `/10/` suivent la dernière version mineure, l'image préparée non | Après une version mineure, le noyau ne correspond plus à l'installateur |
-| Fedora Server n'a plus d'environnement `minimal-environment` | Le Kickstart Fedora échoue au choix des paquets |
-| Une erreur de l'installateur n'est pas signalée | L'installation reste « en cours » dans la console |
-| Le démarrage local ne cherche que `/EFI/debian/` | Un appareil installé qui repasse par le réseau attend 10 secondes, puis rend la main au firmware |
-| EL10 exige un processeur x86-64-v3 | L'installateur s'arrête au démarrage, sans explication |
+Le parcours existe depuis la bêta 21. Les corrections intégrées à `main` signent
+le noyau pour Secure Boot, actualisent les fichiers de démarrage quand l’arbre
+d’installation change et utilisent l’environnement de paquets de Fedora Server.
+Elles font aussi remonter les échecs de Kickstart, dirigent le menu PXE `local`
+vers le chargeur EFI du système et signalent un processeur connu comme incompatible
+avec EL10. [Correctifs et essais](https://github.com/TWTCloud/twt-deploy/pull/443)
 
 ## Médias et catalogue
 
@@ -49,62 +43,88 @@ la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au b
 - Kickstart servi une fois l'installation choisie au menu, à l'adresse de l'appareil
   prévu, tant que l'installation n'est pas close.
 - `%pre` contrôle le démarrage UEFI, l'architecture, la carte réseau et le disque
-  (chemin, puis numéro de série ou WWID) avant le partitionnement. Un écart arrête tout, avec sa
-  raison dans les événements.
+  avant le partitionnement. Sur `main`, la cible doit garder le chemin et
+  l’identifiant attendus, lorsqu’elle en possède un. La branche de #547 retrouve
+  un disque par son numéro de série ou son WWID Hyper-V après un changement de
+  chemin, si cet identifiant désigne une seule cible. Un écart arrête l’installation
+  et sa raison figure dans les événements.
+  [Code et recettes de la branche #547](https://github.com/TWTCloud/twt-deploy/pull/547)
 - `%pre` et `%post` signalent leur début et leur échec. `%onerror` signale les autres
   erreurs : Anaconda ne l'exécute pas quand `%pre` échoue.
 - Paquets : environnement minimal, ou `custom-environment` pour Fedora.
-- Langue, clavier et fuseau : choisis sur la fiche de l'appareil ou dans le modèle, sous les
-  clés de la recette Debian (`localization.locale`, `localization.keymap`, `timezone.zone`).
+- La fiche de l’appareil et les modèles utilisent les clés de la recette Debian
+  pour la langue, le clavier et le fuseau (`localization.locale`,
+  `localization.keymap`, `timezone.zone`).
   Un champ vide, ou une recette plus ancienne, garde l'anglais, le clavier US et UTC.
-- Fixé : DHCP, un compte `wheel`, `root` verrouillé.
+- Le réseau utilise DHCP et `root` reste verrouillé. Le compte administrateur
+  appartient à `wheel`.
 
 ## Partitionnement
 
-| Recette | Ce lot |
-| --- | --- |
-| Un disque entier, LVM automatique, sans `/home` séparé | Prise en charge |
-| Disque identifié par son WWID (Hyper-V), ou seul disque sans identifiant | Prise en charge |
-| Identifiant en double, ou plusieurs disques sans identifiant | Refusée : le disque n'est pas proposé |
-| Démarrage BIOS | Refusée : UEFI demandé |
-| LVM ou partitions choisis, RAID, plusieurs disques, chiffrement | Non proposée |
+Sur `main`, Kickstart partitionne un disque entier en LVM automatique sans
+`/home` séparé. La cible doit être identifiable de façon unique, ou être le seul
+disque et n’avoir aucun identifiant. Le démarrage doit se faire en UEFI.
 
-Les modèles de partitionnement Debian ne sont jamais proposés pour ces systèmes. Leur
-traduction en `part`, `volgroup`, `logvol` et `raid` se fera recette par recette ; une
-recette non traduite sera refusée à la programmation, avant tout effacement.
+La branche de #547 traduit en Kickstart les recettes compatibles pour un disque
+avec partitions directes ou LVM, ou pour deux disques en RAID 1 sans disque de
+secours. Une partition EFI est requise sur chaque disque. Une recette incompatible
+est refusée à la programmation, par exemple si elle demande le chiffrement ou la
+conservation d’une partition existante.
+[Sous-ensemble Kickstart](https://github.com/TWTCloud/twt-deploy/pull/547)
 
 ## Console
 
-- Formulaire inchangé. Les refus Secure Boot et processeur sont rendus par le serveur,
-  sous le champ « Image » : les deux consoles les affichent.
-- L'inventaire relève le niveau x86-64 du processeur. Un inventaire plus ancien ne
-  bloque rien : le niveau est alors inconnu.
+- Les deux consoles affichent sous le champ « Image » les refus liés à Secure Boot ou
+  au processeur. Un inventaire ancien sans niveau x86-64 reste accepté.
 - Le suivi nomme le système installé et ses propres étapes.
 
 ## Lots
 
-- [x] 1. AlmaLinux et Rocky Linux de bout en bout : les six constats ci-dessus. Les
-  corrections communes profitent à Fedora, CentOS Stream et au Kickstart RHEL.
-- [ ] 2. Langue, clavier et fuseau : codés, à essayer. Restent les clés SSH, le journal
-  d'installation dans la console et ces trois champs dans la console React.
-- [ ] 3. Partitionnement : LVM choisi, puis RAID et plusieurs disques. Retrouver aussi le
-  disque par son numéro de série quand son nom a changé : aujourd'hui, l'installation s'arrête.
-- [ ] 4. Playbook Ansible après le premier démarrage.
-- [ ] 5. Fedora : essais et particularités (version tous les six mois).
+1. Corrections de la chaîne PXE et Kickstart intégrées à `main`.
+2. Langue, clavier et fuseau intégrés à `main`. La branche de #547 ajoute les
+   champs React, les clés SSH de l’administrateur et la remontée d’extraits
+   filtrés des journaux Anaconda lors d’un échec.
+   [Branche #547](https://github.com/TWTCloud/twt-deploy/pull/547)
+3. Partitionnement personnalisé et recherche du disque par identifiant après
+   changement de chemin dans #547.
+4. Compte dédié et exécution d’un playbook Ansible après le premier démarrage dans
+   #547. L’essai complet sur un système Kickstart reste à faire.
+5. Fedora Server 44 reçu sur AMD64. Fedora Server 45 reçu sur AMD64 avec les
+   correctifs de #547.
+
+## Recettes vérifiées
+
+- Les recettes des correctifs intégrés à `main` atteignent le premier démarrage
+  et SSH sur AlmaLinux 10.3 et Rocky Linux 9.9 AMD64, avec et sans Secure Boot.
+  Sur ARM64, ils ont été installés après chargement EFI sur ISO. Fedora Server 44
+  AMD64 atteint le premier démarrage et la connexion avec `custom-environment`.
+  Les essais Kickstart ont également vérifié le signalement d’une coupure de
+  miroir, l’arrêt avant écriture après un changement de nom inattendu et les
+  réglages français, AZERTY et Europe/Paris sur AlmaLinux 10.3.
+  [Recettes historiques](recette-systemes-serveurs.md#systèmes-historiques)
+- Sur la branche de #547, Fedora Server 45 (`004e11cd`) et Rocky Linux 10.3
+  (`d682d920`) atteignent le premier démarrage et SSH en PXE sous UEFI AMD64,
+  Secure Boot désactivé. La cible est retrouvée par WWID après permutation. Le
+  témoin de Rocky garde son empreinte brute et le menu PXE `local` redémarre la
+  cible. La recette Rocky vérifie aussi deux clés SSH de l’administrateur et les
+  réglages régionaux. [Fedora 45](https://github.com/TWTCloud/twt-deploy/pull/563)
+  · [Rocky Linux 10.3](https://github.com/TWTCloud/twt-deploy/pull/579)
 
 ## À essayer
 
-Rien n'est validé tant que ces essais n'ont pas eu lieu. arm64 : Mac mini. amd64 :
-Hyper-V. Pas d'émulation.
+Les essais ARM64 se font sur le Mac mini, les essais AMD64 sur Hyper-V, sur
+chaque architecture native.
 
-1. AlmaLinux 10 et Rocky Linux 10, sans puis avec Secure Boot : installation, premier
-   démarrage signalé, connexion SSH.
-2. AlmaLinux 9 et Rocky Linux 9, une architecture chacune.
-3. Démarrage réseau après l'installation : le menu lance le système installé.
-4. Numéro de série ou WWID modifié après la programmation : arrêt avant effacement, raison visible.
-5. Miroir coupé pendant l'installation : la console passe en échec.
-6. SELinux sur le système installé : `ausearch -m avc` ne montre aucun refus pour le
-   signal de premier démarrage.
-7. AlmaLinux 8 arm64 : le noyau décompressé puis signé démarre.
-8. Français, clavier `fr(latin9)`, Europe/Paris : `localectl` et `timedatectl` donnent ces
-   valeurs sur le système installé, et la console locale écrit bien en AZERTY.
+1. Rejouer AlmaLinux 8.10 AMD64 jusqu’au premier démarrage. Sur `4b177120`,
+   Kickstart a atteint le garde disque et s’est arrêté avant le partitionnement.
+   Sur ARM64, le noyau a été décompressé et signé. Son démarrage reste à vérifier.
+   [Correctif AMD64 en cours](https://github.com/TWTCloud/twt-deploy/pull/582)
+   · [ARM64](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8059060851)
+2. Vérifier Fedora Server 45 et Rocky Linux 10.3 AMD64 avec Secure Boot. Compléter
+   les installations automatisées ARM64 de Fedora Server 44 et 45, AlmaLinux 9 et
+   Rocky Linux 10.3, ainsi que l’amorçage PXE ARM64 d’AlmaLinux 10.3 et Rocky Linux
+   9.9. Rocky Linux 8 reste à installer sur les deux architectures.
+   [Matrice AMD64 et ARM64](recette-systemes-serveurs.md)
+3. Sur #547, vérifier une cible déplacée identifiée par numéro de série sur du
+   matériel natif, les recettes Kickstart personnalisées sur un disque et en RAID 1
+   avec des témoins, puis un playbook Ansible après le premier démarrage.
