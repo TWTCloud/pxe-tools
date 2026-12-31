@@ -113,7 +113,9 @@ Ensuite :
 4. Activez Secure Boot, puis démarrez la machine sur le réseau.
 
 `boot.wim` est envoyé par TFTP, plus lent que HTTP : comptez plusieurs minutes avant
-WinPE. Il ne contient ni mot de passe ni clé.
+WinPE. Il ne contient ni mot de passe ni clé privée. WinPE utilise la clé publique
+incluse dans l’image pour vérifier le script de cette installation. Si la
+vérification échoue, l’installation s’arrête et WinPE envoie l’erreur au serveur.
 
 Une fois l'image appliquée, TWT Deploy ne propose plus de chargeur à cette machine,
 même si elle démarre d'abord sur le réseau : le micrologiciel doit passer au disque.
