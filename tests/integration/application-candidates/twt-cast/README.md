@@ -27,6 +27,11 @@ et confirmé la connexion après redémarrage. Un second essai a remplacé cette
 image par celle du commit `f1b36abf` au digest
 `sha256:9315654b35dc67751186d4c5c3835c6245f7fd07d339f98a3facb1a4f8fa7eff`
 en conservant le volume. Le certificat, le fichier témoin et le compte ont
-survécu à la mise à jour puis à une restauration sur une seconde VM. Le
-playbook du catalogue utilise encore les deux versions historiques AMD64.
+survécu à la mise à jour puis à une restauration sur une seconde VM. La
+recette du candidat utilise `application.arm64.json` pour ces deux builds
+Test. `application.json` garde les deux versions historiques AMD64. Le
+playbook contrôle la version annoncée au démarrage sur chaque architecture.
+Sur ARM64, la recette a vérifié la réinitialisation de l’accès, le retour
+arrière après mise à jour forcée en échec, les témoins SQLite et fichier et
+la restauration sur une seconde VM après redémarrage de Docker.
 [Premier build Test ARM64](https://github.com/TWTCloud/twt-cast/actions/runs/52981105070) · [Second build Test ARM64](https://github.com/TWTCloud/twt-cast/actions/runs/52985945078)
