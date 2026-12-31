@@ -603,7 +603,7 @@ fn refused(refusal: &Refusal) -> Reply {
         refusal.status,
         refusal.code,
         refusal.message.trim_end(),
-        Some(refusal.field).filter(|field| !field.is_empty()),
+        Some(refusal.field.as_ref()).filter(|field| !field.is_empty()),
     )
 }
 

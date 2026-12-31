@@ -103,6 +103,18 @@ async fn les_surcharges_et_la_derniere_configuration_passent_par_l_api() {
     let error: Value = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(error["field"], "admin_user_login");
 
+    let refused = with(debian(), "opt_directory", json!("debian"));
+    let reply = call(&bench, ROOT, "POST", "/devices/7/install/debian", &refused).await;
+    assert_error(&reply, 422, "invalid_request");
+    let error: Value = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(error["field"], "opt_directory");
+
+    let refused = with(debian(), "opt_zone", json!("invalide"));
+    let reply = call(&bench, ROOT, "POST", "/devices/7/install/debian", &refused).await;
+    assert_error(&reply, 422, "invalid_request");
+    let error: Value = serde_json::from_str(&reply.body).unwrap();
+    assert!(error.get("field").is_none());
+
     accepted(&bench, "POST", "/devices/7/install/debian", overridden(), 201).await;
     installed(&bench);
     bench

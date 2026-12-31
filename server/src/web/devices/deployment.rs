@@ -238,17 +238,17 @@ fn translate(
             ..refusal
         });
     }
-    Ok(match refusal.field {
+    Ok(match refusal.field.as_ref() {
         "admin_user_password" | "root_password" | "root_password_confirm" => Refusal {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             code: "preset_needs_password",
-            field: "preset_id",
+            field: "preset_id".into(),
             message: "Ce modèle demande un mot de passe à chaque installation : lancez-la depuis la console, ou choisissez un modèle qui porte son accès et n’autorise pas root.".into(),
         },
-        "preset" => Refusal { field: "preset_id", ..refusal },
-        "image" => Refusal { field: "image_id", ..refusal },
+        "preset" => Refusal { field: "preset_id".into(), ..refusal },
+        "image" => Refusal { field: "image_id".into(), ..refusal },
         "hostname" | "disk" => refusal,
-        _ => Refusal { field: "", ..refusal },
+        _ => Refusal { field: "".into(), ..refusal },
     })
 }
 
