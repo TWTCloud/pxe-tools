@@ -41,13 +41,17 @@ test("les_journaux_se_telechargent_quelle_que_soit_l_issue", () => {
 });
 
 test.each([
-  { cas: "garde refusé", partitionnement: false, effacement: false, risque: false, confirme: false },
-  { cas: "partitionnement signalé", partitionnement: true, effacement: false, risque: true, confirme: false },
-  { cas: "effacement réussi", partitionnement: true, effacement: true, risque: false, confirme: true },
-])("affiche l’avertissement correspondant au signal reçu ($cas)", ({ partitionnement, effacement, risque, confirme }) => {
+  { cas: "garde refusé", partitionnement: false, effacement: false, ansible: false },
+  { cas: "partitionnement signalé", partitionnement: true, effacement: false, ansible: false },
+  { cas: "effacement seul", partitionnement: false, effacement: true, ansible: false },
+  { cas: "effacement et partitionnement", partitionnement: true, effacement: true, ansible: false },
+  { cas: "échec Ansible après installation", partitionnement: true, effacement: false, ansible: true },
+])("affiche les conséquences établies par les signaux reçus ($cas)", ({ partitionnement, effacement, ansible }) => {
   const suivi = contratSuivi as SuiviAction;
   const failure = { ...contratSuivi.failure, partitioning_reported: partitionnement, disk_erased: effacement };
-  const rendu = renderToStaticMarkup(createElement(VueSuivi, { suivi: { ...suivi, failure }, fiche: contratFiche as FicheAppareil }));
-  expect(rendu.includes("Le disque a pu être modifié")).toBe(risque);
-  expect(rendu.includes("Le disque a déjà été effacé")).toBe(confirme);
+  const rendu = renderToStaticMarkup(createElement(VueSuivi, { suivi: { ...suivi, failure, ansible_failed: ansible }, fiche: contratFiche as FicheAppareil }));
+  expect(rendu).not.toMatch(/l’appareil ne démarrera pas/i);
+  expect(rendu.includes("Le partitionnement a été signalé")).toBe(partitionnement);
+  expect(/l’appareil pourrait ne plus démarrer/i.test(rendu)).toBe(partitionnement && !ansible);
+  expect(rendu.includes("L’effacement demandé avant l’installation a réussi")).toBe(effacement);
 });
