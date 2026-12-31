@@ -172,6 +172,21 @@ test("un compte limité ne voit que ses écrans, et change lui-même son mot de 
   const menu = page.getByRole("complementary", { name: "Menu principal" });
   await expect(menu.getByRole("link", { name: "Appareils" })).toBeVisible();
   await expect(menu.getByRole("link", { name: "Réglages" })).toHaveCount(0);
+  await ouvrir(page, "/appareils", "Appareils");
+  await expect(page.getByRole("button", { name: "Ajouter un appareil" })).toHaveCount(0);
+  const demandes: string[] = [];
+  page.on("request", (r) => demandes.push(new URL(r.url()).pathname));
+  await page.keyboard.press("Control+k");
+  const recherche = page.getByRole("combobox", { name: "Recherche rapide" });
+  await recherche.fill("atelier-06");
+  await expect(page.getByRole("option", { name: /atelier-06/ })).toBeVisible();
+  await recherche.fill("Télécharger un système");
+  await expect(page.getByText(/^Aucun résultat/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(demandes).not.toContain("/admin/api/systems");
+  const refus = await page.request.get("/admin/api/systems");
+  expect(refus.status()).toBe(403);
+  expect(await refus.json()).toMatchObject({ error: "forbidden" });
   await ouvrir(page, "/reglages", "Cette page n’existe pas");
 
   await ouvrir(page, "/compte", "Mon compte");

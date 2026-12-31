@@ -1,7 +1,7 @@
 /** La session, le certificat et le port de la console. */
 import { source } from "@donnees";
 import { Button, Checkbox, Input, InputArea, LayerDialog, LinkButton, Radio } from "@cloudflare/kumo";
-import { useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { ErreurApi } from "../api/client.ts";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
@@ -157,6 +157,17 @@ function Port() {
 export function EtatPort({ etat, nomHote }: { etat: PortConsole; nomHote: string }) {
   const [port, setPort] = useState(String(etat.port));
   const [refus, setRefus] = useState<string>();
+  const ouvrir = useRef<HTMLAnchorElement>(null);
+  const declencheur = useRef<HTMLButtonElement>(null);
+  const portEssaye = etat.trial?.mine ? etat.trial.port : undefined;
+  // React peut réutiliser le bouton Essayer pour Annuler l’essai. Le focus va vers le nouveau port
+  // si la personne est encore sur ce bouton ou si le navigateur a perdu le focus en le retirant.
+  useEffect(() => {
+    const bouton = declencheur.current;
+    if (portEssaye === undefined || !bouton) return;
+    declencheur.current = null;
+    if (document.activeElement === bouton || document.activeElement === document.body) ouvrir.current?.focus();
+  }, [portEssaye]);
   const correct = /^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536 && Number(port) !== etat.http_port;
   if (!etat.direct)
     return <Ligne titre="Port de la console" texte="Vous passez par un proxy. Pour changer le port, ouvrez la console directement à l’adresse du serveur." />;
@@ -166,17 +177,21 @@ export function EtatPort({ etat, nomHote }: { etat: PortConsole; nomHote: string
     return (
       <Ligne titre="Port de la console" texte={`Le port ${etat.trial.port} est ouvert à l’essai pendant deux minutes. Ouvrez-le et confirmez là-bas ; sinon, la console garde le port ${etat.port}.`}>
         <span className="flex flex-wrap items-center gap-2">
-          <LinkButton size="sm" variant="primary" href={adresse} target="_blank" rel="noopener">Ouvrir le port {etat.trial.port}</LinkButton>
+          <LinkButton ref={ouvrir} size="sm" variant="primary" href={adresse} target="_blank" rel="noopener">Ouvrir le port {etat.trial.port}</LinkButton>
           <Button size="sm" variant="secondary" onClick={() => void executer(source.annulerEssai(), "Essai annulé")}>Annuler l’essai</Button>
         </span>
       </Ligne>
     );
   }
-  const essayer = () => {
+  const essayer = (e: MouseEvent<HTMLButtonElement>) => {
+    declencheur.current = document.activeElement === e.currentTarget ? e.currentTarget : null;
     setRefus(undefined);
     source.essayerPort(Number(port)).then(
       () => invalider(),
-      (e: Error) => setRefus(e instanceof ErreurApi ? e.message : "La demande n’a pas abouti."),
+      (erreur: Error) => {
+        declencheur.current = null;
+        setRefus(erreur instanceof ErreurApi ? erreur.message : "La demande n’a pas abouti.");
+      },
     );
   };
   return (
