@@ -244,6 +244,7 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
                 let folder = netboot.join("oracle").join(&version).join(arch);
                 if oracle::ready(&netboot, &folder) {
                     let base = media.path;
+                    let repo = media.repo;
                     entries.push(Entry {
                         title: format!("Oracle Linux {version}"),
                         version: version.clone(),
@@ -251,7 +252,7 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
                         authority: authority.to_owned(),
                         kernel: format!("{base}/linux"),
                         initrd: format!("{base}/initrd.gz"),
-                        arguments: format!("ip=dhcp inst.stage2=http://{authority}{base}/boot/ inst.repo=http://{authority}{base}/repo/"),
+                        arguments: format!("ip=dhcp inst.stage2=http://{authority}{base}/boot/ inst.repo=http://{authority}{repo}"),
                         unsigned: !signed(root, &folder.join(oracle::TREE).join("linux")),
                     });
                 }
@@ -1312,7 +1313,8 @@ mod tests {
             let url = format!("http://192.0.2.1:8080{base}");
             let menu = render_grub_entry(entry);
             assert!(menu.contains(&format!("(http,192.0.2.1:8080){base}/linux")));
-            assert!(menu.contains(&format!("inst.stage2={url}/boot/ inst.repo={url}/repo/")));
+            let repository = if arch == "amd64" { "repo/BaseOS/" } else { "repo/" };
+            assert!(menu.contains(&format!("inst.stage2={url}/boot/ inst.repo={url}/{repository}")));
 
             let plan: Plan = serde_json::from_value(serde_json::json!({
                 "source": entry.source, "arch": arch, "boot_mac": "02:00:00:00:00:07",
@@ -1328,7 +1330,11 @@ mod tests {
                     &entry.version,
                 )
                 .unwrap();
-            assert!(kickstart.contains(&format!("url --url={url}/repo/")));
+            assert!(kickstart.contains(&format!("url --url={url}/{repository}\n")));
+            assert_eq!(
+                kickstart.contains(&format!("repo --name=pxe-appstream --baseurl={url}/repo/AppStream/\n")),
+                arch == "amd64"
+            );
             assert!(kickstart.contains("%include /tmp/twt-deploy-storage.ks"));
             assert!(kickstart.contains("ignoredisk --only-use=$disk1"));
             assert!(kickstart.contains("clearpart --all --initlabel --drives=$disk1"));

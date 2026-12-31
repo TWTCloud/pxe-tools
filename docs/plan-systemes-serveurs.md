@@ -21,7 +21,7 @@ Aucun essai sur une machine physique n'est encore consigné.
 | Proxmox VE 9.3 | Automatique | Non consigné |
 | Proxmox Backup Server 4.1 | Automatique, amd64 | Non essayé |
 | Proxmox Backup Server 4.2-1 | Automatique, amd64 | Oui, Hyper-V, binaire `ad6c099a` de la [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |
-| XCP-ng 8.3 | Automatique, amd64 | Non essayé |
+| XCP-ng 8.3 | Automatique, amd64 | Démarrage PXE tenté sur Hyper-V Gen2. Xen échoue avant l’installateur. |
 | AlmaLinux 10 | Automatique | Oui, version de test, amd64 et arm64 |
 | AlmaLinux 9 | Automatique | Oui, version de test, amd64 |
 | Rocky Linux 9 | Automatique | Oui, version de test, amd64 et arm64 |
@@ -29,9 +29,10 @@ Aucun essai sur une machine physique n'est encore consigné.
 | Fedora Server 44 | Automatique | Oui, version de test, amd64 |
 | Fedora Server 45 | Automatique | Oui, amd64 en UEFI avec Secure Boot désactivé, binaire `004e11cd` de la [PR #563](https://github.com/TWTCloud/twt-deploy/pull/563) |
 | CentOS Stream 9 et 10 | Automatique | Non consigné |
-| openSUSE Leap 16.1 | Automatique, amd64 et arm64 | Non essayé |
+| openSUSE Leap 16.1 | Automatique, amd64 et arm64 | Oui, amd64 en UEFI avec Secure Boot désactivé sur le paquet de recette de #547 |
 | SUSE Linux Enterprise Server 16.0 | ISO Full et SHA-256 à fournir, amd64 et arm64 | Non essayé |
-| Oracle Linux 9.9 et 10.3 | Automatique | Non essayé |
+| Oracle Linux 9.9 | Automatique | Non essayé |
+| Oracle Linux 10.3 | Automatique | Oui, amd64 en UEFI avec Secure Boot désactivé, binaire `dbafb9d5` |
 | Windows Server 2025 | Évaluation de 180 jours, ou ISO à fournir | Oui, version de test |
 | Windows Server 2022 | Évaluation de 180 jours, ou ISO à fournir | Non consigné |
 | Red Hat Enterprise Linux 9 | Jeton Red Hat ou DVD à fournir | 9.9, avec une ancienne bêta |
@@ -77,11 +78,23 @@ démarrage, les deux architectures quand l'éditeur les publie, et la ligne du R
 - **Oracle Linux** : les ISO sont [publiques](https://yum.oracle.com/oracle-linux-isos.html) et leurs empreintes signées.
   Les dépôts `BaseOS` relevés ne publient pas de `.treeinfo`. Le lot 4 prend l’environnement de démarrage
   dans l’ISO RHCK sur amd64 et l’ISO UEK sur arm64, et les dépôts de paquets dans le DVD correspondant.
+  Pour Oracle Linux 10.3 AMD64, l’installateur charge le stage2 en RAM et utilise les dépôts BaseOS
+  et AppStream du DVD. Sur Hyper-V, le garde a retrouvé la cible par WWID après permutation des
+  deux disques. TWT Deploy a reçu le premier démarrage, SSH a confirmé le noyau UEK et le disque
+  témoin est resté vierge, avec la même empreinte avant et après. [Correctif média](https://github.com/TWTCloud/twt-deploy/pull/567) · [Garde Kickstart](https://github.com/TWTCloud/twt-deploy/pull/568) · [Dépôts](https://github.com/TWTCloud/twt-deploy/pull/569)
 - **XCP-ng** : [fichier de réponses XML](https://docs.xcp-ng.org/appendix/answerfile), démarrage de Xen avant Linux.
   Vérifier le démarrage UEFI par GRUB et ce que Secure Boot permet, avant de promettre l'un ou l'autre.
+  Sur Hyper-V Gen2 avec Secure Boot désactivé et les extensions de virtualisation exposées, Xen
+  a démarré par PXE puis s’est arrêté faute de minuterie de plateforme. Dom0 et l’installateur
+  n’ont pas démarré. Le guide de virtualisation imbriquée décrit une VM Gen1. Le parcours TWT Deploy
+  exige UEFI et son premier démarrage reste à vérifier sur une machine AMD64 UEFI dédiée.
+  [Guide XCP-ng sur Hyper-V](https://docs.xcp-ng.org/guides/xcpng-in-a-vm/#nested-xcp-ng-using-microsoft-hyper-v-windows-10-windows-server-2016)
 - **SUSE** : [profil JSON d'Agama](https://documentation.suse.com/sles/16.0/html/SLES-x86-64-agama-automated-installation/index.html).
   Leap 16 a des ISO publiques avec empreintes signées. Pour SUSE Linux Enterprise Server, vérifier le compte, la clé
   d'enregistrement et la durée de l'évaluation : le média serait à fournir, comme pour Red Hat.
+  Leap 16.1 AMD64 a reçu son profil Agama, terminé l’installation automatique sur Hyper-V et signalé
+  le premier démarrage depuis le disque. La console a confirmé le noyau `6.12.0-160100.8-default`
+  et le disque témoin est resté vierge. [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547)
 
 ## Hors de ce plan
 

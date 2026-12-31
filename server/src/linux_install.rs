@@ -36,7 +36,8 @@ impl Source {
     }
 
     pub(crate) fn stage2_in_ram(&self) -> bool {
-        matches!(self, Self::Rpm { distro, .. } if distro == "fedora")
+        matches!(self, Self::Rpm { distro, version }
+            if distro == "fedora" || (distro == "oracle" && version == "10.3"))
     }
 
     pub(crate) fn proxmox(&self) -> Option<(Product, &str)> {
@@ -295,17 +296,20 @@ impl Plan {
                     _ => "minimal-environment",
                 };
                 let signals = install_signals(&authority, &machine_mac, token);
-                let repo = match &self.source {
+                let (repo, mut appstream) = match &self.source {
                     Source::Rhel9(repo) if repo.starts_with(crate::media::RHEL_PREFIX) => {
-                        format!("http://{authority}{repo}")
+                        (format!("http://{authority}{repo}"), None)
                     }
-                    Source::Rhel9(repo) => repo.clone(),
+                    Source::Rhel9(repo) => (repo.clone(), None),
                     Source::Rpm { distro, version } if distro == "oracle" => {
                         let media = crate::catalog::oracle::media(version, &self.arch)?;
-                        format!("http://{authority}{}/repo/", media.path)
+                        (
+                            format!("http://{authority}{}", media.repo),
+                            media.appstream.map(|path| format!("http://{authority}{path}")),
+                        )
                     }
                     Source::Rpm { distro, version } => {
-                        crate::catalog::rpm_repository(distro, version, &self.arch)?
+                        (crate::catalog::rpm_repository(distro, version, &self.arch)?, None)
                     }
                     Source::Ubuntu(_)
                     | Source::Proxmox(_)
@@ -323,16 +327,19 @@ impl Plan {
                 for key in preseed::public_keys(&self.admin_user_pubkeys) {
                     accounts.push_str(&sshkey(&self.login, key));
                 }
-                let (packages, appstream) = match (&self.ansible, &self.source) {
-                    (None, _) if accounts.is_empty() => ("", String::new()),
-                    (None, _) => ("\nopenssh-server", String::new()),
+                let packages = match (&self.ansible, &self.source) {
+                    (None, _) if accounts.is_empty() => "",
+                    (None, _) => "\nopenssh-server",
                     // Le Python d’origine d’Enterprise Linux 8 est trop ancien pour Ansible Core.
-                    (Some(_), Source::Rpm { version, .. }) if version == "8" => (
-                        "\nopenssh-server\nsudo\npython3.11\niproute",
-                        format!("repo --name=pxe-appstream --baseurl={}\n", repo.replacen("/BaseOS/", "/AppStream/", 1)),
-                    ),
-                    (Some(_), _) => ("\nopenssh-server\nsudo\npython3\niproute", String::new()),
+                    (Some(_), Source::Rpm { version, .. }) if version == "8" => {
+                        appstream = Some(repo.replacen("/BaseOS/", "/AppStream/", 1));
+                        "\nopenssh-server\nsudo\npython3.11\niproute"
+                    }
+                    (Some(_), _) => "\nopenssh-server\nsudo\npython3\niproute",
                 };
+                let appstream = appstream
+                    .map(|url| format!("repo --name=pxe-appstream --baseurl={url}\n"))
+                    .unwrap_or_default();
                 if !accounts.is_empty() {
                     accounts.push_str("services --enabled=sshd\n");
                 }
@@ -1166,13 +1173,14 @@ mod kickstart {
 
     #[test]
     fn each_distribution_gets_an_environment_that_it_publishes() {
-        for (distro, version, environment) in [
-            ("almalinux", "10", "@^minimal-environment"),
-            ("rocky", "9", "@^minimal-environment"),
-            ("centos", "10", "@^minimal-environment"),
-            ("fedora", "45", "@^custom-environment"),
-            ("oracle", "10.3", "@^minimal-environment"),
-            ("rhel", "9.6", "@^minimal-environment"),
+        for (distro, version, environment, ram_stage2) in [
+            ("almalinux", "10", "@^minimal-environment", false),
+            ("rocky", "9", "@^minimal-environment", false),
+            ("centos", "10", "@^minimal-environment", false),
+            ("fedora", "45", "@^custom-environment", true),
+            ("oracle", "10.3", "@^minimal-environment", true),
+            ("oracle", "9.9", "@^minimal-environment", false),
+            ("rhel", "9.6", "@^minimal-environment", false),
         ] {
             let answer = if distro == "rhel" {
                 let mut plan = plan("rocky", "9");
@@ -1182,6 +1190,11 @@ mod kickstart {
                 answer(distro, version)
             };
             assert!(answer.lines().any(|line| line == environment), "{distro}");
+            assert_eq!(
+                answer.contains("require_ram_stage2=yes\n"),
+                ram_stage2,
+                "{distro} {version}"
+            );
             assert!(answer.is_ascii(), "{distro}");
             for section in ["%pre --erroronfail", "%onerror", "%post --erroronfail"] {
                 let (_, script) = answer.split_once(section).unwrap();
