@@ -14,6 +14,17 @@ réinitialisation conserve le second facteur.
 La sauvegarde du dossier arrêté contient SQLite, le certificat et les clés.
 La commande amont `restore-invalidate` ferme les accès issus d’une sauvegarde
 avant le redémarrage du contrôleur restauré. L’agent d’affichage, la découverte
-locale et le pilotage d’un écran requièrent un essai dédié. Une image officielle
-ARM64 et une recette sur les deux architectures sont nécessaires avant l’entrée
-au catalogue. [Exploitation du contrôleur](https://github.com/TWTCloud/twt-cast/blob/v0.9.0-beta1/docs/exploitation.md#sauvegarde-et-restauration)
+locale et le pilotage d’un écran requièrent un essai dédié.
+[Exploitation du contrôleur](https://github.com/TWTCloud/twt-cast/blob/v0.9.0-beta1/docs/exploitation.md#sauvegarde-et-restauration)
+
+TWT Cast publie désormais un candidat Test Linux ARM64 par commit. L’image
+`ghcr.io/twtcloud/twt-cast@sha256:55713eef189245e9be3d401f3847ed5e4be90905d00cc4adbf0e68a62325aa27`
+du commit `d53de9c6` a été essayée sur deux VM Debian 13 distinctes du Mac
+mini ARM64. Le premier compte et la réinitialisation du mot de passe ont
+été vérifiés avant une sauvegarde à froid. Sur la seconde VM, la recette a
+vérifié l’empreinte de l’archive, récupéré le certificat et le fichier témoin
+et confirmé la connexion après redémarrage. La recette de mise à jour du
+catalogue utilise encore les deux versions historiques AMD64. Il reste à
+qualifier une mise à jour entre deux versions officielles ARM64 prises en
+charge par l’adaptateur.
+[Publication Test ARM64](https://github.com/TWTCloud/twt-cast/actions/runs/52981105070)
