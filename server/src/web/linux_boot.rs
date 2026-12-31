@@ -1390,6 +1390,58 @@ mod tests {
     }
 
     #[test]
+    fn rocky_10_amd64_keeps_the_http_stage2_in_ram() {
+        let root = TestRoot::new();
+        for (version, arch, upstream_arch, ram_stage2) in [
+            ("10", "amd64", "x86_64", true),
+            ("9", "amd64", "x86_64", false),
+            ("10", "arm64", "aarch64", false),
+        ] {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+                .unwrap();
+            db.execute(
+                "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+                 VALUES('rocky',?1,?1,?2,'direct',1,'downloaded')",
+                [version, arch],
+            ).unwrap();
+            let repo = format!(
+                "https://download.rockylinux.org/pub/rocky/{version}/BaseOS/{upstream_arch}/os"
+            );
+            let folder = root.0.join(format!("netboot/rocky/{version}/{arch}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(".rpm-verified"), format!("{repo}\n")).unwrap();
+            fs::write(folder.join("linux"), CERTIFICATE).unwrap();
+            fs::write(folder.join("initrd.gz"), b"initrd").unwrap();
+
+            let entries = rpm(&db, &root.0, arch, "192.0.2.1:8080").unwrap();
+            let [entry] = entries.as_slice() else {
+                panic!("Rocky media missing for {version} {arch}");
+            };
+            let mut arguments = entry.arguments.clone();
+            let seed = "http://192.0.2.1:8080/pxe/linux/auto/1/seed/";
+            kickstart_boot_arguments(&mut arguments, &entry.source, arch, seed).unwrap();
+            let ram_argument = if ram_stage2 { " rd.live.ram=1" } else { "" };
+            assert_eq!(arguments, format!(
+                "ip=dhcp inst.repo={repo} inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks{ram_argument}"
+            ));
+
+            let plan: Plan = serde_json::from_value(serde_json::json!({
+                "source": entry.source, "arch": arch, "boot_mac": "02:00:00:00:00:07",
+                "client": "192.0.2.50", "disk": "/dev/sda", "serial": "DEMO-01",
+                "hostname": "srv-demo", "login": "exploitant",
+                "password_hash": format!("$6$saltsalt${}", "a".repeat(86))
+            })).unwrap();
+            let kickstart = plan.configuration(
+                &plan.boot_mac, &"a".repeat(64), "192.0.2.1".parse().unwrap(), 8080, version,
+            ).unwrap();
+            assert!(kickstart.contains(&format!("url --url={repo}\n")));
+            assert_eq!(kickstart.contains("require_ram_stage2=yes\n"), ram_stage2);
+            assert!(!kickstart.contains("oracle99_stage2=yes\n"));
+        }
+    }
+
+    #[test]
     fn rhel_catalog_checks_the_exact_dvd_and_boot_files() {
         let root = TestRoot::new();
         let dvd = crate::media::rhel_dvd("9.9-arm64").unwrap();
