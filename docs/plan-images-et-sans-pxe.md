@@ -1,8 +1,8 @@
 # Plan : images retirables, Alpine exigée pour PXE, usage sans PXE
 
-Date : 26 décembre 2026. Le serveur couvre les lots 1 à 4. La console permet de préparer Alpine lorsque
-le réseau PXE la réclame. Il reste à afficher la carte d’une image absente en mode console seule et à
-ajouter le bouton de retrait.
+Date : 26 décembre 2026. Le serveur couvre les lots 1 à 4. Dans **Systèmes → Système de service**, la
+console permet de préparer Alpine à l’avance, de suivre le téléchargement, de le relancer après un
+échec et de demander le retrait quand le serveur PXE est désactivé.
 
 ## Règles décidées
 
@@ -50,6 +50,9 @@ Pourquoi la règle 3 : un serveur PXE sans image de découverte laisse une machi
 | 2. Alpine vérifiée | PR 470 : empreintes SHA-256 enregistrées à la préparation, recalculées à chaque démarrage du réseau PXE. |
 | 3. Télécharger Alpine à l'avance | PR 474 : API d'état et de téléchargement, progression, raison d'un échec, relance. En mode console seule, l’API permet de préparer une image absente. |
 | 4. Retirer Alpine | PR 474 : API de retrait, refus prévus, nom vérifié par le serveur, conditions revérifiées par le worker. |
+
+La console affiche la raison d’un retrait bloqué. Quand le retrait est possible, elle demande de
+saisir `Alpine`. Le service de traitement revérifie les conditions au moment du retrait.
 
 Choix retenu : le refus se fait dans la tâche réseau, pas à l'enregistrement des réglages. PXE reste noté
 « activé », mais le serveur ne répond à aucune machine. Raison : le worker lance alors lui-même le
