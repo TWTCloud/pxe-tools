@@ -31,7 +31,8 @@ Aucun essai sur une machine physique n'est encore consigné.
 | CentOS Stream 9 et 10 | Automatique | Non consigné |
 | openSUSE Leap 16.1 | Automatique, amd64 et arm64 | Non essayé |
 | SUSE Linux Enterprise Server 16.0 | ISO Full et SHA-256 à fournir, amd64 et arm64 | Non essayé |
-| Oracle Linux 9.9 et 10.3 | Automatique | Non essayé |
+| Oracle Linux 9.9 | Automatique | Non essayé |
+| Oracle Linux 10.3 | Automatique | Oui, amd64 en UEFI avec Secure Boot désactivé, binaire `dbafb9d5` |
 | Windows Server 2025 | Évaluation de 180 jours, ou ISO à fournir | Oui, version de test |
 | Windows Server 2022 | Évaluation de 180 jours, ou ISO à fournir | Non consigné |
 | Red Hat Enterprise Linux 9 | Jeton Red Hat ou DVD à fournir | 9.9, avec une ancienne bêta |
@@ -77,6 +78,10 @@ démarrage, les deux architectures quand l'éditeur les publie, et la ligne du R
 - **Oracle Linux** : les ISO sont [publiques](https://yum.oracle.com/oracle-linux-isos.html) et leurs empreintes signées.
   Les dépôts `BaseOS` relevés ne publient pas de `.treeinfo`. Le lot 4 prend l’environnement de démarrage
   dans l’ISO RHCK sur amd64 et l’ISO UEK sur arm64, et les dépôts de paquets dans le DVD correspondant.
+  Pour Oracle Linux 10.3 AMD64, l’installateur charge le stage2 en RAM et utilise les dépôts BaseOS
+  et AppStream du DVD. Sur Hyper-V, le garde a retrouvé la cible par WWID après permutation des
+  deux disques. TWT Deploy a reçu le premier démarrage, SSH a confirmé le noyau UEK et le disque
+  témoin est resté vierge, avec la même empreinte avant et après. [Correctif média](https://github.com/TWTCloud/twt-deploy/pull/567) · [Garde Kickstart](https://github.com/TWTCloud/twt-deploy/pull/568) · [Dépôts](https://github.com/TWTCloud/twt-deploy/pull/569)
 - **XCP-ng** : [fichier de réponses XML](https://docs.xcp-ng.org/appendix/answerfile), démarrage de Xen avant Linux.
   Vérifier le démarrage UEFI par GRUB et ce que Secure Boot permet, avant de promettre l'un ou l'autre.
 - **SUSE** : [profil JSON d'Agama](https://documentation.suse.com/sles/16.0/html/SLES-x86-64-agama-automated-installation/index.html).
