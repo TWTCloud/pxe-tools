@@ -339,23 +339,26 @@ fn detail(
             )
             .optional()?
             .and_then(readable);
-        // Le garde peut signaler une erreur de partitionnement avant toute écriture.
-        let disk_erased = kind == "install"
-            && db.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM machine_events
-                    WHERE action_id=?1 AND checkpoint='partitioning_started' AND level='info'
-                    UNION ALL SELECT 1 FROM wipes WHERE action_id=?1 AND wipe_status='success'
-                )",
+        // Le signal de partitionnement peut précéder la première écriture.
+        let (partitioning_reported, disk_erased): (bool, bool) = if kind == "install" {
+            db.query_row(
+                "SELECT
+                    EXISTS(SELECT 1 FROM machine_events
+                           WHERE action_id=?1 AND checkpoint='partitioning_started' AND level='info'),
+                    EXISTS(SELECT 1 FROM wipes WHERE action_id=?1 AND wipe_status='success')",
                 [id],
-                |row| row.get(0),
-            )?;
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+        } else {
+            (false, false)
+        };
         Some(json!({
             "step": step.map(|step| step.code()),
             "message": cause.message,
             "explanation": cause.explanation,
             "remedies": cause.remedies,
             "reported": reported,
+            "partitioning_reported": partitioning_reported,
             "disk_erased": disk_erased,
         }))
     } else {

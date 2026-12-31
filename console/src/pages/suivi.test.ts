@@ -39,3 +39,15 @@ test("les_journaux_se_telechargent_quelle_que_soit_l_issue", () => {
   expect(rendre("running", { close: true })).not.toContain("Journal d’installation");
   expect(rendre("failed", { reschedule: "ansible" })).toContain("Ouvrir l’automatisation Ansible");
 });
+
+test.each([
+  { cas: "garde refusé", partitionnement: false, effacement: false, risque: false, confirme: false },
+  { cas: "partitionnement signalé", partitionnement: true, effacement: false, risque: true, confirme: false },
+  { cas: "effacement réussi", partitionnement: true, effacement: true, risque: false, confirme: true },
+])("affiche l’avertissement correspondant au signal reçu ($cas)", ({ partitionnement, effacement, risque, confirme }) => {
+  const suivi = contratSuivi as SuiviAction;
+  const failure = { ...contratSuivi.failure, partitioning_reported: partitionnement, disk_erased: effacement };
+  const rendu = renderToStaticMarkup(createElement(VueSuivi, { suivi: { ...suivi, failure }, fiche: contratFiche as FicheAppareil }));
+  expect(rendu.includes("Le disque a pu être modifié")).toBe(risque);
+  expect(rendu.includes("Le disque a déjà été effacé")).toBe(confirme);
+});

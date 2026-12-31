@@ -185,7 +185,8 @@ async fn une_installation_se_choisit_se_lance_et_se_suit() {
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["can_cancel"], false);
     assert_eq!(failed["failure"]["reported"], "Disque plein");
-    assert_eq!(failed["failure"]["disk_erased"], true);
+    assert_eq!(failed["failure"]["partitioning_reported"], true);
+    assert_eq!(failed["failure"]["disk_erased"], false);
     assert!(failed["ended_at"].as_str().unwrap().ends_with('Z'));
     let installations = bench.get(&token, "installations").await;
     assert_eq!(installations["items"][0]["deployment_id"], id);
