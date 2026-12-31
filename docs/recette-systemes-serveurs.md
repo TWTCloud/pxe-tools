@@ -18,7 +18,7 @@ preuves concernent le paquet ou la tête cités dans chaque recette.
 | Proxmox VE 9.3 | Installation automatisée à essayer | — | [Plan historique](plan-systemes-serveurs.md#ce-qui-existe) |
 | AlmaLinux 10.3 | Installé en PXE avec et sans Secure Boot, connexion SSH et premier démarrage reçus | Installé après chargement EFI sur ISO, premier démarrage reçu | [Recette](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8105059415) |
 | AlmaLinux 9 | Installation consignée dans le plan historique | Installation automatisée à essayer | [Plan historique](plan-systemes-serveurs.md#ce-qui-existe) |
-| AlmaLinux 8.10 | Installation automatisée à essayer | Noyau gzip officiel décompressé et signé sur le banc, démarrage et installation à essayer | [Préparation du noyau](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8059060851) |
+| AlmaLinux 8.10 | Installé en PXE sous UEFI avec 6 Gio et Secure Boot désactivé sur le disque retrouvé par WWID après permutation. Premier démarrage automatique reçu, SSH confirmé et témoin intégralement nul. Binaire `ed257ca6` de la branche #547. | Noyau gzip officiel décompressé et signé sur le banc, démarrage et installation à essayer | [Recette AMD64](https://github.com/TWTCloud/twt-deploy/pull/582) · [Préparation du noyau ARM64](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8059060851) |
 | Rocky Linux 9.9 | Installé en PXE avec et sans Secure Boot, connexion SSH et premier démarrage reçus | Installé après chargement EFI de l’ISO, avec étape Anaconda sur ISO et premier démarrage reçu | [Recette](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8105059415) |
 | Rocky Linux 8 | Installation automatisée à essayer | Installation automatisée à essayer | [Plan historique](plan-systemes-serveurs.md#ce-qui-existe) |
 | Fedora Server 44 | Installé avec l’environnement Anaconda `custom-environment`, connexion et premier démarrage reçus | Installation automatisée à essayer | [Recette](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8060475580) |
@@ -74,3 +74,21 @@ DVD ou une ISO Full officielle autorisée et l’empreinte de l’éditeur. Pour
 essai de démarrage complet, inscrire dans la recette le commit du paquet,
 l’architecture, l’état de Secure Boot, le WWID ou le numéro de série du disque,
 le premier démarrage reçu par TWT Deploy et la version observée dans l’invité.
+
+### Rocky Linux 10.3, RAID 1 Kickstart
+
+Le 31 décembre 2026 sur Hyper-V AMD64 Gen2, le binaire `ed257ca6` a servi le
+Kickstart à un client avec 8 Gio et Secure Boot désactivé. La revue a confirmé
+deux disques par WWID et désigné le premier pour le chargeur. Après permutation
+des ports, le garde a retrouvé les deux cibles et Anaconda a installé la racine
+XFS sur `md0`. TWT Deploy a reçu le premier démarrage. SSH a confirmé le RAID 1
+avec ses deux membres actifs (`[UU]`). Le micrologiciel a chargé l’ESP du
+premier disque. La deuxième ESP a été formatée et ne contenait aucun chargeur.
+Les relevés avant et après identifient les trois disques. Les 18 Gio du témoin
+sont restés entièrement nuls et sans partition.
+
+Un second jeu de VHDX vierges a servi à la recette de refus. Après revue, le
+second membre a été détaché. Son ancien chemin Linux désignait désormais le
+disque primaire, dont le WWID était différent. Le garde a signalé le membre
+manquant et arrêté Anaconda avant de produire la recette de partitionnement.
+Le relevé hors ligne a retrouvé les trois VHDX RAW, sans partition.
