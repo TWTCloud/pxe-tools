@@ -465,7 +465,7 @@ impl Profile {
             late.push("kill $(cat /tmp/pxe-dilog.pid 2>/dev/null) 2>/dev/null || true".into());
             late.push("ssh_fingerprint='' ; if [ -r /target/etc/ssh/ssh_host_ed25519_key.pub ]; then ssh_fingerprint=$(in-target --pass-stdout /usr/bin/ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}'); fi".into());
             late.push(format!(
-                "http_status=$(in-target --pass-stdout /usr/bin/curl -fsS --connect-timeout 5 --max-time 15 --retry 3 --retry-connrefused --output /dev/null --write-out '%{{http_code}}' --data 'first_boot=1' --data-urlencode \"ssh_host_fingerprint=$ssh_fingerprint\" -H 'Authorization: Bearer {token}' '{base_url}/api/install-end?mac={mac}&status=success') || exit 1 ; [ \"$http_status\" = 200 ] || exit 1"
+                "http_status=$(in-target --pass-stdout /usr/bin/curl -fsS --noproxy '*' --connect-timeout 5 --max-time 15 --retry 3 --retry-connrefused --output /dev/null --write-out '%{{http_code}}' --data 'first_boot=1' --data-urlencode \"ssh_host_fingerprint=$ssh_fingerprint\" -H 'Authorization: Bearer {token}' '{base_url}/api/install-end?mac={mac}&status=success') || exit 1 ; [ \"$http_status\" = 200 ] || exit 1"
             ));
         }
         let mut early = commands("preseed/early_command", &early);
@@ -1016,6 +1016,34 @@ mod tests {
         let status = reply.status_code().0;
         let body = String::from_utf8(reply.into_reader().into_inner()).unwrap();
         (status, body)
+    }
+
+    #[test]
+    fn the_install_completion_stays_direct_with_a_mirror_proxy() {
+        let mut db = device();
+        let proxy = "http://192.0.2.10:3128";
+        db.execute(
+            "UPDATE machines SET install_config_json=json_set(install_config_json,
+                '$._pending_action_id', 7, '$.advanced', json_object('mirror', json_object('proxy', ?1)))",
+            [proxy],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO actions(id,machine_id,type,status,token) VALUES(7,1,'install_only','pending',?1)",
+            ["a".repeat(64)],
+        )
+        .unwrap();
+
+        let (status, body) = request(&mut db, PRIMARY);
+
+        assert_eq!(status, 200);
+        assert!(body.contains(&format!("d-i mirror/http/proxy string {proxy}\n")));
+        let completion = body
+            .lines()
+            .find(|line| line.contains("/api/install-end?"))
+            .expect("installation completion callback");
+        assert!(completion.contains("in-target --pass-stdout /usr/bin/curl -fsS --noproxy '*' "));
+        assert_eq!(body.matches("--noproxy").count(), 1);
     }
 
     #[test]
