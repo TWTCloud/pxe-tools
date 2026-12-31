@@ -23,9 +23,22 @@ Une commande déjà lancée sur la cible peut se poursuivre. Le suivi de son arr
   transitoire limitée à huit secondes. L’expiration arrête son processus et son enfant dans une autre
   session qui appartient au même cgroup. Un témoin et une unité DNF dans leurs propres cgroups restent
   actifs. DNF installe ensuite un paquet signé avec succès.
+- Sur AlmaLinux 10.3 et Debian 13.8 ARM64, les scripts d’installation de paquets locaux de recette
+  sont restés actifs pendant l’expiration d’une unité systemd distincte. DNF et APT ont terminé avec
+  le code 0, puis `rpm -V` et `dpkg --verify` ont réussi. Les mesures couvrent une transaction en cours
+  et un témoin dans leurs propres unités systemd.
+- Sur Windows Server 2025 AMD64 avec OpenSSH et PowerShell, deux essais Ansible depuis macOS, sans
+  pseudo-terminal ni multiplexage, ont arrêté respectivement le client SSH et les processus locaux
+  du playbook. La commande PowerShell distante est restée active et a atteint sa fin normale environ
+  71 secondes après chaque coupure. Un descendant a continué à écrire pendant l’exécution du parent
+  et un témoin indépendant sous SYSTEM a continué au-delà.
+- Sur Debian 13.8 ARM64, le worker du paquet Test de `ed81e2b9` a arrêté un playbook à la limite
+  produit de trente minutes. Les jalons du job sont espacés de 1 800 secondes. Le même worker a pris
+  la tâche suivante une seconde après et l’a terminée avec succès. Une sonde SSH a constaté que
+  la commande distante du premier playbook ne tournait plus à la fin de cet essai. La fréquence
+  de prise de file du banc était d’une seconde et le délai produit était intact.
 
-L’activation d’une limite distante reste à décider. Les recettes à compléter portent sur Windows, le délai
-produit de trente minutes et une transaction APT ou DNF déjà en cours au moment de la limite distante.
+L’activation d’une limite distante et le périmètre des rôles concernés restent à décider.
 
 ## Le besoin
 
