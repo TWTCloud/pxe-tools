@@ -189,8 +189,12 @@ motif. À froid, la permutation des ports SCSI a gardé les 18 Gio du témoin à
 zéro. Après démarrage sur le DVD Microsoft et arrêt de WinPE depuis la première
 page de choix de langue, avant choix d’un disque, la lecture intégrale relève
 quatre octets non nuls aux offsets 440 à 443. Le témoin reste RAW et sans
-partition. La recette vérifie séparément l’absence de partition et le contenu
-des secteurs.
+partition. Dans le même banc, Windows Server 2025 Standard Core a ensuite
+été installé sur le seul disque système. Un second témoin vierge de 18 Gio a
+été raccordé après l’arrêt. Après un démarrage depuis le disque GPT et un
+nouvel arrêt, la lecture intégrale retrouve la même empreinte sectorielle et
+tous les octets à zéro. La recette vérifie séparément l’absence de partition
+et le contenu des secteurs.
 
 ### Construction
 
