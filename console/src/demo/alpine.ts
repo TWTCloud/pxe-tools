@@ -7,7 +7,7 @@ let presente = true;
 export function systemeServiceDemo(): SystemeService {
   return {
     name: "Alpine", version: "3.22", state: presente ? "ready" : "absent",
-    progress: null, message: null, job: null, size_bytes: presente ? 512 * 1024 * 1024 : 0,
+    progress: null, message: null, job: null, operation: null, stored: presente,
     actions: { download: presente ? null : libre, delete: presente ? libre : null },
   };
 }

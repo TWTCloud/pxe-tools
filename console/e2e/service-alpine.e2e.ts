@@ -34,7 +34,7 @@ test("en console seule, Alpine peut être préparée puis relancée après un é
   }
 });
 
-test("le réseau PXE retient Alpine, dont le retrait exige ensuite son nom", async ({ page, serveur }) => {
+test("le réseau PXE retient Alpine, dont le retrait exige ensuite son nom", async ({ page, serveur, surveillance }) => {
   const ancien = join(serveur.racineHttp, "netboot/alpine-service/3.19.7");
   mkdirSync(ancien, { recursive: true });
   writeFileSync(join(ancien, "temoin"), "image précédente de recette");
@@ -53,6 +53,17 @@ test("le réseau PXE retient Alpine, dont le retrait exige ensuite son nom", asy
     await expect(confirmer).toBeDisabled();
     await champ.fill("alpine");
     await expect(confirmer).toBeDisabled();
+    await champ.fill("Alpine");
+
+    surveillance.tolerer(/status of 409/);
+    serveur.base((b) => b.exec("UPDATE settings SET value='on' WHERE key='pxe_enabled'"));
+    await confirmer.click();
+    await expect(fenetre.getByRole("alert")).toContainText("Le serveur PXE a besoin d’Alpine");
+    await expect(confirmer).toBeDisabled();
+
+    serveur.base((b) => b.exec("UPDATE settings SET value='off' WHERE key='pxe_enabled'"));
+    await page.reload();
+    await bloc.getByRole("button", { name: "Retirer Alpine…" }).click();
     await champ.fill("Alpine");
     await confirmer.click();
     await expect(bloc.getByText("Retrait en cours", { exact: true })).toBeVisible();

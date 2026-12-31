@@ -407,9 +407,12 @@ function ServiceAlpine() {
 
   const modifiable = peut(moi, "images.write");
   const retirer = async () => {
-    await source.retirerService(confirmation?.trim() ?? "");
-    annoncer("Retrait d’Alpine demandé");
-    invalider();
+    try {
+      await source.retirerService(confirmation?.trim() ?? "");
+      annoncer("Retrait d’Alpine demandé");
+    } finally {
+      invalider();
+    }
   };
   return (
     <Bloc titre="Système de service" fin={<Etat {...ETATS_SERVICE[service.state]} />}>
@@ -420,18 +423,18 @@ function ServiceAlpine() {
       {modifiable && service.actions.download?.allowed && (
         <div className="mt-3">
           <Button size="sm" variant="secondary" onClick={() => void executer(source.preparerService(), "Préparation demandée")}>
-            {service.state === "failed" ? "Relancer la préparation" : "Préparer maintenant"}
+            {service.state === "failed" && service.operation === "prepare" ? "Relancer la préparation" : "Préparer maintenant"}
           </Button>
         </div>
       )}
       {modifiable && service.actions.delete?.allowed && (
         <div className="mt-3"><Button size="sm" variant="secondary" onClick={() => setConfirmation("")}>Retirer Alpine…</Button></div>
       )}
-      {modifiable && service.size_bytes > 0 && service.state !== "deleting" && service.actions.delete?.reason && (
+      {modifiable && service.stored && service.state !== "deleting" && service.actions.delete?.reason && (
         <p className="mt-2 mb-0 text-sm">{service.actions.delete.reason}</p>
       )}
       {service.job && peut(moi, "logs.read") && <a href={lien(`/activite/serveur/${service.job}`)} className="mt-3 block text-sm text-kumo-link">Voir la tâche</a>}
-      {confirmation !== null && (
+      {modifiable && confirmation !== null && (
         <Confirmation ouvert fermer={() => setConfirmation(null)} titre="Retirer Alpine ?"
           texte="Le retrait supprime les versions d’Alpine présentes sur le serveur. Une nouvelle préparation sera nécessaire avant de réactiver le réseau PXE."
           action="Retirer Alpine" danger bloque={!retraitConfirme(confirmation, service.name) || !service.actions.delete?.allowed} surAction={retirer}>

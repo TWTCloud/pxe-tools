@@ -1133,7 +1133,8 @@ export interface SystemeService {
   progress: number | null;
   message: string | null;
   job: string | null;
-  size_bytes: number;
+  operation: "prepare" | "remove" | null;
+  stored: boolean;
   actions: { download: ActionSysteme | null; delete: ActionSysteme | null };
 }
 
