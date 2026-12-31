@@ -63,6 +63,7 @@ test("un long nom de modèle tient à 320 px", async ({ page }) => {
 test("un refus du serveur rend le réglage Debian à corriger visible", async ({ page, serveur, surveillance }) => {
   const { id } = await preparer(serveur);
   surveillance.tolerer(new RegExp(`status of 422.*/admin/api/devices/${id}/install/debian`));
+  await page.setViewportSize({ width: 390, height: 844 });
   await ouvrir(page, `/appareils/${id}/installer`, "Installer un système");
   await page.getByRole("button", { name: /^Debian 13\.7\.0/ }).click();
   await page.getByRole("button", { name: /nvme0n1/ }).click();
@@ -91,12 +92,15 @@ test("un refus du serveur rend le réglage Debian à corriger visible", async ({
   expect(await refuser()).toMatchObject({ error: "invalid_request", field: "opt_directory", message });
   await expect(compte).toHaveAttribute("aria-expanded", "true");
   await expect(fins).toHaveAttribute("aria-expanded", "true");
+  await expect(repertoire).toBeFocused();
+  await expect(repertoire).toBeInViewport();
   await expect(repertoire).toHaveAttribute("aria-invalid", "true");
   await expect(repertoire).toHaveAccessibleDescription(message);
   await expect(repertoire).toHaveValue("debian");
   await expect(page.getByText("Rien n’a été programmé")).not.toBeVisible();
 
   await repertoire.fill("");
+  await expect(repertoire).toBeFocused();
   await expect(repertoire).not.toHaveAttribute("aria-invalid", "true");
   await page.getByRole("textbox", { name: "Fuseau horaire" }).fill("invalide");
   const global = await refuser();

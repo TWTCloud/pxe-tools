@@ -516,12 +516,24 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
   const evaluation = windows && (systeme.modeles[0]?.evaluation ?? false);
   const erreurs = erreursDe(saisie);
   const champRefuse = refusFin?.champ;
+  const reglageRefuse = useRef<HTMLDivElement>(null);
+  const focusEnAttente = useRef(false);
   useEffect(() => {
+    focusEnAttente.current = Boolean(champRefuse);
     if (champRefuse) {
       setPropre(true);
       setFin(true);
     }
   }, [champRefuse]);
+  useEffect(() => {
+    if (!champRefuse || !propre || !fin || !focusEnAttente.current) return;
+    // Le titre prend le focus au montage de l’étape. Déplacer ensuite le focus fait défiler jusqu’au réglage.
+    const attente = window.requestAnimationFrame(() => {
+      focusEnAttente.current = false;
+      reglageRefuse.current?.querySelector<HTMLElement>("input:not([type=hidden]), textarea, [role=combobox]")?.focus();
+    });
+    return () => window.cancelAnimationFrame(attente);
+  }, [champRefuse, propre, fin]);
   const montrer = (e: string | undefined) => (essaye && e ? { error: e, "aria-invalid": true } : {});
   const aide = (champ: keyof Reglages, texte: string) => (essaye && erreurs[champ] ? {} : { description: texte });
 
@@ -658,8 +670,12 @@ function EtapeReglages({ fiche, options, saisie, modeles, envoi, changer, suite,
               {options.debian.settings.map((g) => (
                 <fieldset key={g.id} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
                   <legend className="mb-4 p-0 text-base font-medium text-kumo-default">{g.title}</legend>
-                  {g.fields.map((c) => <ChampLibre key={c.key} c={c} valeur={r.fins[c.key] ?? ""} changer={(x) => changer({ fins: { ...r.fins, [c.key]: x } })}
-                    erreur={refusFin?.champ === c.key ? refusFin.message : undefined} />)}
+                  {g.fields.map((c) => (
+                    <div key={c.key} className="contents" ref={champRefuse === c.key ? reglageRefuse : undefined}>
+                      <ChampLibre c={c} valeur={r.fins[c.key] ?? ""} changer={(x) => changer({ fins: { ...r.fins, [c.key]: x } })}
+                        erreur={refusFin?.champ === c.key ? refusFin.message : undefined} />
+                    </div>
+                  ))}
                 </fieldset>
               ))}
             </Repli>
