@@ -14,6 +14,7 @@ import type {
   ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
   ChangementCompte, Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SaisieCompte, SaisieGroupe, SaisieJeton, SecretJeton,
   Stockage, Dossiers, DossierDemande, OffresMedias,
+  SystemeService,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -80,7 +81,9 @@ export interface Source {
   supprimerSysteme(id: string): Promise<void>;
   usagesMedia(cle: string): Promise<UsagesSysteme>;
   retirerMedia(cle: string): Promise<void>;
+  systemeService(): Promise<SystemeService>;
   preparerService(): Promise<void>;
+  retirerService(confirm: string): Promise<void>;
   catalogue(): Promise<Catalogue>;
   choisirImages(images: string[]): Promise<void>;
   actualiserCatalogue(): Promise<void>;

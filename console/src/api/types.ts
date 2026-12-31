@@ -1126,6 +1126,17 @@ export interface Systemes {
   active: boolean;
 }
 
+export interface SystemeService {
+  name: string;
+  version: string;
+  state: "absent" | "pending" | "preparing" | "ready" | "failed" | "deleting";
+  progress: number | null;
+  message: string | null;
+  job: string | null;
+  size_bytes: number;
+  actions: { download: ActionSysteme | null; delete: ActionSysteme | null };
+}
+
 /** `null` : le compte n’a pas le droit de voir cette liste. */
 export interface UsagesSysteme {
   models: { id: string; name: string }[] | null;
