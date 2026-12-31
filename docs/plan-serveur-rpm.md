@@ -167,8 +167,34 @@ en-US montée en lecture seule. La commande `editions` a rendu les index 1
 Standard Core, 2 Standard Desktop Experience, 3 Datacenter Core et 4 Datacenter
 Desktop Experience. Le script est identique à celui du
 [RPM de `c8ff7369`](https://github.com/TWTCloud/twt-deploy/actions/runs/52617436148).
-L’installation PXE de Windows depuis ce serveur RPM reste à essayer.
-[Média officiel](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025)
+
+Le 31 décembre 2026, le RPM AMD64 `ci2` de `5374d0a7` sur AlmaLinux 10.3 avec
+SELinux `Enforcing` a importé le média et installé Windows Server 2025 Standard
+Evaluation par PXE. Dans le réseau privé du banc, WinPE a initialement attendu
+un accès à la liste de confiance Windows, avant l’envoi de sa requête HTTPS au
+serveur. Le rejeu a abouti après autorisation de cette seule destination pour
+le client de recette. WinPE a appliqué le WIM après permutation des deux
+VHDX. TWT Deploy a reçu le premier démarrage. PowerShell a confirmé Windows
+Server 2025 x64 build 26100 et `C:` sur le disque GPT de 64 Gio choisi par WWID.
+Le client Hyper-V Gen2 avait Secure Boot désactivé. En lecture seule, le disque
+témoin était RAW et sans partition. Quatre octets étaient non nuls à
+l’emplacement de la signature disque MBR.
+[RPM de la recette](https://github.com/TWTCloud/twt-deploy/actions/runs/52980930371) ·
+[Listes de confiance Windows](https://learn.microsoft.com/en-gb/windows-server/identity/ad-cs/certificate-trust#automatic-certificate-trust-list-updates) ·
+[Média officiel](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025) ·
+[Format du premier secteur](https://uefi.org/sites/default/files/resources/UEFI_Spec_2_10_A_July_16.pdf#page=196)
+
+Le contrôle sur une autre VM Hyper-V Gen2, isolée du réseau, a reproduit le
+motif. À froid, la permutation des ports SCSI a gardé les 18 Gio du témoin à
+zéro. Après démarrage sur le DVD Microsoft et arrêt de WinPE depuis la première
+page de choix de langue, avant choix d’un disque, la lecture intégrale relève
+quatre octets non nuls aux offsets 440 à 443. Le témoin reste RAW et sans
+partition. Dans le même banc, Windows Server 2025 Standard Core a ensuite
+été installé sur le seul disque système. Un second témoin vierge de 18 Gio a
+été raccordé après l’arrêt. Après un démarrage depuis le disque GPT et un
+nouvel arrêt, la lecture intégrale retrouve la même empreinte sectorielle et
+tous les octets à zéro. La recette vérifie séparément l’absence de partition
+et le contenu des secteurs.
 
 ### Construction
 
@@ -176,7 +202,10 @@ L’installation PXE de Windows depuis ce serveur RPM reste à essayer.
   arm64. Un binaire construit sur Debian 13 demanderait une glibc plus récente que
   celle d'EL10.
 - Le binaire ne dépend que de la glibc (rustls, SQLite embarqué).
-- Fedora 45 apporte Python 3.15 : les scripts sont à essayer avec cette version.
+- Les recettes natives de Fedora 45 ont exécuté les scripts du RPM sous Python
+  3.15 et vérifié la mise à niveau et le service PXE en AMD64 et ARM64. Le
+  serveur AMD64 a aussi installé des clients Debian en BIOS et en UEFI avec
+  Secure Boot. [Réception sur Fedora](#lot-5)
 
 ## Coût
 

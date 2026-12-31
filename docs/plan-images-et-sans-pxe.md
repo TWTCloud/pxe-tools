@@ -183,23 +183,27 @@ procédure et les essais restants. [Partage des ISO](partage-nfs-images.md)
 Besoin : dix machines virtuelles démarrent en découverte en même temps ; l'opérateur doit retrouver dans la
 console celle qu'il a sous les yeux, sans copier-coller possible depuis l'écran de la machine.
 
-État du code (lecture de `main`, rien n'a été exécuté) : la recherche rapide de la console compare le nom,
+Le relevé initial du 26 décembre reposait sur la lecture de `main`. La recherche rapide comparait le nom,
 l'adresse MAC, l'adresse IP, le constructeur, le modèle et le numéro de série, sur cent appareils au plus. Le
-script de découverte écrit l'adresse MAC à l'écran ; le contenu exact de l'écran d'attente reste à relever.
+script de découverte écrivait l'adresse MAC à l'écran. Le contenu exact de l'écran d'attente restait à relever.
 
-Lot 12, à partir de `main` pour le serveur et l'écran de découverte, après la pile de la console pour le reste :
+Le lot 12 est intégré à `main` depuis le 27 décembre 2026. [PR #471](https://github.com/TWTCloud/twt-deploy/pull/471)
 
-- Afficher en grand, sur l'écran d'attente de la découverte, le numéro de l'appareil (celui que la console et
-  l'API utilisent déjà), avec l'adresse MAC et l'adresse IP. Pas de nouveau code à inventer : ce numéro est
-  court, unique, jamais réutilisé, et se tape au clavier. Ce n'est pas un secret, seulement un repère.
-- Afficher ce numéro dans la liste et sur la fiche, toujours écrit « Appareil 42 » ou `#42`, jamais le nombre
-  seul, pour qu'on sache qu'il désigne une machine.
-- Recherche : un nombre seul (`42`) place en tête l'appareil qui porte exactement ce numéro, avant les
-  adresses MAC, adresses IP et numéros de série qui contiennent ces chiffres. Avec le préfixe (`#42`), seul cet
-  appareil sort. Le nom d'hôte est cherché aussi quand il existe.
-- Bouton « Identifier » sur la fiche : la machine, qui interroge déjà le serveur toutes les quelques secondes,
-  affiche un bandeau bien visible pendant une minute. C'est le chemin inverse, de la console vers l'écran.
-- Dans la liste, tri possible par dernière apparition, pour voir en tête les machines qui viennent de démarrer.
+- L’écran d’attente affiche en grand le numéro existant de l’appareil dès que le serveur le renvoie, avec les
+  adresses MAC et IP.
+- La console React affiche `#42` dans la liste et dans les résultats, et « Appareil 42 » sur la fiche.
+- Dans la recherche rapide et le filtre de la liste, `42` place l’appareil exact devant les correspondances
+  sur la MAC, l’IP ou le numéro de série. `#42` limite les résultats à cet appareil. La recherche couvre aussi
+  le nom d’hôte enregistré.
+- Sur la fiche, le bouton « Identifier » est proposé pour un appareil en découverte avec le droit
+  `devices.power`. La machine ciblée affiche un bandeau pendant environ une minute.
+- Le tri par « Dernière apparition » place en tête les appareils vus le plus récemment, lors d’une observation
+  ou d’un démarrage réseau.
+
+La recette après fusion a vérifié le repérage sur Hyper-V AMD64 avec des clients BIOS et UEFI, ainsi que
+l’identification sur le Mac mini ARM64 avec chargement direct du noyau Alpine. L’amorçage par le micrologiciel
+PXE sur un appareil ARM64 physique reste à vérifier.
+[Recette après fusion](https://github.com/TWTCloud/twt-deploy/pull/471#issuecomment-8128008087)
 
 Plus tard, avec le raccordement à un hyperviseur : relier automatiquement l'appareil au nom de la machine
 virtuelle grâce à son adresse MAC, ce qui rend la saisie inutile.
