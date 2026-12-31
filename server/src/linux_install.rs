@@ -1585,7 +1585,7 @@ umount() {{
             WWID,
         );
         plan.disk = "/dev/sdb".into();
-        let check = |plan| kickstart_check(plan, &sysfs, "sda disk\nsdb disk", "", "", SIZE);
+        let check = |plan: &Plan| kickstart_check(plan, &sysfs, "sda disk\nsdb disk", "", "", SIZE);
         let expected = "ID_WWN_WITH_EXTENSION=0x60022480112233445566778899aabbcc\n";
         let witness = "ID_WWN_WITH_EXTENSION=0x60022480f21bc19ede346132e5eacf8d\n";
         std::fs::write(root.join("sda.udev"), expected).unwrap();
