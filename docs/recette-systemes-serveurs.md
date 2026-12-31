@@ -10,7 +10,7 @@ preuves concernent le paquet ou la tête cités dans chaque recette.
 | Système | AMD64 sur Hyper-V | ARM64 sur Mac mini | Preuve |
 | --- | --- | --- | --- |
 | Debian 13 | Debian 13.8 installé en BIOS et UEFI Secure Boot depuis Fedora 45 hébergeant TWT Deploy | Installé selon le plan historique | [AMD64](https://github.com/TWTCloud/twt-deploy/pull/463#issuecomment-8065927941) · [Plan historique](plan-systemes-serveurs.md#ce-qui-existe) |
-| Debian 12.15 | Installé en PXE sous Secure Boot, premier démarrage et connexion SSH reçus avec le binaire `4bb416f1` | Installation automatisée à essayer | [Correctif et recette](https://github.com/TWTCloud/twt-deploy/pull/560) |
+| Debian 12.15 | Installé en PXE sous Secure Boot, premier démarrage et connexion SSH reçus avec le binaire `4bb416f1` | Installé après amorçage EFI local. Retour de fin et premier démarrage reçus, accès SSH confirmé et empreinte du disque témoin inchangée. | [Recette AMD64](https://github.com/TWTCloud/twt-deploy/pull/560) · [Recette ARM64](#debian-1215-sur-arm64) |
 | Debian testing Forky | Démarre par PXE. Installation et premier démarrage réussis après ajout du DVD netinst. Sans DVD, arrêt à la détection du média. | Installation automatisée à essayer | [Recette Forky](#debian-testing-forky) |
 | Ubuntu Server 24.04.5 et 26.04.1 | Installés sous Secure Boot avec DHCP intégré dynamique, premier démarrage reçu et menu PXE `local` vérifié | ISO, signature du noyau et distribution HTTP vérifiées, démarrage du client à essayer | [AMD64](https://github.com/TWTCloud/twt-deploy/pull/446#issuecomment-8119696662) · [ARM64](https://github.com/TWTCloud/twt-deploy/pull/446#issuecomment-8114394875) |
 | Ubuntu Server 22.04 | Installation interactive consignée, automatisation à essayer | Installation automatisée à essayer | [Plan historique](plan-systemes-serveurs.md#ce-qui-existe) |
@@ -35,6 +35,24 @@ avant écriture. Un essai avec les deux disques identifiés a installé le syst�
 sur la cible et conservé l’empreinte du témoin. Une recette ultérieure a
 confirmé sur AlmaLinux 10.3 le français, le clavier AZERTY et le fuseau
 Europe/Paris après démarrage. [Disques et dépôt](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8060475580) · [Réglages régionaux](https://github.com/TWTCloud/twt-deploy/pull/465#issuecomment-8120844296)
+
+### Debian 12.15 sur ARM64
+
+Le 31 décembre 2026 sur Mac mini, le DEB ARM64 `0.1.0~beta75` de `f232baed`
+a servi l’installation. L’EFI local a lancé le noyau et l’initrd dont les
+octets correspondent à ceux authentifiés par le worker. Le banc a ajouté
+une archive d’amorçage contenant le pilote signé `virtio_blk` de la version
+exacte du noyau.
+
+Le garde disque a confirmé la cible. TWT Deploy a reçu le rapport de fin
+par connexion directe, puis le premier démarrage depuis le disque et a
+clôturé l’action en `success`. Le miroir a continué à utiliser son proxy.
+SSH avec l’empreinte déclarée a confirmé Debian 12.15 `aarch64` en EFI et
+la racine ext4 sur LVM sur la cible. Les 4 Gio du témoin ont gardé leur
+empreinte SHA-256 intégrale. Le démarrage PXE au micrologiciel sur ARM64
+physique et Secure Boot restent à essayer.
+[Correctif #590](https://github.com/TWTCloud/twt-deploy/pull/590) ·
+[Artefact ARM64](https://github.com/TWTCloud/twt-deploy/actions/runs/53039860816/artifacts/18361416178)
 
 ### Debian testing Forky
 
