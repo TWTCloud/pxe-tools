@@ -22,6 +22,32 @@ disk_serial() {
     done
 }
 
+check_loop_media() {
+    loop_path=$1
+    backing=$(cat "$loop_path") || return 1
+    # Dracut peut déplacer le stage2 conservé en RAM pendant le changement de racine.
+    if [ "$backing" = /initramfs/squashed.img ] && [ ! -e "$backing" ]; then
+        backing=/run/initramfs/squashed.img
+    fi
+    [ -f "$backing" ] || return 1
+
+    loop_device=${loop_path%/loop/backing_file}
+    identity=$(losetup -ln -O BACK-MAJ:MIN,BACK-INO "/dev/${loop_device##*/}") || return 1
+    # Le chemin seul ne prouve pas que le fichier est encore celui que le noyau utilise.
+    read -r number inode rest <<EOF_LOOP
+$identity
+EOF_LOOP
+    [ -n "$number" ] && [ -n "$inode" ] && [ -z "$rest" ] || return 1
+    [ "$(stat -Lc '%Hd:%Ld %i' -- "$backing")" = "$number $inode" ] || return 1
+    mount=$(findmnt -nro MAJ:MIN,FSTYPE --target "$backing") || return 1
+    case "$mount" in
+        "$number tmpfs"|"$number ramfs") return 0 ;;
+        # Le système de fichiers imbriqué est sur un loop également vérifié par resolve_disk.
+        "$number squashfs") [ -r "/sys/dev/block/$number/loop/backing_file" ] ;;
+        *) return 1 ;;
+    esac
+}
+
 resolve_disk() {
     kind=$1 expected=$2 original=$3
     drive='' count=0 present=0
@@ -83,12 +109,16 @@ EOF_DISKS
     [ -n "$numbers" ]
     for loop in /sys/block/loop*/loop/backing_file; do
         [ -e "$loop" ] || continue
-        backing=$(cat "$loop")
         # Un loop peut être la seule trace d’un média dont le montage est masqué.
-        [ -e "$backing" ]
-        number=$(findmnt -nro MAJ:MIN --target "$backing")
-        [ -n "$number" ]
-        if printf '%s\n' "$numbers" | grep -Fxq -- "$number"; then exit 1; fi
+        if [ "${require_ram_stage2:-}" = yes ]; then
+            check_loop_media "$loop"
+        else
+            backing=$(cat "$loop")
+            [ -e "$backing" ]
+            number=$(findmnt -nro MAJ:MIN --target "$backing")
+            [ -n "$number" ]
+            if printf '%s\n' "$numbers" | grep -Fxq -- "$number"; then exit 1; fi
+        fi
     done
 }
 

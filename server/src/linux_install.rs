@@ -35,6 +35,10 @@ impl Source {
         matches!(self, Self::Rhel9(_) | Self::Rpm { .. })
     }
 
+    pub(crate) fn stage2_in_ram(&self) -> bool {
+        matches!(self, Self::Rpm { distro, .. } if distro == "fedora")
+    }
+
     pub(crate) fn proxmox(&self) -> Option<(Product, &str)> {
         match self {
             Self::Proxmox(version) => Some((Product::Ve, version)),
@@ -1374,8 +1378,11 @@ mod disks_without_serial {
         let script = storage::script(plan)
             .unwrap()
             .replace("/sys/block", &format!("{fixture}/block"))
+            .replace("/sys/dev/block", &format!("{fixture}/dev-block"))
             .replace("/sys/class/nvme", &format!("{fixture}/nvme"))
             .replace("/proc/cmdline", &format!("{fixture}/cmdline"))
+            .replace("/run/initramfs/squashed.img", &format!("{fixture}/ram-stage2"))
+            .replace("/initramfs/squashed.img", &format!("{fixture}/initramfs-stage2"))
             .replace("/tmp/twt-deploy-storage.ks", output.to_str().unwrap());
         if !sysfs.0.join("cmdline").exists() {
             std::fs::write(sysfs.0.join("cmdline"), "inst.repo=https://example.test/\n").unwrap();
@@ -1396,7 +1403,15 @@ lsblk() {{
         *) return 2;;
     esac
 }}
-findmnt() {{ printf '%s\n' '8:1'; }}
+losetup() {{ cat '{fixture}/'"${{4##*/}}".status 2>/dev/null; }}
+stat() {{ cat "$4.stat" 2>/dev/null; }}
+findmnt() {{
+    case "$2" in
+        MAJ:MIN) printf '%s\n' '8:1';;
+        MAJ:MIN,FSTYPE) cat "$4.mount" 2>/dev/null;;
+        *) return 2;;
+    esac
+}}
 {script}"#
             ))
             .output()
@@ -1407,6 +1422,42 @@ findmnt() {{ printf '%s\n' '8:1'; }}
             assert!(!output.exists());
             Err(String::from_utf8_lossy(&run.stderr).into_owned())
         }
+    }
+
+    #[test]
+    fn kickstart_only_trusts_the_actual_ram_backing_of_a_loop() {
+        let plan = plan(
+            Source::Rpm { distro: "fedora".into(), version: "45".into() },
+            "",
+            "DEMO-01",
+        );
+        let sysfs = Sysfs::new(&[("sda", SIZE, "", "")]);
+        let root = &sysfs.0;
+        let stage2 = root.join("ram-stage2");
+        let loop_file = root.join("block/loop0/loop/backing_file");
+        std::fs::create_dir_all(loop_file.parent().unwrap()).unwrap();
+        std::fs::write(&loop_file, root.join("initramfs-stage2").as_os_str().as_encoded_bytes())
+            .unwrap();
+        std::fs::write(&stage2, "").unwrap();
+        let check = || kickstart_check(&plan, &sysfs, "sda disk DEMO-01", "", "", SIZE);
+        for (status, identity, mount, accepted) in [
+            ("0:29 720", "0:29 720", "0:29 tmpfs", true),
+            ("0:29 720", "0:29 720", "0:29 ramfs", true),
+            ("0:29 720", "0:29 721", "0:29 tmpfs", false),
+            ("0:31 720", "0:29 720", "0:29 tmpfs", false),
+            ("8:1 720", "8:1 720", "8:1 ext4", false),
+            ("253:0 720", "253:0 720", "253:0 xfs", false),
+            ("0:29 720", "0:29 720", "0:29 overlay", false),
+            ("7:9 720", "7:9 720", "7:9 squashfs", false),
+            ("", "0:29 720", "0:29 tmpfs", false),
+        ] {
+            std::fs::write(root.join("loop0.status"), format!("  {status}\n")).unwrap();
+            std::fs::write(root.join("ram-stage2.stat"), identity).unwrap();
+            std::fs::write(root.join("ram-stage2.mount"), mount).unwrap();
+            assert_eq!(check().is_ok(), accepted, "{status} {identity} {mount}");
+        }
+        std::fs::remove_file(stage2).unwrap();
+        assert!(check().is_err());
     }
 
     #[test]

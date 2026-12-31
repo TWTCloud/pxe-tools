@@ -284,7 +284,11 @@ pub(crate) fn translate(plan: &Value, inventory: &Value) -> Result<String, Strin
 }
 
 pub(super) fn script(plan: &Plan) -> Option<String> {
-    let mut out = super::ascii(include_str!("../../assets/pxe/kickstart-disks.sh"));
+    let mut out = String::new();
+    if plan.source.stage2_in_ram() {
+        out.push_str("require_ram_stage2=yes\n");
+    }
+    out.push_str(&super::ascii(include_str!("../../assets/pxe/kickstart-disks.sh")));
     writeln!(
         out,
         "resolve_disk '{}' '{}' '{}'\ndisk1=$drive",
