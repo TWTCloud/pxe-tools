@@ -45,6 +45,39 @@ download() {
     printf '%s  %s\n' "$2" "$work/$1" | sha256sum -c -
 }
 
+stage_archived_apt_baseline() {
+    local version=$1 arch artifact digest archive package package_arch target
+    case "$version" in
+        '0.1.0~beta74')
+            artifact=18116802126
+            digest=1c74e369857e2a7ac41768ef8fca9e7c2e0735cc384e8b5df3a1cd9d48b912ce
+            ;;
+        '0.1.0~beta75')
+            artifact=18136066393
+            digest=4a9bab32a3c38645f66091f2ca87489d55adbca91f342e5dcd6664dd07b32842
+            ;;
+        *) return 1 ;;
+    esac
+    arch=$(dpkg-deb -f "$PXE_GUIDED_DEB" Architecture)
+    [[ "$arch" == amd64 || "$arch" == arm64 ]]
+    # Original channel build artifacts with 90-day retention from the build.
+    printf 'Using archived Test APT baseline %s (artifact %s).\n' "$version" "$artifact"
+    archive="$work/apt-baseline.zip"
+    gh api --allow-escape-sequences \
+        "repos/TWTCloud/twt-deploy/actions/artifacts/$artifact/zip" > "$archive"
+    printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+    mkdir "$work/apt-baseline"
+    for package in twt-deploy twt-deploy-ansible twt-deploy-archive-keyring; do
+        package_arch=all
+        if [[ "$package" == twt-deploy ]]; then package_arch="$arch"; fi
+        target="$work/apt-baseline/$package.deb"
+        unzip -p "$archive" "${package}_${version//\~/-}_${package_arch}.deb" > "$target"
+        test "$(dpkg-deb -f "$target" Package)" = "$package"
+        test "$(dpkg-deb -f "$target" Version)" = "$version"
+        test "$(dpkg-deb -f "$target" Architecture)" = "$package_arch"
+    done
+}
+
 case "$variant" in
     apt)
         released=0.1.0~beta74
@@ -77,7 +110,9 @@ case "$variant" in
             if docker exec "$name" systemctl list-units --no-legend >/dev/null 2>&1; then break; fi
             sleep 1
         done
-        docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "$previous" "$PXE_TEST_APT_VERSION" <<'APT_LEGACY'
+        configure_previous_apt() {
+            docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "$previous" "$PXE_TEST_APT_VERSION" <<'APT_LEGACY'
+            set -o pipefail
             fixture=/mnt/pxe-fixture
 
             update_test_index() {
@@ -111,31 +146,44 @@ case "$variant" in
                 done
             }
 
+            source_list=/etc/apt/sources.list.d/baseline.list
+            rm -f -- "$source_list"
             apt-get update -qq
             if [[ -f "$fixture/test-archive.gpg" ]]; then
-                printf 'deb [signed-by=%s] https://packages.pxetools.com/apt/ test main\n' \
-                    "$fixture/test-archive.gpg" > /etc/apt/sources.list.d/baseline.list
-                update_test_index /etc/apt/sources.list.d/baseline.list
-            fi
-            if [[ -f "$fixture/test-archive.gpg" ]]; then
-                baseline=
-                while read -r version; do
-                    if [[ "$version" =~ ^0\.1\.0~beta[0-9]+$ ]] &&
-                        dpkg --compare-versions "$version" ge "$1" &&
-                        dpkg --compare-versions "$version" lt "$2" &&
-                        dpkg --compare-versions "$version" gt "$baseline"; then
-                        baseline=$version
-                    fi
-                done < <(apt-cache madison twt-deploy | awk '{print $3}')
-                test -n "$baseline"
                 # Keep the published .deb for the interrupted Ubuntu upgrade.
                 cd /var/tmp
-                apt-get download "twt-deploy=$baseline"
-                mv twt-deploy_*.deb baseline.deb
-                apt-get install -y --no-install-recommends ./baseline.deb \
-                    "twt-deploy-archive-keyring=$baseline" "twt-deploy-ansible=$baseline"
-                rm /etc/apt/sources.list.d/baseline.list
-                test "$(dpkg-query -W -f='${Version}' twt-deploy)" = "$baseline"
+                if [[ -d "$fixture/apt-baseline" ]]; then
+                    cp -- "$fixture/apt-baseline/twt-deploy.deb" baseline.deb
+                    baseline=$(dpkg-deb -f baseline.deb Version)
+                    apt-get install -y --no-install-recommends ./baseline.deb \
+                        "$fixture"/apt-baseline/twt-deploy-{archive-keyring,ansible}.deb
+                else
+                    printf 'deb [signed-by=%s] https://packages.pxetools.com/apt/ test main\n' \
+                        "$fixture/test-archive.gpg" > "$source_list"
+                    update_test_index "$source_list"
+                    baseline=
+                    versions=$(apt-cache madison twt-deploy | awk '{print $3}')
+                    while read -r version; do
+                        if [[ "$version" =~ ^0\.1\.0~beta[0-9]+$ ]] &&
+                            dpkg --compare-versions "$version" ge "$1" &&
+                            dpkg --compare-versions "$version" lt "$2" &&
+                            dpkg --compare-versions "$version" gt "$baseline"; then
+                            baseline=$version
+                        fi
+                    done <<< "$versions"
+                    if [[ -z "$baseline" ]]; then
+                        printf 'No compatible released version remains in the Test APT index.\n' >&2
+                        exit 42
+                    fi
+                    apt-get download "twt-deploy=$baseline"
+                    mv twt-deploy_*.deb baseline.deb
+                    apt-get install -y --no-install-recommends ./baseline.deb \
+                        "twt-deploy-archive-keyring=$baseline" "twt-deploy-ansible=$baseline"
+                    rm -- "$source_list"
+                fi
+                for package in twt-deploy twt-deploy-archive-keyring twt-deploy-ansible; do
+                    test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package")" = "installed $baseline"
+                done
                 systemctl enable --now pxe-tools-monitor.service
             else
                 apt-get install -y --no-install-recommends "$fixture"/pxe-tools_*.deb "$fixture"/pxe-tools-ansible_*.deb
@@ -172,6 +220,19 @@ case "$variant" in
             fi
             systemctl is-failed --quiet "$unit"
 APT_LEGACY
+        }
+        status=0
+        configure_previous_apt || status=$?
+        if [[ "$status" == 42 ]]; then
+            baseline=$released
+            if dpkg --compare-versions "$PXE_TEST_APT_VERSION" gt '0.1.0~beta75'; then
+                baseline=0.1.0~beta75
+            fi
+            stage_archived_apt_baseline "$baseline"
+            configure_previous_apt
+        elif [[ "$status" != 0 ]]; then
+            exit "$status"
+        fi
         if [[ -f "$work/test-archive.gpg" ]]; then
             previous=$(docker exec "$name" dpkg-query -W -f='${Version}' twt-deploy)
         fi
