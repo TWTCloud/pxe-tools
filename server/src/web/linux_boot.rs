@@ -700,6 +700,22 @@ fn imported_rhel(root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>,
     Ok(entries)
 }
 
+fn kickstart_boot_arguments(
+    arguments: &mut String,
+    source: &Source,
+    arch: &str,
+    seed: &str,
+) -> std::fmt::Result {
+    write!(
+        arguments,
+        " inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks"
+    )?;
+    if let Some(stage2) = source.ram_stage2_arguments(arch) {
+        write!(arguments, " {stage2}")?;
+    }
+    Ok(())
+}
+
 pub(super) fn automatic(
     site: &Site,
     peer: IpAddr,
@@ -821,13 +837,7 @@ pub(super) fn automatic(
                     " autoinstall 'ds=nocloud-net;s={seed}' ---"
                 )?,
                 Source::Rhel9(_) | Source::Rpm { .. } => {
-                    write!(
-                        entry.arguments,
-                        " inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks"
-                    )?;
-                    if let Some(arguments) = source.ram_stage2_arguments(&plan.arch) {
-                        write!(entry.arguments, " {arguments}")?;
-                    }
+                    kickstart_boot_arguments(&mut entry.arguments, source, &plan.arch, &seed)?;
                 }
             }
             render_grub_entry(&entry)
@@ -1339,10 +1349,23 @@ mod tests {
                     &entry.version,
                 )
                 .unwrap();
-            assert_eq!(plan.source.ram_stage2_arguments(arch), stage2_arguments);
+            let mut arguments = entry.arguments.clone();
+            let seed = "http://192.0.2.1:8080/pxe/linux/auto/1/seed/";
+            kickstart_boot_arguments(&mut arguments, &plan.source, arch, seed).unwrap();
+            assert!(arguments.contains(&format!("inst.ks={seed}kickstart.cfg")));
+            let actual_stage2: Vec<_> = arguments
+                .split_ascii_whitespace()
+                .filter(|argument| argument.starts_with("rd.live."))
+                .collect();
+            let expected_stage2: Vec<_> = stage2_arguments.unwrap_or("").split_ascii_whitespace().collect();
+            assert_eq!(actual_stage2, expected_stage2);
             assert_eq!(
                 kickstart.contains("require_ram_stage2=yes\n"),
                 stage2_arguments.is_some()
+            );
+            assert_eq!(
+                kickstart.contains("oracle99_stage2=yes\n"),
+                version == "9.9" && arch == "amd64"
             );
             assert!(kickstart.contains(&format!("url --url={url}/{repository}\n")));
             assert_eq!(
@@ -1357,6 +1380,13 @@ mod tests {
             fs::remove_file(tree.join("boot/images/install.img")).unwrap();
             assert!(rpm(&db, &root.0, arch, "192.0.2.1").unwrap().is_empty());
         }
+        let fedora = Source::Rpm {
+            distro: "fedora".into(), version: "45".into(),
+        };
+        let mut arguments = String::new();
+        kickstart_boot_arguments(&mut arguments, &fedora, "amd64", "/").unwrap();
+        assert!(arguments.contains(" rd.live.ram=1"));
+        assert!(!arguments.contains("rd.live.overlay."));
     }
 
     #[test]
