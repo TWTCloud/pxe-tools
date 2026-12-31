@@ -36,7 +36,8 @@ impl Source {
     }
 
     pub(crate) fn stage2_in_ram(&self) -> bool {
-        matches!(self, Self::Rpm { distro, .. } if distro == "fedora")
+        matches!(self, Self::Rpm { distro, version }
+            if distro == "fedora" || (distro == "oracle" && version == "10.3"))
     }
 
     pub(crate) fn proxmox(&self) -> Option<(Product, &str)> {
@@ -1166,13 +1167,14 @@ mod kickstart {
 
     #[test]
     fn each_distribution_gets_an_environment_that_it_publishes() {
-        for (distro, version, environment) in [
-            ("almalinux", "10", "@^minimal-environment"),
-            ("rocky", "9", "@^minimal-environment"),
-            ("centos", "10", "@^minimal-environment"),
-            ("fedora", "45", "@^custom-environment"),
-            ("oracle", "10.3", "@^minimal-environment"),
-            ("rhel", "9.6", "@^minimal-environment"),
+        for (distro, version, environment, ram_stage2) in [
+            ("almalinux", "10", "@^minimal-environment", false),
+            ("rocky", "9", "@^minimal-environment", false),
+            ("centos", "10", "@^minimal-environment", false),
+            ("fedora", "45", "@^custom-environment", true),
+            ("oracle", "10.3", "@^minimal-environment", true),
+            ("oracle", "9.9", "@^minimal-environment", false),
+            ("rhel", "9.6", "@^minimal-environment", false),
         ] {
             let answer = if distro == "rhel" {
                 let mut plan = plan("rocky", "9");
@@ -1182,6 +1184,11 @@ mod kickstart {
                 answer(distro, version)
             };
             assert!(answer.lines().any(|line| line == environment), "{distro}");
+            assert_eq!(
+                answer.contains("require_ram_stage2=yes\n"),
+                ram_stage2,
+                "{distro} {version}"
+            );
             assert!(answer.is_ascii(), "{distro}");
             for section in ["%pre --erroronfail", "%onerror", "%post --erroronfail"] {
                 let (_, script) = answer.split_once(section).unwrap();
