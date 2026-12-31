@@ -29,7 +29,7 @@ Aucun essai sur une machine physique n'est encore consigné.
 | Fedora Server 44 | Automatique | Oui, version de test, amd64 |
 | Fedora Server 45 | Automatique | Oui, amd64 en UEFI avec Secure Boot désactivé, binaire `004e11cd` de la [PR #563](https://github.com/TWTCloud/twt-deploy/pull/563) |
 | CentOS Stream 9 et 10 | Automatique | Non consigné |
-| openSUSE Leap 16.1 | Automatique, amd64 et arm64 | Non essayé |
+| openSUSE Leap 16.1 | Automatique, amd64 et arm64 | Oui, amd64 en UEFI avec Secure Boot désactivé sur le paquet de recette de #547 |
 | SUSE Linux Enterprise Server 16.0 | ISO Full et SHA-256 à fournir, amd64 et arm64 | Non essayé |
 | Oracle Linux 9.9 | Automatique | Non essayé |
 | Oracle Linux 10.3 | Automatique | Oui, amd64 en UEFI avec Secure Boot désactivé, binaire `dbafb9d5` |
@@ -87,6 +87,9 @@ démarrage, les deux architectures quand l'éditeur les publie, et la ligne du R
 - **SUSE** : [profil JSON d'Agama](https://documentation.suse.com/sles/16.0/html/SLES-x86-64-agama-automated-installation/index.html).
   Leap 16 a des ISO publiques avec empreintes signées. Pour SUSE Linux Enterprise Server, vérifier le compte, la clé
   d'enregistrement et la durée de l'évaluation : le média serait à fournir, comme pour Red Hat.
+  Leap 16.1 AMD64 a reçu son profil Agama, terminé l’installation automatique sur Hyper-V et signalé
+  le premier démarrage depuis le disque. La console a confirmé le noyau `6.12.0-160100.8-default`
+  et le disque témoin est resté vierge. [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547)
 
 ## Hors de ce plan
 
