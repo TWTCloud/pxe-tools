@@ -17,6 +17,7 @@ export const SECTIONS: SectionReglage[] = [
   { id: "acces", titre: "Accès à la console", groupe: "Avancé", mots: "session https port certificat tls acme", rubriques: ["settings", "console", "certificates"] },
   { id: "decouverte", titre: "Découverte des appareils", groupe: "Avancé", mots: "inventaire http tftp arret dns", rubriques: ["settings"] },
   { id: "menu-demarrage", titre: "Menu et Secure Boot", groupe: "Avancé", mots: "ipxe cle signature", rubriques: ["ipxe"] },
+  { id: "partage-iso", titre: "Partage des ISO", groupe: "Avancé", mots: "nfs proxmox hyperviseur empreinte conservation debian", rubriques: ["console"] },
   { id: "ansible", titre: "Ansible", groupe: "Avancé", mots: "automatisation playbook module", rubriques: ["ansible"] },
   { id: "danger", titre: "Zone de danger", groupe: "Avancé", mots: "effacer reinitialiser inventaire", rubriques: ["console"] },
 ];

@@ -3,6 +3,7 @@
  * (`demo/source.tsx`). L’alias `@donnees` choisit à la construction.
  */
 import type { ComponentType } from "react";
+import type { partageIso } from "./partage-iso.ts";
 import type {
   AffectationWindows, AppareilCree, AppareilResume, AppareilsSupprimes, Commande, CorrectionEtat, DemandeAcceptee, Effacement, FicheAppareil, HistoriqueAppareil, ListeAppareils, Modeles, Moi,
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
@@ -118,6 +119,7 @@ export interface Source {
   /** `keep` garde la version de Git, `overwrite` celle d’ici. */
   resoudreModele(id: string, choix: "keep" | "overwrite", conflit: string): Promise<{ job_id: string }>;
   reglages(): Promise<ReglagesGeneraux>;
+  partageIso: typeof partageIso;
   services(): Promise<ServicesServeur>;
   reglerDecouverte(reglage: { boot_protocol?: "http" | "tftp"; wait_minutes?: number }): Promise<unknown>;
   reglerDns(adresses: string[]): Promise<unknown>;

@@ -8,6 +8,7 @@ import { Attente } from "../reglages/communs.tsx";
 import { Comptes } from "../reglages/comptes.tsx";
 import { Danger, Decouverte, MenuDemarrage } from "../reglages/divers.tsx";
 import { MisesAJour } from "../reglages/mises-a-jour.tsx";
+import { PartageIso } from "../reglages/partage-iso.tsx";
 import { DemarrageReseau } from "../reglages/reseau.tsx";
 import { remplacer, useRoute } from "../route.ts";
 import { Introuvable } from "./introuvable.tsx";
@@ -20,6 +21,7 @@ const CONTENUS: Record<string, () => ReactNode> = {
   acces: () => <Acces />,
   decouverte: () => <Decouverte />,
   "menu-demarrage": () => <MenuDemarrage />,
+  "partage-iso": () => <PartageIso />,
   ansible: () => <Ansible />,
   danger: () => <Danger />,
 };

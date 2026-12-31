@@ -139,8 +139,10 @@ nouvelle validation par un administrateur.
 Idée du 26 décembre 2026 : ne stocker chaque ISO qu'une fois. TWT Deploy les télécharge et les vérifie déjà ;
 il les exposerait en lecture seule (NFS) pour qu'un hyperviseur Proxmox VE s'en serve comme stockage d'ISO.
 
-État du code : par défaut, l'ISO est supprimée après extraction des fichiers de démarrage ; le réglage
-`keep_iso` la conserve sur le volume configuré. Aucun partage réseau n'existe.
+Le partage NFS est désactivé à l’installation. Dans la bibliothèque d’images PXE, Ubuntu conserve son ISO
+pour l’installateur. Les téléchargements Debian depuis une ISO suivent le réglage de conservation, accessible
+dans **Réglages → Partage des ISO**. Une image ajoutée par URL suit le cycle du partage, de son téléchargement
+vérifié jusqu’au retrait demandé dans cette rubrique.
 
 Deux voies pour une machine virtuelle, complémentaires :
 
@@ -172,8 +174,9 @@ Lots, après les lots 1 à 7 :
 | 10. ISO libre | Ajout par adresse et empreinte, progression, retrait (lot 5), place disponible vérifiée avant le téléchargement. | 9 |
 | 11. Écrans et API | Réglages du partage, liste des images partagées, mêmes actions par l'API. | 10 et pile de la console |
 
-Lot 9 codé avant l'essai du lot 8, faute de machine : le partage reste désactivé par défaut, et ce que l'essai
-doit confirmer est listé dans [partage-nfs-images.md](partage-nfs-images.md).
+Le partage reste désactivé par défaut. La recette Hyper-V avec Proxmox VE 9.3.1 a confirmé le lot 8 pour une ISO
+Debian et relevé qu’un démontage explicite peut être nécessaire au retrait du stockage. Le guide indique la
+procédure et les essais restants. [Partage des ISO](partage-nfs-images.md)
 
 ## Repérer une machine en découverte (demandé le 26 décembre 2026)
 
