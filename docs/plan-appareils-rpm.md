@@ -41,11 +41,19 @@ empreinte brute.
 [Rocky Linux 10.3](https://github.com/TWTCloud/twt-deploy/pull/579)
 
 Sur AlmaLinux 8.10 AMD64, l’essai sur `4b177120` a atteint Kickstart et s’est
-arrêté au garde disque avant le partitionnement. Le premier démarrage reste
-à vérifier. Sur ARM64, la recette a vérifié la décompression et la signature du
-noyau.
-[Correctif AMD64 en cours](https://github.com/TWTCloud/twt-deploy/pull/582) ·
+arrêté au garde disque avant le partitionnement. Avec `ed257ca6`, Anaconda a
+retrouvé le VHDX vierge par WWID après permutation des ports sur Hyper-V Gen2,
+avec 6 Gio et Secure Boot désactivé. TWT Deploy a reçu l’accusé automatique
+du premier démarrage depuis ce disque, et SSH a confirmé la racine XFS. Le
+témoin a gardé son empreinte brute et ses 18 Gio intégralement nuls. Sur ARM64,
+la recette a vérifié la décompression et la signature du noyau.
+[Recette AMD64](https://github.com/TWTCloud/twt-deploy/pull/582) ·
 [Préparation ARM64](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8059060851)
+
+Sur Rocky Linux 10.3 AMD64, la recette personnalisée RAID 1 a retrouvé les
+deux membres par WWID après permutation des ports sur Hyper-V Gen2. Le premier
+démarrage et SSH confirment la racine XFS sur `md0` avec les deux membres actifs.
+Le chargeur UEFI est sur l’ESP primaire. [Recette RAID 1](recette-systemes-serveurs.md#rocky-linux-103-raid-1-kickstart)
 
 ## Médias et catalogue
 
