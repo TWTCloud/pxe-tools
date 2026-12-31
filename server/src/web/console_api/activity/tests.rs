@@ -68,6 +68,7 @@ async fn le_suivi_explique_l_echec() {
     assert_same_keys(&action, include_str!("../../../../../console/contract/action.json"));
     assert_eq!(action["failure"]["step"], "grub_config_served_install");
     assert_eq!(action["failure"]["reported"], "Le miroir n’a pas répondu");
+    assert_eq!(action["failure"]["partitioning_reported"], false);
     assert_eq!(action["failure"]["disk_erased"], false);
     assert_eq!(action["downloads"], json!(["install"]));
     assert_eq!(action["actions"]["reschedule"], "install");
@@ -227,4 +228,107 @@ async fn les_notifications_menent_a_la_nouvelle_console() {
             "{title} : {shown:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn la_fin_d_un_refus_avant_partitionnement_cloture_le_suivi() {
+    const MAC: &str = "02:00:00:00:00:07";
+    const MOTIF: &str = "Aucun disque ne porte l’identifiant prévu pour /dev/sdb";
+    const SUIVI: &str = "/admin/api/actions/3";
+    let token = "b".repeat(64);
+    let bench = bench(&format!(
+        "INSERT INTO settings(key,value) VALUES('pxe_subnet','192.0.2.0/24');
+         INSERT INTO machines(id,mac,status) VALUES(7,'{MAC}','installing');
+         INSERT INTO actions(id,machine_id,type,status,token) VALUES(3,7,'install_only','running','{token}');
+         INSERT INTO installations(id,machine_id,action_id,install_status) VALUES(5,7,3,'in_progress');",
+    ));
+    let catalog = serde_json::from_str(include_str!("../../../checkpoints.json")).unwrap();
+    let report = |uri: &str, bearer: &str, mut body: &[u8]| {
+        let mut request = crate::PxeRequest {
+            uri: uri.to_owned(),
+            method: tiny_http::Method::Post,
+            headers: vec![("Authorization".to_owned(), format!("Bearer {bearer}"))],
+            body: &mut body,
+            network: None,
+        };
+        crate::handle_request(
+            &mut request,
+            &crate::Routes::Full(&bench.database.0),
+            &catalog,
+            Some(std::net::Ipv4Addr::new(192, 0, 2, 7).into()),
+        )
+    };
+    let reply = report(
+        &format!("/api/internal/checkpoint?mac={MAC}&code=partitioning_started&level=error"),
+        &token,
+        json!({"raison": MOTIF}).to_string().as_bytes(),
+    );
+    assert_eq!(reply.status_code().0, 200);
+
+    let action = get(&bench, ROOT, SUIVI).await;
+    assert_eq!(action["outcome"], "running");
+    assert!(action["ended_at"].is_null());
+    assert!(action["failure"].is_null());
+    assert!(action["steps"].as_array().unwrap().iter().any(|entry| {
+        entry["code"] == "partitioning_started" && entry["state"] == "failed"
+    }));
+
+    let end = format!("/api/install-end?mac={MAC}&status=failed");
+    assert_eq!(report(&end, &"c".repeat(64), b"").status_code().0, 404);
+    assert_eq!(get(&bench, ROOT, SUIVI).await, action);
+    let reply = report(&end, &token, b"");
+    assert_eq!(reply.status_code().0, 200);
+    let receipt: Value = serde_json::from_reader(reply.into_reader()).unwrap();
+    assert_eq!(receipt["machine_status"], "failed");
+
+    let failed = get(&bench, ROOT, SUIVI).await;
+    assert_eq!(failed["outcome"], "failed");
+    assert!(failed["ended_at"].is_string());
+    assert_eq!(failed["failure"]["step"], "partitioning_started");
+    assert_eq!(failed["failure"]["reported"], MOTIF);
+    assert_eq!(failed["failure"]["partitioning_reported"], false);
+    assert_eq!(failed["failure"]["disk_erased"], false);
+    assert_eq!(failed["actions"]["close"], false);
+    assert_eq!(failed["actions"]["reschedule"], "install");
+
+    assert_eq!(report(&end, &token, b"").status_code().0, 409);
+    assert_eq!(get(&bench, ROOT, SUIVI).await, failed);
+}
+
+#[tokio::test]
+async fn le_signal_de_partitionnement_indique_un_risque_sans_confirmer_un_effacement() {
+    let bench = bench(HISTORY);
+    bench
+        .database
+        .open()
+        .execute(
+            "INSERT INTO machine_events(machine_id,action_id,level,message,checkpoint)
+             VALUES(7,3,'info','checkpoint:partitioning_started','partitioning_started'),
+                   (7,3,'error','checkpoint:partitioning_started','partitioning_started')",
+            [],
+        )
+        .unwrap();
+    let action = get(&bench, ROOT, "/admin/api/actions/3").await;
+    assert_eq!(action["failure"]["partitioning_reported"], true);
+    assert_eq!(action["failure"]["disk_erased"], false);
+}
+
+#[tokio::test]
+async fn seul_un_effacement_reussi_est_confirme() {
+    let bench = bench(HISTORY);
+    let db = bench.database.open();
+    db.execute(
+        "INSERT INTO wipes(machine_id,action_id,disks_json,wipe_mode,wipe_status)
+         VALUES(7,3,'[]','full','failed')",
+        [],
+    )
+    .unwrap();
+    let action = get(&bench, ROOT, "/admin/api/actions/3").await;
+    assert_eq!(action["failure"]["partitioning_reported"], false);
+    assert_eq!(action["failure"]["disk_erased"], false);
+
+    db.execute("UPDATE wipes SET wipe_status='success' WHERE action_id=3", []).unwrap();
+    let action = get(&bench, ROOT, "/admin/api/actions/3").await;
+    assert_eq!(action["failure"]["partitioning_reported"], false);
+    assert_eq!(action["failure"]["disk_erased"], true);
 }

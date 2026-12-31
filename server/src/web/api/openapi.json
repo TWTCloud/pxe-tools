@@ -1029,7 +1029,8 @@
           "explanation": {"type": "string"},
           "remedies": {"type": "array", "items": {"type": "string"}},
           "reported": {"type": ["string", "null"], "description": "Ce que l’appareil a signalé."},
-          "disk_erased": {"type": "boolean", "description": "Le disque a déjà été effacé."}
+          "partitioning_reported": {"type": "boolean", "description": "L’appareil a signalé le début de l’étape de partitionnement. Ce jalon peut précéder la première écriture."},
+          "disk_erased": {"type": "boolean", "description": "Une opération d’effacement s’est terminée avec succès."}
         }
       },
       "Cancelled": {

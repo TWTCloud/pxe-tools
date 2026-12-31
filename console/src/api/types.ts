@@ -954,7 +954,9 @@ export interface Echec {
   remedies: string[];
   /** Le dernier message d’erreur reçu de l’appareil. */
   reported: string | null;
-  /** L’ancien système n’existe plus. */
+  /** L’appareil a signalé l’étape de partitionnement, parfois avant la première écriture. */
+  partitioning_reported?: boolean;
+  /** Une opération d’effacement s’est terminée avec succès. */
   disk_erased: boolean;
 }
 

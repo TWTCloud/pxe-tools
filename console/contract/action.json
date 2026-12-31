@@ -17,6 +17,7 @@
     "explanation": "Le chargeur de démarrage s’est arrêté avant de lire les instructions de TWT Deploy.",
     "remedies": ["Relancez l’opération depuis sa fiche."],
     "reported": "Le miroir de téléchargement n’a pas répondu.",
+    "partitioning_reported": false,
     "disk_erased": false
   },
   "ansible_failed": false,
