@@ -167,7 +167,21 @@ en-US montée en lecture seule. La commande `editions` a rendu les index 1
 Standard Core, 2 Standard Desktop Experience, 3 Datacenter Core et 4 Datacenter
 Desktop Experience. Le script est identique à celui du
 [RPM de `c8ff7369`](https://github.com/TWTCloud/twt-deploy/actions/runs/52617436148).
-L’installation PXE de Windows depuis ce serveur RPM reste à essayer.
+
+Le 31 décembre 2026, le RPM AMD64 `ci2` de `5374d0a7` sur AlmaLinux 10.3 avec
+SELinux `Enforcing` a importé le média et installé Windows Server 2025 Standard
+Evaluation par PXE. Dans le réseau privé du banc, WinPE a initialement attendu
+un accès à la liste de confiance Windows, avant l’envoi de sa requête HTTPS au
+serveur. Le rejeu a abouti après autorisation de cette seule destination pour
+le client de recette. WinPE a appliqué le WIM après permutation des deux
+VHDX. TWT Deploy a reçu le premier démarrage. PowerShell a confirmé Windows
+Server 2025 x64 build 26100 et `C:` sur le disque GPT de 64 Gio choisi par WWID.
+Le client Hyper-V Gen2 avait Secure Boot désactivé. En lecture seule, le disque
+témoin était RAW et sans partition. Quatre octets étaient non nuls à
+l’emplacement de la signature disque MBR. L’origine de cette signature reste à
+vérifier avec un témoin vierge lors d’un démarrage depuis le disque.
+[RPM de la recette](https://github.com/TWTCloud/twt-deploy/actions/runs/52980930371) ·
+[Listes de confiance Windows](https://learn.microsoft.com/en-gb/windows-server/identity/ad-cs/certificate-trust#automatic-certificate-trust-list-updates) ·
 [Média officiel](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025)
 
 ### Construction
