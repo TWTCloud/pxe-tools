@@ -225,7 +225,7 @@ pub(super) fn schedule(
                 Ok(id) => id,
                 Err(cause) => {
                     if let Some(applications::Invalid(field, message)) = cause.downcast_ref() {
-                        return Ok(Err(refused(&Refusal::invalid(field, *message))));
+                        return Ok(Err(refused(&Refusal::invalid(*field, *message))));
                     }
                     if cause
                         .downcast_ref::<std::io::Error>()

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import runpy
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -266,8 +267,20 @@ def prune_test(snapshot, *, attempts=12, delay=10):
     for asset in archives[3:]:
         if not channel.integer(asset.get('id')):
             raise ValueError('invalid archived Test asset ID')
-        subprocess.run(['gh', 'api', '--method', 'DELETE',
-                        f'repos/{channel.REPOSITORY}/releases/assets/{asset["id"]}'], check=True)
+        endpoint = f'repos/{channel.REPOSITORY}/releases/assets/{asset["id"]}'
+        try:
+            subprocess.run(['gh', 'api', '--method', 'DELETE', endpoint],
+                           check=True, stderr=subprocess.PIPE, text=True)
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 1 and error.stderr.strip() == 'unexpected end of JSON input':
+                # The DELETE may already have taken effect. Read back this same asset with gh.
+                lookup = subprocess.run(['gh', 'api', '--method', 'GET', '--include', '--silent', endpoint],
+                                        capture_output=True, text=True, timeout=30)
+                status = lookup.stdout.partition('\n')[0]
+                if lookup.returncode == 1 and re.fullmatch(r'HTTP/[0-9.]+ 404(?: .*)?', status):
+                    continue
+            sys.stderr.write(error.stderr)
+            raise
 
 
 def main():

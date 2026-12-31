@@ -12,16 +12,16 @@ pub(in crate::web) struct Refusal {
     pub(in crate::web) status: StatusCode,
     // Ce que lit la nouvelle console ; les pages ne montrent que la phrase.
     pub(in crate::web) code: &'static str,
-    pub(in crate::web) field: &'static str,
+    pub(in crate::web) field: Cow<'static, str>,
     pub(in crate::web) message: Cow<'static, str>,
 }
 
 impl Refusal {
-    pub(in crate::web) fn invalid(field: &'static str, message: impl Into<Cow<'static, str>>) -> Self {
+    pub(in crate::web) fn invalid(field: impl Into<Cow<'static, str>>, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             code: "invalid_request",
-            field,
+            field: field.into(),
             message: message.into(),
         }
     }

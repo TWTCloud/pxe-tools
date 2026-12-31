@@ -165,7 +165,7 @@ pub(super) fn add(path: &Path, call: &Call) -> Result<Reply, ErrorBox> {
     write(path, call, |tx, bearer| {
         if remote_hosts::name_taken(tx, &host.name)? {
             return Ok(Err(refused(&Refusal {
-                field: "name",
+                field: "name".into(),
                 ..conflict("duplicate_server", "Ce nom est déjà celui d’un serveur distant ou d’un appareil.")
             })));
         }
