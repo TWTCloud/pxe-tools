@@ -6,24 +6,28 @@ Le propriétaire a levé l’attente de la nouvelle console. Le lot 6 passe avan
 ## Ce qui existe
 
 « Essayé » veut dire installé puis démarré depuis son disque, dans une machine virtuelle. Les résultats marqués
-« version de test » viennent du canal APT Test ou d'un paquet de PR, pas de la version stable `v0.1.0-beta71`.
+« version de test » viennent du canal APT Test, d'un paquet de PR ou d'un binaire de recette
+compilé depuis la révision indiquée.
 Aucun essai sur une machine physique n'est encore consigné.
 
 | Système | Téléchargement par TWT Deploy | Essayé |
 | --- | --- | --- |
 | Debian 13 | Automatique | Oui, amd64 et arm64 |
-| Debian 12 et testing | Automatique | Non consigné |
+| Debian 12.15 | Automatique | Oui, amd64 avec Secure Boot, binaire `4bb416f1` de la [PR #560](https://github.com/TWTCloud/twt-deploy/pull/560) |
+| Debian testing | Automatique | Non consigné |
 | Ubuntu Server 24.04, 26.04 | Automatique | Oui, version de test, amd64 |
 | Ubuntu Server 22.04 | Automatique | Installation interactive seulement |
 | Proxmox VE 9.2 | Automatique | Oui, version de test, amd64 |
 | Proxmox VE 9.3 | Automatique | Non consigné |
-| Proxmox Backup Server 4.1 et 4.2 | Automatique, amd64 | Non essayé |
+| Proxmox Backup Server 4.1 | Automatique, amd64 | Non essayé |
+| Proxmox Backup Server 4.2-1 | Automatique, amd64 | Oui, Hyper-V, binaire `ad6c099a` de la [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |
 | XCP-ng 8.3 | Automatique, amd64 | Non essayé |
 | AlmaLinux 10 | Automatique | Oui, version de test, amd64 et arm64 |
 | AlmaLinux 9 | Automatique | Oui, version de test, amd64 |
 | Rocky Linux 9 | Automatique | Oui, version de test, amd64 et arm64 |
 | AlmaLinux 8, Rocky Linux 8 et 10 | Automatique | Non consigné |
-| Fedora Server | Automatique | Oui, Fedora 44, version de test, amd64 |
+| Fedora Server 44 | Automatique | Oui, version de test, amd64 |
+| Fedora Server 45 | Automatique | Oui, amd64 en UEFI avec Secure Boot désactivé, binaire `004e11cd` de la [PR #563](https://github.com/TWTCloud/twt-deploy/pull/563) |
 | CentOS Stream 9 et 10 | Automatique | Non consigné |
 | openSUSE Leap 16.1 | Automatique, amd64 et arm64 | Non essayé |
 | SUSE Linux Enterprise Server 16.0 | ISO Full et SHA-256 à fournir, amd64 et arm64 | Non essayé |
@@ -61,12 +65,15 @@ Pour AlmaLinux, Rocky Linux, CentOS Stream et Fedora, cet écart se réduit avec
 Chaque lot livre le téléchargement vérifié, l'installation automatique d'une machine, le suivi jusqu'au premier
 démarrage, les deux architectures quand l'éditeur les publie, et la ligne du README.
 
-## Points à vérifier avant de coder
+## Points techniques et essais
 
 - **Red Hat 10** : empreintes des DVD publiées par Red Hat, processeur x86-64-v3 (déjà contrôlé pour AlmaLinux 10).
-- **Proxmox Backup Server** : l'installation automatique est
-  [documentée par Proxmox](https://pbs.proxmox.com/docs/installation.html). Contrôler `prepare-iso --pxe` sur cette ISO
-  et le signal de premier démarrage, qui attend aujourd'hui `pveproxy` sur le port 8006.
+- **Proxmox Backup Server** : avec l’ISO 4.2-1, la confirmation du premier démarrage
+  attend une réponse de `proxmox-backup-proxy` sur le port 8007. Sur Hyper-V,
+  l’[installation automatique](https://pbs.proxmox.com/docs/installation.html) et le redémarrage
+  se sont déroulés automatiquement après le choix de l’entrée PXE. Le disque choisi
+  par WWID a été retrouvé après permutation et le disque témoin est resté vierge.
+  [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547)
 - **Oracle Linux** : les ISO sont [publiques](https://yum.oracle.com/oracle-linux-isos.html) et leurs empreintes signées.
   Les dépôts `BaseOS` relevés ne publient pas de `.treeinfo`. Le lot 4 prend l’environnement de démarrage
   dans l’ISO RHCK sur amd64 et l’ISO UEK sur arm64, et les dépôts de paquets dans le DVD correspondant.
