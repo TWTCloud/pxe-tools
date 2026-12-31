@@ -60,7 +60,6 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
     }
     let directory = storage::directory(&image, false)?;
     let ubuntu = image.strip_prefix(http)?.starts_with("netboot/ubuntu");
-    let has_local_iso = ubuntu || image.strip_prefix(http)?.starts_with("netboot/debian");
     let retained = if ubuntu {
         match iso_storage::retained_directory(http, &image)? {
             Some(directory) => Some(directory),
@@ -71,18 +70,12 @@ pub(super) fn run(database: &Path, job: i64, kind: &str, http: &Path) -> Result<
     };
     let files = directory
         .as_ref()
-        .map(|directory| ImageFiles::new(directory, job, has_local_iso, retained.as_ref()));
+        .map(|directory| ImageFiles::new(directory, job, ubuntu, retained.as_ref()));
     if let Err(error) = remove_image(&db, database, id, job, http, &key, files.as_ref()) {
-        if key.current(&db).is_ok_and(|matched| matched.is_some()) {
-            if let Some(files) = files.as_ref() {
-                if let Err(restore_error) = files.restore() {
-                    eprintln!("Rust image deletion #{job} restoration: {restore_error}");
-                }
-            }
-        }
-        return Err(error);
+        Err(error)
+    } else {
+        finish(&db, job, "success", "Image et fichiers locaux supprimés.")
     }
-    finish(&db, job, "success", "Image et fichiers locaux supprimés.")
 }
 
 fn claim(db: &mut Connection, job: i64, kind: &str) -> Result<Option<String>, ErrorBox> {
@@ -150,6 +143,32 @@ pub(super) fn trusted_http_root(http: &Path) -> Result<(), ErrorBox> {
 }
 
 fn remove_image(
+    db: &Connection,
+    database: &Path,
+    id: i64,
+    job: i64,
+    http: &Path,
+    key: &ImageKey,
+    files: Option<&ImageFiles<'_>>,
+) -> Result<(), ErrorBox> {
+    let debian_files = if key.path(http)?.starts_with(http.join("netboot/debian")) {
+        files.cloned().map(|files| files.with_debian_iso(job))
+    } else {
+        None
+    };
+    let files = debian_files.as_ref().or(files);
+    let result = remove_image_files(db, database, id, job, http, key, files);
+    if result.is_err() && key.current(db).is_ok_and(|matched| matched.is_some()) {
+        if let Some(files) = files {
+            if let Err(error) = files.restore() {
+                eprintln!("Rust image deletion #{job} restoration: {error}");
+            }
+        }
+    }
+    result
+}
+
+fn remove_image_files(
     db: &Connection,
     database: &Path,
     id: i64,
@@ -251,6 +270,7 @@ fn wait(child: &mut Child) -> Result<(), ErrorBox> {
     Err("La réservation ne s’est pas terminée".into())
 }
 
+#[derive(Clone)]
 struct ImageFiles<'a> {
     directory: &'a File,
     /// Kept on the server's own disk: renamed while the reservation holds SQLite's write lock.
@@ -265,11 +285,11 @@ fn staged_name(name: &str, job: i64) -> String {
 }
 
 impl<'a> ImageFiles<'a> {
-    fn new(directory: &'a File, job: i64, has_local_iso: bool, retained: Option<&'a File>) -> Self {
+    fn new(directory: &'a File, job: i64, ubuntu: bool, retained: Option<&'a File>) -> Self {
         let root = storage::descriptor_path(directory);
         let pair = |root: &Path, name| (root.join(name), root.join(staged_name(name, job)));
         let mut files: Vec<_> = FILES.into_iter().map(|name| pair(&root, name)).collect();
-        if has_local_iso {
+        if ubuntu {
             files.push(pair(&root, "source.iso"));
         }
         let iso = retained.map(|retained| {
@@ -278,6 +298,15 @@ impl<'a> ImageFiles<'a> {
             (retained, pair(&storage::descriptor_path(retained), "source.iso"))
         });
         Self { directory, files, iso }
+    }
+
+    fn with_debian_iso(mut self, job: i64) -> Self {
+        let root = storage::descriptor_path(self.directory);
+        self.files.push((
+            root.join("source.iso"),
+            root.join(staged_name("source.iso", job)),
+        ));
+        self
     }
 
     fn restore(&self) -> io::Result<()> {
