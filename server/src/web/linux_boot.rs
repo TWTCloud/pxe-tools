@@ -825,8 +825,8 @@ pub(super) fn automatic(
                         entry.arguments,
                         " inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks"
                     )?;
-                    if source.stage2_in_ram(&plan.arch) {
-                        entry.arguments.push_str(" rd.live.ram=1");
+                    if let Some(arguments) = source.ram_stage2_arguments(&plan.arch) {
+                        write!(entry.arguments, " {arguments}")?;
                     }
                 }
             }
@@ -1279,11 +1279,15 @@ mod tests {
     #[test]
     fn oracle_boot_and_kickstart_use_the_verified_local_media() {
         let root = TestRoot::new();
-        for (version, arch, ram_stage2) in [
-            ("9.9", "amd64", true),
-            ("9.9", "arm64", false),
-            ("10.3", "amd64", true),
-            ("10.3", "arm64", true),
+        for (version, arch, stage2_arguments) in [
+            (
+                "9.9",
+                "amd64",
+                Some("rd.live.ram=1 rd.live.overlay.overlayfs=1"),
+            ),
+            ("9.9", "arm64", None),
+            ("10.3", "amd64", Some("rd.live.ram=1")),
+            ("10.3", "arm64", Some("rd.live.ram=1")),
         ] {
             let db = Connection::open_in_memory().unwrap();
             db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
@@ -1335,7 +1339,11 @@ mod tests {
                     &entry.version,
                 )
                 .unwrap();
-            assert_eq!(kickstart.contains("require_ram_stage2=yes\n"), ram_stage2);
+            assert_eq!(plan.source.ram_stage2_arguments(arch), stage2_arguments);
+            assert_eq!(
+                kickstart.contains("require_ram_stage2=yes\n"),
+                stage2_arguments.is_some()
+            );
             assert!(kickstart.contains(&format!("url --url={url}/{repository}\n")));
             assert_eq!(
                 kickstart.contains(&format!("repo --name=pxe-appstream --baseurl={url}/repo/AppStream/\n")),

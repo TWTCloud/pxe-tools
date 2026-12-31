@@ -285,7 +285,7 @@ pub(crate) fn translate(plan: &Value, inventory: &Value) -> Result<String, Strin
 
 pub(super) fn script(plan: &Plan) -> Option<String> {
     let mut out = String::new();
-    if plan.source.stage2_in_ram(&plan.arch) {
+    if plan.source.ram_stage2_arguments(&plan.arch).is_some() {
         out.push_str("require_ram_stage2=yes\n");
     }
     out.push_str(&super::ascii(include_str!("../../assets/pxe/kickstart-disks.sh")));

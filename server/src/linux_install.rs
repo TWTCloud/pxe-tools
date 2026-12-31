@@ -35,10 +35,16 @@ impl Source {
         matches!(self, Self::Rhel9(_) | Self::Rpm { .. })
     }
 
-    pub(crate) fn stage2_in_ram(&self, arch: &str) -> bool {
-        matches!(self, Self::Rpm { distro, version }
-            if distro == "fedora" || (distro == "oracle"
-                && (version == "10.3" || (version == "9.9" && arch == "amd64"))))
+    pub(crate) fn ram_stage2_arguments(&self, arch: &str) -> Option<&'static str> {
+        let Self::Rpm { distro, version } = self else {
+            return None;
+        };
+        match (distro.as_str(), version.as_str(), arch) {
+            ("fedora", _, _) | ("oracle", "10.3", _) => Some("rd.live.ram=1"),
+            // Ce Dracut crée sinon une boucle sur /overlay, supprimé au changement de racine.
+            ("oracle", "9.9", "amd64") => Some("rd.live.ram=1 rd.live.overlay.overlayfs=1"),
+            _ => None,
+        }
     }
 
     pub(crate) fn proxmox(&self) -> Option<(Product, &str)> {
