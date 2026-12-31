@@ -57,10 +57,8 @@ jobs:
           ]
           for path in sorted(candidates.glob('*/application.json')):
               app = path.parent.name
-              # Only the published TWT Cast images are limited to AMD64.
-              supported_runners = runners[:1] if app == 'twt-cast' else runners
               include.extend(dict(application=app, runner=runner, system='debian:13', candidate=True)
-                             for runner in supported_runners)
+                             for runner in runners)
           print('matrix=' + json.dumps({'include': include}, separators=(',', ':')))
           PY
 

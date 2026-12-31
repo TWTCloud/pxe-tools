@@ -79,8 +79,12 @@ class Lifecycle:
         if candidate:
             require(not app_dir.exists(), 'Le candidat est déjà dans le catalogue.')
             app_dir.mkdir()
-            for name in ('adapter.py', 'application.json'):
-                shutil.copyfile(fixture_dir / name, app_dir / name)
+            architecture = 'arm64' if platform.machine() == 'aarch64' else platform.machine()
+            manifest = fixture_dir / f'application.{architecture}.json'
+            if not manifest.is_file():
+                manifest = fixture_dir / 'application.json'
+            shutil.copyfile(manifest, app_dir / 'application.json')
+            shutil.copyfile(fixture_dir / 'adapter.py', app_dir / 'adapter.py')
             if (fixture_dir / 'support').is_dir():
                 shutil.copytree(fixture_dir / 'support', app_dir / 'support')
         self.manifest = json.loads((app_dir / 'application.json').read_text())
@@ -341,6 +345,8 @@ class Lifecycle:
         latest = self.operation('update')
         require(latest['version'] == self.manifest['version'], 'Mise à jour incomplète.')
         self.verify_fixture()
+        if 'after_update' in self.hooks:
+            access = self.hooks['after_update'](self, access)
         self.signin(access)
         self.endpoints()
         self.check_secrets()
