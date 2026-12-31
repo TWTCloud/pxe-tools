@@ -35,9 +35,19 @@ impl Source {
         matches!(self, Self::Rhel9(_) | Self::Rpm { .. })
     }
 
-    pub(crate) fn stage2_in_ram(&self) -> bool {
+    pub(crate) fn ram_stage2_arguments(&self, arch: &str) -> Option<&'static str> {
+        if self.oracle99_amd64(arch) {
+            // Ce Dracut crée sinon une boucle sur /overlay, supprimé au changement de racine.
+            return Some("rd.live.ram=1 rd.live.overlay.overlayfs=1");
+        }
         matches!(self, Self::Rpm { distro, version }
             if distro == "fedora" || (distro == "oracle" && version == "10.3"))
+            .then_some("rd.live.ram=1")
+    }
+
+    fn oracle99_amd64(&self, arch: &str) -> bool {
+        arch == "amd64" && matches!(self, Self::Rpm { distro, version }
+            if distro == "oracle" && version == "9.9")
     }
 
     pub(crate) fn proxmox(&self) -> Option<(Product, &str)> {
@@ -1179,7 +1189,7 @@ mod kickstart {
             ("centos", "10", "@^minimal-environment", false),
             ("fedora", "45", "@^custom-environment", true),
             ("oracle", "10.3", "@^minimal-environment", true),
-            ("oracle", "9.9", "@^minimal-environment", false),
+            ("oracle", "9.9", "@^minimal-environment", true),
             ("rhel", "9.6", "@^minimal-environment", false),
         ] {
             let answer = if distro == "rhel" {
@@ -1396,6 +1406,7 @@ mod disks_without_serial {
             .replace("/proc/cmdline", &format!("{fixture}/cmdline"))
             .replace("/run/initramfs/squashed.img", &format!("{fixture}/ram-stage2"))
             .replace("/initramfs/squashed.img", &format!("{fixture}/initramfs-stage2"))
+            .replace("/run/twt-deploy-stage2.", &format!("{fixture}/stage2."))
             .replace("/tmp/twt-deploy-storage.ks", output.to_str().unwrap());
         if !sysfs.0.join("cmdline").exists() {
             std::fs::write(sysfs.0.join("cmdline"), "inst.repo=https://example.test/\n").unwrap();
@@ -1424,6 +1435,18 @@ findmnt() {{
         MAJ:MIN,FSTYPE) cat "$4.mount" 2>/dev/null;;
         *) return 2;;
     esac
+}}
+mount() {{
+    [ "$#" = 7 ] && [ "$*" = "-t squashfs -o ro,nosuid,nodev,noexec -- /dev/loop0 $7" ] || return 1
+    mkdir "$7/LiveOS"
+    touch "$7/LiveOS/rootfs.img"
+    cat '{fixture}/rootfs.stat' > "$7/LiveOS/rootfs.img.stat"
+    cat '{fixture}/rootfs.mount' > "$7/LiveOS/rootfs.img.mount"
+}}
+umount() {{
+    [ "$#" = 2 ] && [ "$1" = -- ] || return 1
+    rm "$2/LiveOS/rootfs.img" "$2/LiveOS/rootfs.img.stat" "$2/LiveOS/rootfs.img.mount"
+    rmdir "$2/LiveOS"
 }}
 {script}"#
             ))
@@ -1470,6 +1493,54 @@ findmnt() {{
             assert_eq!(check().is_ok(), accepted, "{status} {identity} {mount}");
         }
         std::fs::remove_file(stage2).unwrap();
+        assert!(check().is_err());
+    }
+
+    #[test]
+    fn oracle99_proves_the_detached_rootfs_against_its_ram_stage2() {
+        let plan = plan(
+            Source::Rpm { distro: "oracle".into(), version: "9.9".into() },
+            "",
+            "DEMO-01",
+        );
+        let sysfs = Sysfs::new(&[("sda", SIZE, "", "")]);
+        let root = &sysfs.0;
+        let loop0 = root.join("block/loop0");
+        let loop1 = root.join("block/loop1");
+        for path in [loop0.join("loop"), loop1.join("loop"), root.join("dev-block")] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        std::os::unix::fs::symlink(&loop0, root.join("dev-block/7:0")).unwrap();
+        std::os::unix::fs::symlink(root.join("block/sda"), root.join("dev-block/8:1")).unwrap();
+        std::fs::write(root.join("block/sda/ro"), "1").unwrap();
+        std::fs::write(loop0.join("ro"), "1").unwrap();
+        std::fs::write(loop0.join("dev"), "7:0").unwrap();
+        std::fs::write(loop0.join("loop/backing_file"), root.join("ram-stage2").as_os_str().as_encoded_bytes()).unwrap();
+        std::fs::write(loop1.join("loop/backing_file"), "/LiveOS/rootfs.img").unwrap();
+        std::fs::write(root.join("ram-stage2"), "verified stage2").unwrap();
+        std::fs::write(root.join("ram-stage2.stat"), "26 378").unwrap();
+        std::fs::write(root.join("ram-stage2.mount"), "0:26 tmpfs").unwrap();
+        std::fs::write(root.join("loop0.status"), "0:26 378\n").unwrap();
+
+        let check = || kickstart_check(&plan, &sysfs, "sda disk DEMO-01", "", "", SIZE);
+        for (identity, stat, mount, accepted) in [
+            ("7:0 2", "1792 2", "7:0 squashfs", true),
+            ("7:0 3", "1792 2", "7:0 squashfs", false),
+            ("7:0 2", "1792 2", "7:0 ext4", false),
+            ("8:1 2", "2049 2", "8:1 squashfs", false),
+        ] {
+            std::fs::write(root.join("loop1.status"), format!("{identity}\n")).unwrap();
+            std::fs::write(root.join("rootfs.stat"), stat).unwrap();
+            std::fs::write(root.join("rootfs.mount"), mount).unwrap();
+            assert_eq!(check().is_ok(), accepted, "{identity} {stat} {mount}");
+            assert!(!root.read_dir().unwrap().any(|entry| {
+                entry.unwrap().file_name().to_string_lossy().starts_with("stage2.")
+            }));
+        }
+        std::fs::write(root.join("loop1.status"), "7:0 2\n").unwrap();
+        std::fs::write(root.join("rootfs.stat"), "1792 2").unwrap();
+        std::fs::write(root.join("rootfs.mount"), "7:0 squashfs").unwrap();
+        std::fs::write(root.join("ram-stage2.stat"), "26 379").unwrap();
         assert!(check().is_err());
     }
 
