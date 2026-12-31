@@ -13,6 +13,7 @@ STEPWISE = False
 APP_DIR = '/var/lib/twt-status'
 BINARY = '/usr/local/bin/twt-status'
 UID = 65532
+VERSIONS_WITHOUT_LOCAL_RESET = {'1.4.0', '1.5.0'}
 
 
 def validate(values):
@@ -37,20 +38,23 @@ def services(app):
         sysctls={'net.ipv4.ping_group_range': f'{UID} {UID}'})}
 
 
+def password_command(app, command, password):
+    with tempfile.TemporaryDirectory(dir=app.path) as temporary:
+        secret = Path(temporary) / 'password'
+        secret.write_text(password, encoding='utf-8')
+        secret.chmod(0o600)
+        os.chown(secret, UID, UID)
+        app.command('run', '--rm', '--no-deps', '-T',
+                    '--volume', f'{secret}:/operator-password:ro,z', 'web',
+                    command, '--email', app.login, '--password-file', '/operator-password')
+
+
 def start(app, first_password, upgrade):
     if first_password:
         data = app.path / 'data/twt-status'
         data.chmod(0o700)
         os.chown(data, UID, UID)
-        with tempfile.TemporaryDirectory(dir=app.path) as temporary:
-            secret = Path(temporary) / 'password'
-            secret.write_text(first_password, encoding='utf-8')
-            secret.chmod(0o600)
-            os.chown(secret, UID, UID)
-            app.command('run', '--rm', '--no-deps', '-T',
-                        '--volume', f'{secret}:/initial-password:ro,z', 'web',
-                        'create-admin', '--email', app.login,
-                        '--password-file', '/initial-password')
+        password_command(app, 'create-admin', first_password)
     app.command('up', '-d', 'web')
 
     def ready():
@@ -63,4 +67,6 @@ def start(app, first_password, upgrade):
 
 
 def reset(app, password):
-    raise Refusal('TWT Status réinitialise actuellement les mots de passe par son propre formulaire de récupération.')
+    if app.state['version'] in VERSIONS_WITHOUT_LOCAL_RESET:
+        raise Refusal('Cette version de TWT Status réinitialise les mots de passe par son formulaire de récupération.')
+    password_command(app, 'reset-admin-password', password)
