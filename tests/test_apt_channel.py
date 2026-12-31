@@ -213,9 +213,15 @@ class PublicReadBack(unittest.TestCase):
             path.write_bytes(signed)
         digest = hashlib.sha256(self.signed['test']).hexdigest()
         self.archives = [{'id': number, 'name': f'test-snapshot-{number}-1-initial-{digest}-renew.tar.gz'}
-                         for number in (4, 3, 2, 1)]
+                         for number in (5, 4, 3, 2, 1)]
+        assets = f'repos/{channel.REPOSITORY}/releases/assets'
+        self.delete_oldest = ['gh', 'api', '--method', 'DELETE', f'{assets}/1']
+        self.delete_next = ['gh', 'api', '--method', 'DELETE', f'{assets}/2']
+        self.read_next = ['gh', 'api', '--method', 'GET', '--include', '--silent', f'{assets}/2']
+        self.empty_delete = subprocess.CalledProcessError(
+            1, self.delete_next, stderr='unexpected end of JSON input\n')
 
-    def publish(self, test_reads):
+    def publish(self, test_reads, *, run_effect=None):
         """Confirm and prune while public Test answers with the given successive indexes."""
         def live(suite):
             return self.signed['stable'] if suite == 'stable' else next(test_reads)
@@ -223,27 +229,59 @@ class PublicReadBack(unittest.TestCase):
         with patch.object(publication, 'live', side_effect=live), \
                 patch.object(publication, 'test_archives', return_value=self.archives), \
                 patch.object(publication.time, 'sleep') as sleep, \
-                patch.object(publication.subprocess, 'run') as run:
+                patch.object(publication.subprocess, 'run', side_effect=run_effect) as run:
             try:
                 publication.confirm_live(self.root, self.root)
                 publication.prune_test(self.root)
             finally:
-                self.sleeps, self.deletions = sleep.call_count, [call.args[0][-1] for call in run.call_args_list]
+                self.sleeps = sleep.call_count
+                self.requests = [call.args[0] for call in run.call_args_list]
 
     def test_previous_index_seen_again_after_confirmation_is_waited_out(self):
         new = self.signed['test']
         self.publish(iter([new, b'previous index', new]))
-        self.assertEqual(self.deletions, [f'repos/{channel.REPOSITORY}/releases/assets/1'])
+        self.assertEqual(self.requests, [self.delete_next, self.delete_oldest])
 
     def test_a_wrong_signature_is_still_refused_and_nothing_is_deleted(self):
         forged = self.signed['test'][:-1] + b'?'
         with self.assertRaisesRegex(ValueError, 'were not visible'):
             self.publish(iter([forged] * 12))
-        self.assertEqual((self.sleeps, self.deletions), (11, []))
+        self.assertEqual((self.sleeps, self.requests), (11, []))
         # Seen once, then never again: the second check gives up as well, after the same bound.
         with self.assertRaisesRegex(ValueError, 'must be public'):
             self.publish(iter([self.signed['test']] + [forged] * 12))
-        self.assertEqual((self.sleeps, self.deletions), (11, []))
+        self.assertEqual((self.sleeps, self.requests), (11, []))
+
+    def test_ambiguous_delete_can_continue_after_authenticated_404(self):
+        absent = subprocess.CompletedProcess(self.read_next, 1, stdout='HTTP/2.0 404 Not Found\n')
+        success = subprocess.CompletedProcess(self.delete_oldest, 0)
+        self.publish(iter([self.signed['test']] * 2), run_effect=[self.empty_delete, absent, success])
+        self.assertEqual(self.requests, [self.delete_next, self.read_next, self.delete_oldest])
+
+    def test_ambiguous_delete_still_fails_without_confirmed_absence(self):
+        for returncode, output in (
+            (0, 'HTTP/2.0 200 OK\n'),
+            (1, 'HTTP/2.0 403 Forbidden\n'),
+            (1, 'HTTP/2.0 500 Internal Server Error\n'),
+            (1, ''),
+        ):
+            with self.subTest(returncode=returncode, output=output):
+                reply = subprocess.CompletedProcess(self.read_next, returncode, stdout=output)
+                with patch('sys.stderr', new_callable=io.StringIO) as stderr, \
+                        self.assertRaises(subprocess.CalledProcessError) as failure:
+                    self.publish(iter([self.signed['test']] * 2), run_effect=[self.empty_delete, reply])
+                self.assertIs(failure.exception, self.empty_delete)
+                self.assertEqual(stderr.getvalue(), self.empty_delete.stderr)
+                self.assertEqual(self.requests, [self.delete_next, self.read_next])
+
+    def test_other_delete_errors_remain_fatal_without_follow_up(self):
+        refused = subprocess.CalledProcessError(1, self.delete_next, stderr='gh: Forbidden (HTTP 403)\n')
+        with patch('sys.stderr', new_callable=io.StringIO) as stderr, \
+                self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.publish(iter([self.signed['test']] * 2), run_effect=[refused])
+        self.assertIs(failure.exception, refused)
+        self.assertEqual(stderr.getvalue(), refused.stderr)
+        self.assertEqual(self.requests, [self.delete_next])
 
 
 class SnapshotRecovery(unittest.TestCase):
