@@ -153,7 +153,11 @@ curl -sS -H "Authorization: Bearer $JETON" "$PXE/api/v1/deployments/42"
 Relisez cette adresse toutes les 30 secondes environ. L’installation est finie quand `status` vaut :
 
 - `success` : le système est installé, et le playbook du modèle appliqué s’il en a un ;
-- `failed` : `failure` donne l’étape, la raison, ce que l’appareil a signalé (`reported`) et si le disque a déjà été effacé (`disk_erased`). `ansible_failed` indique que le système est installé mais que le playbook a échoué ;
+- Pour le statut `failed`, `failure` donne l’étape, la raison et le message de l’appareil (`reported`).
+  Le champ facultatif `partitioning_reported` indique si l’appareil a signalé le début de l’étape de
+  partitionnement. Ce jalon peut précéder la première écriture. `disk_erased` vaut `true` uniquement
+  si une opération d’effacement s’est terminée avec succès pour ce déploiement. `ansible_failed`
+  indique que le système est installé et que le playbook a échoué.
 - `cancelled` : annulée avant de commencer ;
 - `closed` : suivi clôturé à la main dans la console, résultat inconnu.
 
