@@ -8,6 +8,7 @@ import { invalider } from "../api/signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "../api/source.ts";
 import { annoncer } from "../messages.ts";
 import { aller, analyser } from "../route.ts";
+import { preparerServiceDemo, retirerServiceDemo, systemeServiceDemo } from "./alpine.ts";
 import { appareilsDemo, declarerDemo, historiqueDemo, listeDemo, modifierDemo, operationDemo, supprimerDemo } from "./appareils.ts";
 import { MOI, SYSTEMES, notifications } from "./donnees.ts";
 import { MODELES, optionsDemo, partitionDemo, verificationDemo } from "./installation.ts";
@@ -212,7 +213,9 @@ export const source: Source = {
   supprimerSysteme: async (id) => supprimerSystemeDemo(id),
   usagesMedia: async (cle) => usagesMediaDemo(cle),
   retirerMedia: async (cle) => retirerMediaDemo(cle),
-  preparerService: async () => {},
+  systemeService: async () => systemeServiceDemo(),
+  preparerService: async () => preparerServiceDemo(),
+  retirerService: async () => retirerServiceDemo(),
   catalogue: async () => catalogueDemo(),
   choisirImages: async (valeurs) => choisirDemo(valeurs),
   actualiserCatalogue: async () => {},

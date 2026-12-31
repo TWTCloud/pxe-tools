@@ -109,6 +109,7 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 type Reply = Response<Body>;
 
 pub(crate) use devices::windows::BootTarget;
+pub(crate) use winpe::script_signature::public_key as windows_script_public_key;
 
 pub(crate) fn windows_boot_target(
     db: &rusqlite::Connection,
@@ -116,8 +117,14 @@ pub(crate) fn windows_boot_target(
     devices::windows::boot_target(db)
 }
 
-pub(crate) fn windows_native_files(server: Ipv4Addr, port: u16, mac: &str) -> [(&'static str, String); 2] {
-    winpe::native_files(server, port, mac)
+pub(crate) fn windows_native_files(
+    server: Ipv4Addr,
+    port: u16,
+    mac: &str,
+    public_key: &str,
+    nonce: &str,
+) -> [(&'static str, String); 2] {
+    winpe::native_files(server, port, mac, public_key, nonce)
 }
 
 struct Site {
@@ -1601,6 +1608,17 @@ async fn dispatch(
         false
     };
     if winpe && parts.method == Method::POST {
+        if let Some((mac, nonce)) = path.strip_prefix(winpe::NATIVE).and_then(|tail| tail.split_once(winpe::NATIVE_FAILURE)) {
+            let config = site.database.clone();
+            let (mac, nonce) = (mac.to_owned(), nonce.to_owned());
+            let recorded = task::spawn_blocking(move || winpe::native_failure(&config, &mac, &nonce, peer))
+                .await.ok().and_then(Result::ok).unwrap_or(false);
+            return if recorded {
+                plain(StatusCode::NO_CONTENT, "")
+            } else {
+                plain(StatusCode::NOT_FOUND, "Page introuvable\n")
+            };
+        }
         if let Some((key, winpe::READY)) = path.strip_prefix(winpe::LAUNCHER).and_then(|tail| tail.split_once('/')) {
             if !secure {
                 return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
@@ -1692,21 +1710,22 @@ async fn dispatch(
                 _ => site.assets.windows_helper(&parts.headers, parts.method == Method::HEAD).await,
             };
         }
-        if let Some(mac) = winpe::native_target(path) {
+        if let Some((mac, nonce)) = winpe::native_target(path) {
             if parts.method != Method::GET {
                 return plain(StatusCode::NOT_FOUND, "Page introuvable\n");
             }
             let root = site.assets.http_root().to_owned();
             let config = site.database.clone();
             let mac = mac.to_owned();
+            let nonce = nonce.map(str::to_owned);
             let port = site.http_port;
             let pin = site.tls.pin();
             return match task::spawn_blocking(move || {
-                winpe::native_installer(&config, &root, &mac, peer, server, port, (https_port, &pin))
+                winpe::native_installer(&config, &root, (&mac, nonce.as_deref()), peer, server, port, (https_port, &pin))
             })
             .await
             {
-                Ok(Ok(Some(commands))) => winpe::response(commands),
+                Ok(Ok(Some(reply))) => reply,
                 Ok(Ok(None)) => plain(StatusCode::NOT_FOUND, "Page introuvable\n"),
                 _ => plain(StatusCode::SERVICE_UNAVAILABLE, "Windows installation script unavailable\n"),
             };

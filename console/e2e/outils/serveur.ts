@@ -21,6 +21,7 @@ export type Session = Awaited<ReturnType<APIRequestContext["storageState"]>>;
 
 export interface Serveur {
   origine: string;
+  racineHttp: string;
   session: Session;
   /** L’en-tête `Cookie` de la session, pour le relais HTTP. */
   cookie: string;
@@ -68,6 +69,7 @@ export async function demarrer({ vide = false, configure = true } = {}): Promise
     return join(racine, nom);
   };
   const donnees = join(racine, "donnees");
+  const racineHttp = join(donnees, "http");
   execFileSync("python3", [join(DEPOT, "tools/ui-audit/seed.py"), donnees, ...(vide ? ["--empty"] : [])], { stdio: ["ignore", "ignore", "inherit"] });
   const secrets = dossier("secrets");
   writeFileSync(join(secrets, "setup-code"), `${CODE}\n`);
@@ -87,7 +89,7 @@ export async function demarrer({ vide = false, configure = true } = {}): Promise
       AUTH_MODE: "local",
       PXE_TOOLS_CONSOLE_APP: "1",
       CREDENTIALS_DIRECTORY: secrets,
-      HTTP_ROOT: join(donnees, "http"),
+      HTTP_ROOT: racineHttp,
       TFTP_ROOT: dossier("tftp"),
       PXE_DB_DRIVER: "sqlite",
       PXE_DB_PATH: cheminBase,
@@ -142,5 +144,5 @@ export async function demarrer({ vide = false, configure = true } = {}): Promise
   // Le serveur est déjà lié à la boucle locale : le réglage ne sert plus qu’à permettre de programmer une installation.
   if (configure) base((b) => b.exec("UPDATE settings SET value='on' WHERE key='pxe_enabled'"));
   const session = await api.storageState();
-  return { origine, session, cookie: session.cookies.map((c) => `${c.name}=${c.value}`).join("; "), api, base, fermer };
+  return { origine, racineHttp, session, cookie: session.cookies.map((c) => `${c.name}=${c.value}`).join("; "), api, base, fermer };
 }

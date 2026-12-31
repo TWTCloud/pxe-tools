@@ -9,7 +9,7 @@ import type {
   NouvelAppareil, Notification, OperationCreee, ReglagesAppareil, RequeteListe, SystemeResume, TestDisques, ModelesGroupes, OptionsInstallation,
   ResultatGroupe, SelectionGroupee, VerificationGroupee, DemandeInstallation, ConfirmationPartition, DemandePartition, ModelePropose, NouveauModele,
   VerificationPartition, Accueil, AnnulationSuivi, ClotureSuivi, DetailTache,
-  ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, UsagesSysteme,
+  ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, SystemeService, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
   ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
@@ -81,7 +81,9 @@ export interface Source {
   supprimerSysteme(id: string): Promise<void>;
   usagesMedia(cle: string): Promise<UsagesSysteme>;
   retirerMedia(cle: string): Promise<void>;
+  systemeService(): Promise<SystemeService>;
   preparerService(): Promise<void>;
+  retirerService(confirm: string): Promise<void>;
   catalogue(): Promise<Catalogue>;
   choisirImages(images: string[]): Promise<void>;
   actualiserCatalogue(): Promise<void>;

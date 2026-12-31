@@ -14,6 +14,7 @@ import type {
   ReglagesAnsible, SecretWebhook, TacheAnsible,
   Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SecretJeton,
   ModelePropose, VerificationPartition, Stockage, Dossiers, DossierDemande, OffresMedias,
+  SystemeService,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -96,7 +97,9 @@ export const source: Source = {
   supprimerSysteme: (id) => client.ecrire<void>("DELETE", adresseSysteme(id)),
   usagesMedia: (cle) => client.lire<UsagesSysteme>(`/admin/api/media/${cle}/usages`),
   retirerMedia: (cle) => client.ecrire<void>("DELETE", `/admin/api/media/${cle}`),
+  systemeService: () => client.lire<SystemeService>("/admin/api/systems/service"),
   preparerService: () => client.ecrire<void>("POST", "/admin/api/systems/service/prepare"),
+  retirerService: (confirm) => client.ecrire<void>("DELETE", "/admin/api/systems/service", { confirm }),
   catalogue: () => client.lire<Catalogue>("/admin/api/catalog"),
   choisirImages: (images) => client.ecrire<void>("POST", "/admin/api/catalog/selection", { images }),
   actualiserCatalogue: () => client.ecrire<void>("POST", "/admin/api/catalog/refresh"),
