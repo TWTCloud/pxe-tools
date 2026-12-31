@@ -184,8 +184,10 @@ fn readable(message: String) -> Option<String> {
         return Some(message);
     };
     let (_, payload) = checkpoint.split_once(' ')?;
-    serde_json::from_str::<Value>(payload).ok()?["error"]
+    let payload: Value = serde_json::from_str(payload).ok()?;
+    payload["error"]
         .as_str()
+        .or_else(|| payload["raison"].as_str())
         .map(str::to_owned)
 }
 
@@ -337,16 +339,17 @@ fn detail(
             )
             .optional()?
             .and_then(readable);
-        // Passé le partitionnement ou un effacement réussi, l’ancien système n’existe plus.
+        // Le garde peut signaler une erreur de partitionnement avant toute écriture.
         let disk_erased = kind == "install"
-            && (entries
-                .iter()
-                .any(|entry| entry.step.has_code("partitioning_started") && entry.at.is_some())
-                || db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM wipes WHERE action_id=?1 AND wipe_status='success')",
-                    [id],
-                    |row| row.get(0),
-                )?);
+            && db.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM machine_events
+                    WHERE action_id=?1 AND checkpoint='partitioning_started' AND level='info'
+                    UNION ALL SELECT 1 FROM wipes WHERE action_id=?1 AND wipe_status='success'
+                )",
+                [id],
+                |row| row.get(0),
+            )?;
         Some(json!({
             "step": step.map(|step| step.code()),
             "message": cause.message,

@@ -309,7 +309,9 @@ pub fn end(
         params![status, ansible_status, id],
     )?;
     set_machine_status(&tx, machine.id, &machine.status, machine_status)?;
-    if status == "success" {
+    if status == "failed" {
+        recompute(&tx, action.id)?;
+    } else if status == "success" {
         if tx.execute(
             "UPDATE machines SET local_boot_source = 'pxe' WHERE id = ? AND local_boot_source != 'pxe'",
             [machine.id],
