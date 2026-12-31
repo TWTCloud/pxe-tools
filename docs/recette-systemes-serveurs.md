@@ -46,7 +46,7 @@ Les recettes ci-dessous utilisent des candidats de la branche de la
 | Proxmox Backup Server 4.2-1 | Premier démarrage et réponse HTTPS reçus avec le binaire `ad6c099a`. Le disque choisi a été retrouvé par WWID après permutation et le témoin est resté vierge. | — | [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |
 | Oracle Linux 10.3 | Installé en PXE sous UEFI avec Secure Boot désactivé. Après permutation, le disque choisi par WWID a démarré, SSH a répondu et le témoin est resté vierge. Binaire `dbafb9d5`. | Installation automatisée à essayer | [PR #569](https://github.com/TWTCloud/twt-deploy/pull/569) |
 | openSUSE Leap 16.1 | Installé par Agama sous UEFI avec Secure Boot désactivé. Premier démarrage reçu avec le paquet `ad6c099a` et témoin resté vierge. | Installation automatisée à essayer | [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |
-| XCP-ng 8.3 | Média préparé et programmation refusée avec Secure Boot actif. Premier démarrage à essayer. | — | [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |
+| XCP-ng 8.3 | Média préparé. Avec Secure Boot désactivé sur Hyper-V Gen2, Xen démarre par PXE puis s’arrête faute de minuterie de plateforme. Premier démarrage à essayer sur une machine AMD64 UEFI dédiée. | — | [PR #570](https://github.com/TWTCloud/twt-deploy/pull/570) |
 
 Pour Proxmox Backup Server, Oracle Linux, Leap et XCP-ng, utiliser les médias
 officiels avec leur empreinte approuvée. Pour RHEL 10 et SLES 16, attendre un
