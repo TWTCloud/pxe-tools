@@ -1364,7 +1364,7 @@ mod tests {
                 stage2_arguments.is_some()
             );
             assert_eq!(
-                kickstart.contains("oracle99_stage2=yes\n"),
+                kickstart.contains("detached_live_rootfs=yes\n"),
                 version == "9.9" && arch == "amd64"
             );
             assert!(kickstart.contains(&format!("url --url={url}/{repository}\n")));
@@ -1390,25 +1390,31 @@ mod tests {
     }
 
     #[test]
-    fn rocky_10_amd64_keeps_the_http_stage2_in_ram() {
+    fn rocky_and_alma_keep_the_right_http_stage2_in_ram() {
         let root = TestRoot::new();
-        for (version, arch, upstream_arch, ram_stage2) in [
-            ("10", "amd64", "x86_64", true),
-            ("9", "amd64", "x86_64", false),
-            ("10", "arm64", "aarch64", false),
+        for (distro, version, arch, upstream_arch, ram_stage2, detached_rootfs) in [
+            ("rocky", "10", "amd64", "x86_64", true, false),
+            ("rocky", "9", "amd64", "x86_64", false, false),
+            ("rocky", "10", "arm64", "aarch64", false, false),
+            ("almalinux", "8", "amd64", "x86_64", true, true),
+            ("almalinux", "8", "arm64", "aarch64", false, false),
+            ("almalinux", "9", "amd64", "x86_64", false, false),
         ] {
             let db = Connection::open_in_memory().unwrap();
             db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
                 .unwrap();
             db.execute(
                 "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
-                 VALUES('rocky',?1,?1,?2,'direct',1,'downloaded')",
-                [version, arch],
+                 VALUES(?1,?2,?2,?3,'direct',1,'downloaded')",
+                [distro, version, arch],
             ).unwrap();
-            let repo = format!(
-                "https://download.rockylinux.org/pub/rocky/{version}/BaseOS/{upstream_arch}/os"
-            );
-            let folder = root.0.join(format!("netboot/rocky/{version}/{arch}"));
+            let mirror = if distro == "rocky" {
+                "https://download.rockylinux.org/pub/rocky"
+            } else {
+                "https://repo.almalinux.org/almalinux"
+            };
+            let repo = format!("{mirror}/{version}/BaseOS/{upstream_arch}/os");
+            let folder = root.0.join(format!("netboot/{distro}/{version}/{arch}"));
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join(".rpm-verified"), format!("{repo}\n")).unwrap();
             fs::write(folder.join("linux"), CERTIFICATE).unwrap();
@@ -1416,12 +1422,16 @@ mod tests {
 
             let entries = rpm(&db, &root.0, arch, "192.0.2.1:8080").unwrap();
             let [entry] = entries.as_slice() else {
-                panic!("Rocky media missing for {version} {arch}");
+                panic!("{distro} media missing for {version} {arch}");
             };
             let mut arguments = entry.arguments.clone();
             let seed = "http://192.0.2.1:8080/pxe/linux/auto/1/seed/";
             kickstart_boot_arguments(&mut arguments, &entry.source, arch, seed).unwrap();
-            let ram_argument = if ram_stage2 { " rd.live.ram=1" } else { "" };
+            let ram_argument = match (ram_stage2, detached_rootfs) {
+                (_, true) => " rd.live.ram=1 rd.live.overlay.overlayfs=1",
+                (true, false) => " rd.live.ram=1",
+                (false, false) => "",
+            };
             assert_eq!(arguments, format!(
                 "ip=dhcp inst.repo={repo} inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks{ram_argument}"
             ));
@@ -1437,7 +1447,8 @@ mod tests {
             ).unwrap();
             assert!(kickstart.contains(&format!("url --url={repo}\n")));
             assert_eq!(kickstart.contains("require_ram_stage2=yes\n"), ram_stage2);
-            assert!(!kickstart.contains("oracle99_stage2=yes\n"));
+            assert_eq!(kickstart.contains("detached_live_rootfs=yes\n"), detached_rootfs);
+            assert_eq!(kickstart.contains("hyperv_udev_wwid=yes\n"), detached_rootfs);
         }
     }
 
