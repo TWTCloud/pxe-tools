@@ -21,7 +21,7 @@ Aucun essai sur une machine physique n'est encore consigné.
 | Proxmox VE 9.3 | Automatique | Non consigné |
 | Proxmox Backup Server 4.1 | Automatique, amd64 | Non essayé |
 | Proxmox Backup Server 4.2-1 | Automatique, amd64 | Oui, Hyper-V, binaire `ad6c099a` de la [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |
-| XCP-ng 8.3 | Automatique, amd64 | Non essayé |
+| XCP-ng 8.3 | Automatique, amd64 | Démarrage PXE tenté sur Hyper-V Gen2. Xen échoue avant l’installateur. |
 | AlmaLinux 10 | Automatique | Oui, version de test, amd64 et arm64 |
 | AlmaLinux 9 | Automatique | Oui, version de test, amd64 |
 | Rocky Linux 9 | Automatique | Oui, version de test, amd64 et arm64 |
@@ -84,6 +84,11 @@ démarrage, les deux architectures quand l'éditeur les publie, et la ligne du R
   témoin est resté vierge, avec la même empreinte avant et après. [Correctif média](https://github.com/TWTCloud/twt-deploy/pull/567) · [Garde Kickstart](https://github.com/TWTCloud/twt-deploy/pull/568) · [Dépôts](https://github.com/TWTCloud/twt-deploy/pull/569)
 - **XCP-ng** : [fichier de réponses XML](https://docs.xcp-ng.org/appendix/answerfile), démarrage de Xen avant Linux.
   Vérifier le démarrage UEFI par GRUB et ce que Secure Boot permet, avant de promettre l'un ou l'autre.
+  Sur Hyper-V Gen2 avec Secure Boot désactivé et les extensions de virtualisation exposées, Xen
+  a démarré par PXE puis s’est arrêté faute de minuterie de plateforme. Dom0 et l’installateur
+  n’ont pas démarré. Le guide de virtualisation imbriquée décrit une VM Gen1. Le parcours TWT Deploy
+  exige UEFI et son premier démarrage reste à vérifier sur une machine AMD64 UEFI dédiée.
+  [Guide XCP-ng sur Hyper-V](https://docs.xcp-ng.org/guides/xcpng-in-a-vm/#nested-xcp-ng-using-microsoft-hyper-v-windows-10-windows-server-2016)
 - **SUSE** : [profil JSON d'Agama](https://documentation.suse.com/sles/16.0/html/SLES-x86-64-agama-automated-installation/index.html).
   Leap 16 a des ISO publiques avec empreintes signées. Pour SUSE Linux Enterprise Server, vérifier le compte, la clé
   d'enregistrement et la durée de l'évaluation : le média serait à fournir, comme pour Red Hat.
