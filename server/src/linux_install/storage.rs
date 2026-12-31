@@ -288,8 +288,12 @@ pub(super) fn script(plan: &Plan) -> Option<String> {
     if plan.source.ram_stage2_arguments(&plan.arch).is_some() {
         out.push_str("require_ram_stage2=yes\n");
     }
-    if plan.source.oracle99_amd64(&plan.arch) {
-        out.push_str("oracle99_stage2=yes\n");
+    if plan.source.detached_live_rootfs(&plan.arch) {
+        out.push_str("detached_live_rootfs=yes\n");
+    }
+    if plan.source.alma8_amd64(&plan.arch) {
+        out.push_str("hyperv_udev_wwid=yes\n");
+        out.push_str("alma8_stage2_python=yes\n");
     }
     out.push_str(&super::ascii(include_str!("../../assets/pxe/kickstart-disks.sh")));
     writeln!(
