@@ -79,11 +79,44 @@ case "$variant" in
         done
         docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "$previous" "$PXE_TEST_APT_VERSION" <<'APT_LEGACY'
             fixture=/mnt/pxe-fixture
+
+            update_test_index() {
+                local source=$1 delay output status
+                for delay in 2 5 0; do
+                    if output=$(LC_ALL=C apt-get -qq -o "Dir::Etc::sourcelist=$source" \
+                        -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 \
+                        -o APT::Update::Error-Mode=any -o Acquire::https::No-Cache=true update 2>&1); then
+                        printf '%s\n' "$output"
+                        return 0
+                    else
+                        status=$?
+                    fi
+                    printf '%s\n' "$output" >&2
+                    # A published Test index can change while APT fetches it.
+                    if [[ "$delay" == 0 ]] || ! awk '
+                        /^E: Failed to fetch / &&
+                            $5 ~ /^https:\/\/packages[.]pxetools[.]com\/apt\/dists\/test\/main\/binary-(amd64|arm64)\/Packages([.]gz)?$/ &&
+                            ($0 ~ / File has unexpected size / || $0 ~ / Hash Sum mismatch/) {
+                            mismatch = 1
+                            next
+                        }
+                        /^E: Some index files failed to download[.]/ { next }
+                        /^(E|W|Error|Warning):/ { other_error = 1 }
+                        END { exit !(mismatch && !other_error) }
+                    ' <<< "$output"; then
+                        return "$status"
+                    fi
+                    printf 'Test APT index changed during update. Retrying in %s seconds.\n' "$delay" >&2
+                    sleep "$delay"
+                done
+            }
+
+            apt-get update -qq
             if [[ -f "$fixture/test-archive.gpg" ]]; then
                 printf 'deb [signed-by=%s] https://packages.pxetools.com/apt/ test main\n' \
                     "$fixture/test-archive.gpg" > /etc/apt/sources.list.d/baseline.list
+                update_test_index /etc/apt/sources.list.d/baseline.list
             fi
-            apt-get update -qq
             if [[ -f "$fixture/test-archive.gpg" ]]; then
                 baseline=
                 while read -r version; do
@@ -222,7 +255,7 @@ if [ "$variant" = apt ]; then
             # The package refuses to stop a worker that still has a subprocess.
             settled=0
             for _ in {1..120}; do
-                busy=$(sqlite3 -readonly /var/lib/pxe-tools/pxe-tools.sqlite \
+                busy=$(sqlite3 -readonly -cmd '.timeout 5000' /var/lib/pxe-tools/pxe-tools.sqlite \
                     "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE status IN ('pending','running'));")
                 worker=$(systemctl show -p MainPID --value pxe-tools-worker.service)
                 group=$(systemctl show -p ControlGroup --value pxe-tools-worker.service)
@@ -378,9 +411,9 @@ if [[ "$variant" == apt ]]; then
         for _ in {1..90}; do
             pid=$(systemctl show --property=MainPID --value "$worker")
             group=$(systemctl show --property=ControlGroup --value "$worker")
-            busy=$(sqlite3 -readonly "$db" \
+            busy=$(sqlite3 -readonly -cmd '.timeout 5000' "$db" \
                 "SELECT EXISTS (SELECT 1 FROM init_jobs WHERE status IN ('pending','running'));")
-            phase=$(sqlite3 -readonly "$db" \
+            phase=$(sqlite3 -readonly -cmd '.timeout 5000' "$db" \
                 "SELECT json_extract(value,'$.phase') FROM settings WHERE key='apt_console_update';")
             updater_state=$(systemctl show --property=ActiveState --value "$updater")
             if [[ "$pid" =~ ^[1-9][0-9]*$ && "$group" == /* && "$busy" == 0 ]] &&
