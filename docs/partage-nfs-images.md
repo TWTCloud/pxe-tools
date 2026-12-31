@@ -132,5 +132,10 @@ actif a démarré cette ISO jusqu’à l’installateur Debian.
 temporairement indisponible. Après réactivation, le même montage a retrouvé l’ISO sans remontage manuel.
 
 Cette recette a utilisé une ISO Debian déjà présente dans le banc. Le téléchargement d’une ISO par URL et
-le montage NFS d’un import ont leurs propres essais. Le démarrage d’une ISO Ubuntu conservée via ce partage
-reste à essayer sur Proxmox VE.
+le montage NFS d’un import ont leurs propres essais.
+
+Le 31 décembre 2026, sur Hyper-V AMD64, le catalogue du paquet Test `0.1.0~beta75+git.508.bdb0d0adf9b8`
+a téléchargé et conservé l’ISO Ubuntu Server 24.04.5 après vérification de la signature et de l’empreinte.
+Proxmox VE 9.3.1 a retrouvé le SHA-256 officiel en lisant l’ISO via NFSv4.2. L’écriture et le montage depuis
+une adresse hors liste ont été refusés. Une VM qui utilisait KVM a démarré depuis cette ISO jusqu’au choix
+de la langue de Subiquity. [PR #553](https://github.com/TWTCloud/twt-deploy/pull/553)
