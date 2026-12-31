@@ -83,7 +83,7 @@ Les recettes ci-dessous utilisent des candidats de la branche de la
 | Rocky Linux 10.3 | Installé en PXE sous UEFI avec 8 Gio et Secure Boot désactivé. Premier démarrage, deux clés SSH, AZERTY et Europe/Paris confirmés. Le menu PXE `local` redémarre le disque retrouvé par WWID après permutation. Le témoin reste RAW et ses 18 Gio gardent la même empreinte sectorielle. Binaire `d682d920`. | Installation automatisée à essayer | [PR #579](https://github.com/TWTCloud/twt-deploy/pull/579) |
 | Oracle Linux 9.9 | Installé en PXE sous UEFI avec 8 Gio et Secure Boot désactivé. Le premier démarrage et SSH confirment le disque retrouvé par WWID après permutation. Le VHDX témoin a gardé son empreinte et reste RAW. Binaire `708f4a8c`. | Installation automatisée à essayer | [PR #577](https://github.com/TWTCloud/twt-deploy/pull/577) |
 | Oracle Linux 10.3 | Installé en PXE sous UEFI avec Secure Boot désactivé. Après permutation, le disque choisi par WWID a démarré, SSH a répondu et le témoin est resté vierge. Binaire `dbafb9d5`. | Installation automatisée à essayer | [PR #569](https://github.com/TWTCloud/twt-deploy/pull/569) |
-| openSUSE Leap 16.1 | Installé par Agama sous UEFI avec Secure Boot désactivé. Premier démarrage reçu avec le paquet `ad6c099a` et témoin resté vierge. | Installation automatisée à essayer | [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |
+| openSUSE Leap 16.1 | Installé par Agama sous UEFI avec Secure Boot désactivé. Premier démarrage reçu avec le paquet `ad6c099a` et témoin resté vierge. | Installé par Agama après amorçage EFI local. Premier démarrage reçu, trois partitions GPT sur la cible et empreinte du témoin inchangée. | [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) · [Recette ARM64](#opensuse-leap-161-sur-arm64) |
 | XCP-ng 8.3 | Média préparé. Avec Secure Boot désactivé sur Hyper-V Gen2, Xen démarre par PXE puis s’arrête faute de minuterie de plateforme. Premier démarrage à essayer sur une machine AMD64 UEFI dédiée. | — | [PR #570](https://github.com/TWTCloud/twt-deploy/pull/570) |
 
 Pour Proxmox Backup Server, Oracle Linux, Leap et XCP-ng, utiliser les médias
@@ -92,6 +92,22 @@ DVD ou une ISO Full officielle autorisée et l’empreinte de l’éditeur. Pour
 essai de démarrage complet, inscrire dans la recette le commit du paquet,
 l’architecture, l’état de Secure Boot, le WWID ou le numéro de série du disque,
 le premier démarrage reçu par TWT Deploy et la version observée dans l’invité.
+
+### openSUSE Leap 16.1 sur ARM64
+
+Le 31 décembre 2026 sur Mac mini, le serveur a utilisé le DEB ARM64
+`0.1.0~beta76` de `2903f4a4`. Le worker a vérifié le SHA-512 du DVD
+officiel. Un petit média EFI local a lancé le noyau et l’initrd dont les
+empreintes correspondent à celles des fichiers publiés par le worker.
+Le client a chargé le profil Agama et le DVD par HTTP depuis TWT Deploy.
+
+Le garde disque a accepté la cible. TWT Deploy a reçu le rapport de fin
+puis `os_first_boot` et a clôturé l’action en `success` à 21 h 47 min
+58 s UTC. La cible a trois partitions GPT, une ESP, une partition Linux
+et une partition swap. Le témoin est resté sans partition et ses 8 Gio
+ont gardé leur empreinte SHA-256 intégrale. Le démarrage PXE au
+micrologiciel sur ARM64 physique et Secure Boot restent à essayer.
+[Artefact ARM64](https://github.com/TWTCloud/twt-deploy/actions/runs/53037664459/artifacts/18359778321)
 
 ### Rocky Linux 10.3, RAID 1 Kickstart
 
