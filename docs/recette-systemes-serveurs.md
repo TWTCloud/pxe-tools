@@ -20,7 +20,7 @@ preuves concernent le paquet ou la tête cités dans chaque recette.
 | AlmaLinux 9 | Installation consignée dans le plan historique | Installation automatisée à essayer | [Plan historique](plan-systemes-serveurs.md#ce-qui-existe) |
 | AlmaLinux 8.10 | Installation automatisée à essayer | Noyau gzip officiel décompressé et signé sur le banc, démarrage et installation à essayer | [Préparation du noyau](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8059060851) |
 | Rocky Linux 9.9 | Installé en PXE avec et sans Secure Boot, connexion SSH et premier démarrage reçus | Installé après chargement EFI de l’ISO, avec étape Anaconda sur ISO et premier démarrage reçu | [Recette](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8105059415) |
-| Rocky Linux 8 et 10 | Installation automatisée à essayer | Installation automatisée à essayer | [Plan historique](plan-systemes-serveurs.md#ce-qui-existe) |
+| Rocky Linux 8 | Installation automatisée à essayer | Installation automatisée à essayer | [Plan historique](plan-systemes-serveurs.md#ce-qui-existe) |
 | Fedora Server 44 | Installé avec l’environnement Anaconda `custom-environment`, connexion et premier démarrage reçus | Installation automatisée à essayer | [Recette](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8060475580) |
 | Fedora Server 45 | Installé en UEFI avec Secure Boot désactivé sur le disque retrouvé par WWID, premier démarrage et connexion SSH reçus avec le binaire `004e11cd` | Installation automatisée à essayer | [Recette sur la branche de #547](https://github.com/TWTCloud/twt-deploy/pull/563) |
 | CentOS Stream 9 et 10 | Installation automatisée à essayer | Installation automatisée à essayer | [Plan historique](plan-systemes-serveurs.md#ce-qui-existe) |
@@ -54,7 +54,7 @@ PXE sans DVD quand l’archive publiera un netboot dont le noyau et les modules
 correspondent. [Builds Debian Installer](https://www.debian.org/devel/debian-installer/builds) ·
 [Composants du netboot AMD64](https://deb.debian.org/debian/dists/forky/main/installer-amd64/current/images/udeb.list)
 
-## Nouveaux systèmes en cours de réception
+## Recettes de la branche des systèmes serveurs
 
 Les recettes ci-dessous utilisent des candidats de la branche de la
 [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547), en attente d’intégration à `main`.
@@ -62,6 +62,7 @@ Les recettes ci-dessous utilisent des candidats de la branche de la
 | Système | AMD64 sur Hyper-V | ARM64 sur Mac mini | Preuve |
 | --- | --- | --- | --- |
 | Proxmox Backup Server 4.2-1 | Premier démarrage et réponse HTTPS reçus avec le binaire `ad6c099a`. Le disque choisi a été retrouvé par WWID après permutation et le témoin est resté vierge. | — | [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |
+| Rocky Linux 10.3 | Installé en PXE sous UEFI avec 8 Gio et Secure Boot désactivé. Premier démarrage, deux clés SSH, AZERTY et Europe/Paris confirmés. Le menu PXE `local` redémarre le disque retrouvé par WWID après permutation. Le témoin reste RAW et ses 18 Gio gardent la même empreinte sectorielle. Binaire `d682d920`. | Installation automatisée à essayer | [PR #579](https://github.com/TWTCloud/twt-deploy/pull/579) |
 | Oracle Linux 9.9 | Installé en PXE sous UEFI avec 8 Gio et Secure Boot désactivé. Le premier démarrage et SSH confirment le disque retrouvé par WWID après permutation. Le VHDX témoin a gardé son empreinte et reste RAW. Binaire `708f4a8c`. | Installation automatisée à essayer | [PR #577](https://github.com/TWTCloud/twt-deploy/pull/577) |
 | Oracle Linux 10.3 | Installé en PXE sous UEFI avec Secure Boot désactivé. Après permutation, le disque choisi par WWID a démarré, SSH a répondu et le témoin est resté vierge. Binaire `dbafb9d5`. | Installation automatisée à essayer | [PR #569](https://github.com/TWTCloud/twt-deploy/pull/569) |
 | openSUSE Leap 16.1 | Installé par Agama sous UEFI avec Secure Boot désactivé. Premier démarrage reçu avec le paquet `ad6c099a` et témoin resté vierge. | Installation automatisée à essayer | [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |

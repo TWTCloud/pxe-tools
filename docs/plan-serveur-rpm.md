@@ -178,11 +178,19 @@ VHDX. TWT Deploy a reçu le premier démarrage. PowerShell a confirmé Windows
 Server 2025 x64 build 26100 et `C:` sur le disque GPT de 64 Gio choisi par WWID.
 Le client Hyper-V Gen2 avait Secure Boot désactivé. En lecture seule, le disque
 témoin était RAW et sans partition. Quatre octets étaient non nuls à
-l’emplacement de la signature disque MBR. L’origine de cette signature reste à
-vérifier avec un témoin vierge lors d’un démarrage depuis le disque.
+l’emplacement de la signature disque MBR.
 [RPM de la recette](https://github.com/TWTCloud/twt-deploy/actions/runs/52980930371) ·
 [Listes de confiance Windows](https://learn.microsoft.com/en-gb/windows-server/identity/ad-cs/certificate-trust#automatic-certificate-trust-list-updates) ·
-[Média officiel](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025)
+[Média officiel](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025) ·
+[Format du premier secteur](https://uefi.org/sites/default/files/resources/UEFI_Spec_2_10_A_July_16.pdf#page=196)
+
+Le contrôle sur une autre VM Hyper-V Gen2, isolée du réseau, a reproduit le
+motif. À froid, la permutation des ports SCSI a gardé les 18 Gio du témoin à
+zéro. Après démarrage sur le DVD Microsoft et arrêt de WinPE depuis la première
+page de choix de langue, avant choix d’un disque, la lecture intégrale relève
+quatre octets non nuls aux offsets 440 à 443. Le témoin reste RAW et sans
+partition. La recette vérifie séparément l’absence de partition et le contenu
+des secteurs.
 
 ### Construction
 
