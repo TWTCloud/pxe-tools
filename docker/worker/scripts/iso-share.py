@@ -31,6 +31,10 @@ SOURCES = 'sources'
 # Installer ISOs kept as their publisher made them. The Proxmox VE one is left out: it is
 # prepared for this server and installs without asking anything.
 ORIGINAL_ISOS = ('debian', 'ubuntu')
+IMPORT_JOB = 'system:import_shared_iso'
+IMAGE_KEY = 'iso_share_image_'
+IMPORT_ROOT = 'netboot/shared-iso'
+IMPORT_FILE = 'image.iso'
 # subtree_check keeps a client from reaching the rest of the file system that holds an image.
 EXPORT_OPTIONS = 'ro,all_squash,sync,subtree_check'
 # The packaged firewalld service opens the same port: NFSv4 needs no other one.
@@ -77,6 +81,17 @@ def images(db):
                 WHERE enabled=1 AND status='downloaded' AND distro IN ({marks}) ORDER BY 1,2,3""", ORIGINAL_ISOS):
         if all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,99}', part or '') and '..' not in part for part in parts):
             yield parts
+    for image_id, metadata in db.execute(
+            "SELECT j.id, i.value FROM init_jobs j JOIN settings i ON i.key=?2 || j.id "
+            "WHERE j.job_type=?1 AND j.status='success' ORDER BY j.id", (IMPORT_JOB, IMAGE_KEY)):
+        name = json.loads(metadata).get('name')
+        if image_id > 0 and valid_import_name(name):
+            yield ('iso', str(image_id), name.removesuffix('.iso'))
+
+
+def valid_import_name(name):
+    return (isinstance(name, str) and len(name) <= 100 and '..' not in name
+            and bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*\.iso', name)))
 
 
 def parse_mounts(text):
@@ -113,6 +128,14 @@ class Share:
 
     def open_iso_directory(self, parts):
         """Open the protected directory that holds the ISO of an image, or say why it cannot."""
+        if parts[0] == 'iso':
+            directory = self.open_local(self.http_root.joinpath(IMPORT_ROOT, parts[1]))
+            try:
+                self.protected_file(directory, IMPORT_FILE).close()
+            except BaseException:
+                os.close(directory)
+                raise
+            return directory
         directory = self.open_local(self.http_root.joinpath('netboot', *parts))
         try:
             try:
@@ -172,17 +195,18 @@ class Share:
             name = '-'.join(parts)
             try:
                 self.mount(name, parts)
-                names.append(name)
+                names.append((name, IMPORT_FILE if parts[0] == 'iso' else 'source.iso'))
                 print(f'Image partagée : {name}.iso')
             except FileNotFoundError:
                 print(f'Image non partagée : {name}, son ISO n’est pas conservée ou son volume est absent.')
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 print(f'Image non partagée : {name}, {error}.')
-        self.write_exports(clients, names)
-        self.clean(names)
-        for name in names:
+        kept = [name for name, _ in names]
+        self.write_exports(clients, kept)
+        self.clean(kept)
+        for name, filename in names:
             link = self.share / ISO_DIRECTORY / f'{name}.iso'
-            target = os.path.relpath(self.share / SOURCES / name / 'source.iso', link.parent)
+            target = os.path.relpath(self.share / SOURCES / name / filename, link.parent)
             if not link.is_symlink():
                 link.symlink_to(target)
         self.firewall(clients)

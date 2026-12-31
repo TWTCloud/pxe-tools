@@ -237,13 +237,24 @@ $_GET = ['mac' => '02:00:00:00:00:01', 'code' => 'os_first_boot', 'ack' => $argv
                                          previous_installation=True))
 
     def test_signed_boot_packages_follow_debian_uefi_architecture(self):
-        config = {'distro': 'debian', 'codename': 'trixie',
+        config = {'distro': 'debian', 'codename': 'bookworm',
                   'advanced': {'packages': {'pkgsel_include': ['sudo', 'curl']}}}
-        output = self.render(config, template='{{ACCOUNTS_BLOCK}}\n{{PACKAGES_BLOCK}}\n{{EARLY_COMMAND_BLOCK}}\n')
-        self.assertIn('d-i pkgsel/include string sudo curl', output)
-        match = re.search(r'd-i preseed/early_command string \\\n\s*([^\n]+)', output)
-        self.assertIsNotNone(match)
-        command = match.group(1)
+        template = '{{ACCOUNTS_BLOCK}}\n{{PACKAGES_BLOCK}}\n{{EARLY_COMMAND_BLOCK}}\n'
+        commands = []
+        for codename in ('bookworm', 'trixie'):
+            with self.subTest(codename=codename):
+                output = self.render({**config, 'codename': codename}, template=template)
+                self.assertIn('d-i pkgsel/include string sudo curl', output)
+                match = re.search(r'd-i preseed/early_command string \\\n\s*([^\n]+)', output)
+                self.assertIsNotNone(match)
+                commands.append(match.group(1))
+                empty = self.render({'distro': 'debian', 'codename': codename,
+                                     'advanced': {'packages': {'pkgsel_include': []}}},
+                                    template=template)
+                self.assertRegex(empty, r'(?m)^d-i pkgsel/include string\s*$')
+        self.assertEqual(len(commands), 2)
+        command, trixie_command = commands
+        self.assertEqual(trixie_command, command)
         with tempfile.TemporaryDirectory(prefix='pxe-efi-hook-') as tmp:
             root = Path(tmp)
             bindir = root / 'bin'; bindir.mkdir()
@@ -272,15 +283,10 @@ $_GET = ['mac' => '02:00:00:00:00:01', 'code' => 'os_first_boot', 'ack' => $argv
             result = subprocess.run(['sh', '-c', command.replace('/sys/firmware/efi', str(efi))], env=env)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(out.exists())
-        other = self.render({'distro': 'debian', 'codename': 'bookworm'},
-                            template='{{ACCOUNTS_BLOCK}}\n{{PACKAGES_BLOCK}}\n{{EARLY_COMMAND_BLOCK}}\n')
+        other = self.render({'distro': 'debian', 'codename': 'bullseye'}, template=template)
         self.assertNotIn('grub-efi-amd64-signed', other)
-        empty = self.render({'distro': 'debian', 'codename': 'trixie',
-                             'advanced': {'packages': {'pkgsel_include': []}}},
-                            template='{{ACCOUNTS_BLOCK}}\n{{PACKAGES_BLOCK}}\n{{EARLY_COMMAND_BLOCK}}\n')
-        self.assertRegex(empty, r'(?m)^d-i pkgsel/include string\s*$')
         active = self.render(config, running_action_token='fixture-token',
-                             template='{{ACCOUNTS_BLOCK}}\n{{PACKAGES_BLOCK}}\n{{EARLY_COMMAND_BLOCK}}\n')
+                             template=template)
         self.assertEqual(active.count('d-i preseed/early_command string'), 1)
         self.assertIn('grub-efi-amd64-signed', active)
         self.assertIn('grub-efi-arm64-signed', active)

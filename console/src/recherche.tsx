@@ -66,7 +66,7 @@ export function groupesDe(moi: Moi | undefined, appareils: AppareilResume[], sys
     {
       id: "appareils",
       titre: "Appareils",
-      items: appareils.map((a) => ({
+      items: (voit(moi, "devices") ? appareils : []).map((a) => ({
         id: `a-${a.id}`, titre: nomAppareil(a), numero: a.number, precision: `#${a.number} · ${ETATS[a.display_state].libelle}`, mots: `${a.mac} ${a.ip ?? ""} ${a.vendor} ${a.model} ${a.serial}`,
         vers: `/appareils/${a.id}`, icone: iconeAppareil(a),
       })),
@@ -124,9 +124,9 @@ export function filtrer(tous: Groupe[], texte: string): Groupe[] {
 export function RechercheRapide() {
   const rechercheOuverte = useSyncExternalStore(abonner, () => ouverte);
   const moi = useMoi();
-  const lisible = rechercheOuverte && voit(moi, "devices");
+  const lisible = rechercheOuverte && peut(moi, "devices.read");
   const debutDuParc = useLecture(lisible ? source.appareils : null).donnees;
-  const systemes = useLecture(rechercheOuverte ? source.systemes : null).donnees;
+  const systemes = useLecture(rechercheOuverte && peut(moi, "images.read") ? source.systemes : null).donnees;
   const [texte, setTexte] = useState("");
   // Au-delà de ce que le serveur rend d’un coup, c’est lui qui cherche, un court instant après la frappe.
   const [cherche, setCherche] = useState("");

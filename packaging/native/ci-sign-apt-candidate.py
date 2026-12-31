@@ -19,10 +19,11 @@ import subprocess
 import tempfile
 
 
-def run(args: list[str], *, data: bytes | None = None) -> bytes:
+def run(args: list[str], *, data: bytes | None = None, operation: str | None = None) -> bytes:
     result = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode:
-        raise RuntimeError(f'{Path(args[0]).name} failed (exit {result.returncode}); details suppressed')
+        label = operation if operation is not None else Path(args[0]).name
+        raise RuntimeError(f'{label} failed (exit {result.returncode}); details suppressed')
     return result.stdout
 
 
@@ -110,13 +111,14 @@ def signing_home(primary: str, signing: str, suite: str = 'stable'):
         common = gpg_command(home)
         try:
             run(common + ['--pinentry-mode', 'loopback', '--passphrase-file', str(password_file), '--import'],
-                data=armored.encode('ascii'))
+                data=armored.encode('ascii'), operation='gpg signing subkey import')
             del armored
-            def records(*options: str) -> list[list[str]]:
-                output = run(common + ['--with-colons', '--with-fingerprint', '--with-subkey-fingerprint', *options])
+            def records(operation: str, *options: str) -> list[list[str]]:
+                output = run(common + ['--with-colons', '--with-fingerprint', '--with-subkey-fingerprint', *options],
+                             operation=operation)
                 return [line.split(':') for line in output.decode('utf-8').splitlines()]
 
-            secret_rows = records('--list-secret-keys', primary)
+            secret_rows = records('gpg expected secret key inventory', '--list-secret-keys', primary)
             main = [x for x in secret_rows if x[0] == 'sec']
             subs = [x for x in secret_rows if x[0] == 'ssb']
             secret_fprs = [x[9].upper() for x in secret_rows if x[0] == 'fpr']
@@ -124,12 +126,12 @@ def signing_home(primary: str, signing: str, suite: str = 'stable'):
                     or len(subs) != 1 or secret_fprs != [primary, signing]
                     or 's' not in subs[0][11].lower()):
                 raise ValueError('CI keyring must contain only the selected signing subkey, without the primary secret')
-            public_rows = records('--list-keys', primary)
+            public_rows = records('gpg expected public key inventory', '--list-keys', primary)
             if [x[9].upper() for x in public_rows if x[0] == 'fpr'] != [primary, signing]:
                 raise ValueError('CI keyring contains an unexpected public key or subkey')
             # Only one primary key may be present; do not accept an unrelated
             # key hidden in the imported secret bundle.
-            all_public = records('--list-keys')
+            all_public = records('gpg full public key inventory', '--list-keys')
             if len([x for x in all_public if x[0] == 'pub']) != 1:
                 raise ValueError('CI keyring must contain exactly one primary key')
             yield home, password_file
@@ -192,7 +194,8 @@ def main() -> None:
             release = sign_stable(args, home, signing, password_file)
         else:
             release = sign_test(args.test_snapshot, home, signing, password_file)
-        status = run([*gpg_command(home), '--status-fd', '1', '--verify', str(release)]).decode('utf-8')
+        status = run([*gpg_command(home), '--status-fd', '1', '--verify', str(release)],
+                     operation='gpg final APT signature verification').decode('utf-8')
         signatures = [line.split() for line in status.splitlines() if line.startswith('[GNUPG:] VALIDSIG ')]
         if len(signatures) != 1 or signatures[0][2] != signing or signatures[0][-1] != primary:
             raise RuntimeError('signed metadata does not match the expected primary and subkey')
@@ -202,7 +205,7 @@ def main() -> None:
             output = args.public_key_output
             if not output.is_absolute() or not output.parent.is_dir() or output.parent.is_symlink():
                 raise ValueError('public key output must be an absolute path in an existing directory')
-            public = run([*gpg_command(home), '--export', primary])
+            public = run([*gpg_command(home), '--export', primary], operation='gpg public key export')
             if not public:
                 raise ValueError('public key export is empty')
             descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)

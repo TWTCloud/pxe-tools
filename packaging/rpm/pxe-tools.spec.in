@@ -76,10 +76,12 @@ fi
 if [ "$1" = 0 ]; then
     if [ -d /run/systemd/system ]; then
         systemctl stop pxe-tools.target pxe-tools-admin.target
-        for unit in pxe-tools-worker.service pxe-tools-nfs.service pxe-tools-dnsmasq-tail.service pxe-tools-pxe-http.service \
+        for unit in pxe-tools-worker.service pxe-tools-dnsmasq-tail.service pxe-tools-pxe-http.service \
             pxe-tools-monitor.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
             if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
         done
+        # Stop an activating share too, while ExecStopPost can still run the cleanup.
+        systemctl stop pxe-tools-nfs.service || exit $?
         systemctl disable --quiet pxe-tools.target pxe-tools-admin.target pxe-tools-monitor.service pxe-tools-nfs.service
     fi
     python3 -I /usr/lib/pxe-tools/app/remote_hosts.py purge || exit $?

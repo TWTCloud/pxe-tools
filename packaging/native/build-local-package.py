@@ -168,9 +168,11 @@ set -eu
 ''' + MONITOR_MAINTENANCE + '''
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     systemctl stop pxe-tools.target pxe-tools-admin.target
-    for unit in pxe-tools-apt-update.service pxe-tools-worker.service pxe-tools-nfs.service pxe-tools-dnsmasq-tail.service pxe-tools-nginx.service pxe-tools-pxe-http.service "$monitor" "$legacy_monitor" pxe-tools-php.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
+    for unit in pxe-tools-apt-update.service pxe-tools-worker.service pxe-tools-dnsmasq-tail.service pxe-tools-nginx.service pxe-tools-pxe-http.service "$monitor" "$legacy_monitor" pxe-tools-php.service pxe-tools-dnsmasq.service pxe-tools-init.service; do
         if systemctl is-active --quiet "$unit"; then systemctl stop "$unit"; fi
     done
+    # Stop an activating share too, while ExecStopPost can still run the cleanup.
+    systemctl stop pxe-tools-nfs.service
 fi
 if [ "$1" = remove ] && [ "${DPKG_ROOT:-/}" = / ]; then
     python3 -I /usr/lib/pxe-tools/app/remote_hosts.py purge

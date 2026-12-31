@@ -172,3 +172,38 @@ test("tout se fait au clavier", async ({ compte }) => {
   await expect(compte.getByRole("radio", { name: /^Un serveur DHCP déjà réglé/ })).toBeChecked();
   await parcourirAuClavier(compte, ["Copier 192.0.2.10", "Limiter à une partie du réseau", "Retour", "Continuer"]);
 });
+
+test("le mode serveur DHCP se choisit et s’enregistre au clavier", async ({ compte }) => {
+  await brancher(compte, [ETH0]);
+  await ouvrirEntree(compte, ADRESSE_RESEAU, RESEAU);
+  const radio = (nom: RegExp) => compte.getByRole("radio", { name: nom });
+  await compte.keyboard.press("Tab");
+  await expect(radio(/^Ma box/)).toBeFocused();
+  await compte.keyboard.press("ArrowDown");
+  await expect(radio(/^Un serveur DHCP/)).toBeChecked();
+  await compte.keyboard.press("ArrowDown");
+  await expect(radio(/^TWT Deploy/)).toBeChecked();
+  for (const [label, valeur] of [
+    ["Première adresse à donner", "192.0.2.100"],
+    ["Dernière adresse à donner", "192.0.2.200"],
+    ["Passerelle", "192.0.2.1"],
+    ["Serveurs DNS", "192.0.2.1 192.0.2.2"],
+  ] as const) {
+    await compte.keyboard.press("Tab");
+    await expect(compte.getByRole("textbox", { name: label })).toBeFocused();
+    await compte.keyboard.type(valeur);
+  }
+  await compte.keyboard.press("Tab");
+  const accord = compte.getByRole("checkbox", { name: /^Je confirme/ });
+  await expect(accord).toBeFocused();
+  await compte.keyboard.press("Space");
+  await expect(accord).toBeChecked();
+  await parcourirAuClavier(compte, ["Retour", "Continuer"]);
+  const recu = await intercepter(compte);
+  await compte.keyboard.press("Enter");
+  await expect(compte).toHaveURL(/\/init\/usage$/);
+  expect(recu.demande).toEqual({
+    role: "server", networks: ["eth0|192.0.2.10"], clients: "", announcements: "",
+    dhcp: { first: "192.0.2.100", last: "192.0.2.200", gateway: "192.0.2.1", dns: "192.0.2.1 192.0.2.2", confirm: true },
+  });
+});
