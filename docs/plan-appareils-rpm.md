@@ -1,17 +1,14 @@
-# AlmaLinux, Rocky Linux et Fedora sur les appareils
+# AlmaLinux, Rocky Linux, Fedora et les autres systèmes Kickstart sur les appareils
 
-Plan du 25 décembre 2026 sur `main` (`a2e45a6`). Il s'agit des systèmes installés
-par TWT Deploy. Le serveur TWT Deploy hébergé sur ces distributions fait l'objet d'un
-plan séparé (PR 439).
-
-Établi par lecture du code, des sources d'Anaconda et des index officiels. Rien n'a
-été installé ni essayé.
+Ce plan couvre les systèmes installés par TWT Deploy. Pour héberger le serveur
+sur ces distributions, consultez le [plan du serveur RPM](plan-serveur-rpm.md).
 
 ## Point de départ
 
 Le parcours existe depuis la bêta 21 : catalogue, téléchargement vérifié, menu
 « Autres installateurs Linux », Kickstart ciblé par numéro de série et formulaire sur
-la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au bout.
+la fiche de l'appareil. Les six constats de départ ci-dessous ont donné lieu à
+des corrections intégrées à `main`. [Correctifs et essais](https://github.com/TWTCloud/twt-deploy/pull/443)
 
 | Constat | Effet |
 | --- | --- |
@@ -21,6 +18,34 @@ la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au b
 | Une erreur de l'installateur n'est pas signalée | L'installation reste « en cours » dans la console |
 | Le démarrage local ne cherche que `/EFI/debian/` | Un appareil installé qui repasse par le réseau attend 10 secondes, puis rend la main au firmware |
 | EL10 exige un processeur x86-64-v3 | L'installateur s'arrête au démarrage, sans explication |
+
+## État des recettes
+
+Sur `main`, Kickstart propose le partitionnement automatique. Les réglages
+français, AZERTY et Europe/Paris sont vérifiés sur AlmaLinux 10.3. Les recettes
+AMD64 d’AlmaLinux 10.3 et Rocky Linux 9.9 atteignent SSH et le premier démarrage
+avec et sans Secure Boot. Sur ARM64, ils ont été installés après chargement EFI
+sur ISO. Fedora Server 44 AMD64 a démarré avec `custom-environment`.
+[Recettes historiques](recette-systemes-serveurs.md#systèmes-historiques)
+
+La branche de #547 ajoute la recherche des cibles par identifiant après
+changement de chemin, les recettes personnalisées et le RAID 1 sur deux
+disques, les réglages régionaux dans React, les clés SSH, les extraits des
+journaux Anaconda lors d’un échec et le compte dédié à Ansible. Sur Hyper-V
+AMD64, Fedora Server 45 (`004e11cd`) et Rocky Linux 10.3 (`d682d920`) ont
+démarré depuis la cible retrouvée par WWID, en UEFI avec Secure Boot désactivé.
+Rocky a ensuite redémarré via le menu PXE `local` et le témoin a gardé son
+empreinte brute.
+[Branche #547](https://github.com/TWTCloud/twt-deploy/pull/547) ·
+[Fedora 45](https://github.com/TWTCloud/twt-deploy/pull/563) ·
+[Rocky Linux 10.3](https://github.com/TWTCloud/twt-deploy/pull/579)
+
+Sur AlmaLinux 8.10 AMD64, l’essai sur `4b177120` a atteint Kickstart et s’est
+arrêté au garde disque avant le partitionnement. Le premier démarrage reste
+à vérifier. Sur ARM64, la recette a vérifié la décompression et la signature du
+noyau.
+[Correctif AMD64 en cours](https://github.com/TWTCloud/twt-deploy/pull/582) ·
+[Préparation ARM64](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8059060851)
 
 ## Médias et catalogue
 
@@ -94,8 +119,9 @@ recette non traduite sera refusée à la programmation, avant tout effacement.
 
 ## À essayer
 
-Rien n'est validé tant que ces essais n'ont pas eu lieu. arm64 : Mac mini. amd64 :
-Hyper-V. Pas d'émulation.
+Ces essais complètent les résultats ci-dessus et ceux du
+[plan des systèmes serveurs](plan-systemes-serveurs.md). ARM64 sur Mac mini,
+AMD64 sur Hyper-V, sans émulation.
 
 1. AlmaLinux 10 et Rocky Linux 10, sans puis avec Secure Boot : installation, premier
    démarrage signalé, connexion SSH.
