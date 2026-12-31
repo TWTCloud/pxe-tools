@@ -14,22 +14,47 @@ APP_DIR = '/var/lib/display-control'
 CONTROLLER_PORT = 8780
 UID = 1000
 LEGACY_VERSION = '0.8.3-beta1'
-PUBLISHED_VERSIONS = {'0.8.3-beta1': '0.8.3-beta.1', '0.9.0-beta1': '0.9.0-beta1.r441.g3124c31'}
+PUBLISHED_VERSIONS = {
+    'amd64': {
+        LEGACY_VERSION: '0.8.3-beta.1',
+        '0.9.0-beta1': '0.9.0-beta1.r441.g3124c31',
+    },
+    'arm64': {
+        '0.9.0-beta1.arm64.r1.gd53de9c': '0.9.0-beta1.arm64.r1.gd53de9c',
+        '0.9.0-beta1.arm64.r2.gf1b36ab': '0.9.0-beta1.arm64.r2.gf1b36ab',
+    },
+}
 
 
-def require_amd64():
-    if platform.machine() not in ('x86_64', 'amd64'):
-        raise Refusal('L’image officielle de TWT Cast est disponible uniquement sur Linux AMD64.')
+def host_architecture():
+    machine = platform.machine()
+    if machine in ('x86_64', 'amd64'):
+        return 'amd64'
+    if machine in ('aarch64', 'arm64'):
+        return 'arm64'
+    raise Refusal('La recette TWT Cast requiert une cible AMD64 ou ARM64.')
+
+
+def expected_version(app):
+    architecture = host_architecture()
+    version = app.state['version']
+    expected = PUBLISHED_VERSIONS[architecture].get(version)
+    if expected is None:
+        raise Refusal(f'La version TWT Cast {version} ne correspond pas à la cible {architecture.upper()}.')
+    image = app.manifest['images']['web'].get(version)
+    if image is None or app.state['images']['web'] != image:
+        raise Refusal('L’image TWT Cast ne correspond pas à la version épinglée dans la recette.')
+    return expected
 
 
 def validate(values):
-    require_amd64()
+    host_architecture()
     if len(values['admin_email']) > 254:
         raise Refusal('Renseignez une adresse e-mail de 254 caractères au maximum.')
 
 
 def services(app):
-    require_amd64()
+    expected_version(app)
     host = app.values['hostname']
     config = app.path / 'support/Caddyfile'
     # The controller listens in HTTPS only. The inner proxy is attached to the
@@ -70,7 +95,7 @@ def binary(app):
 
 
 def start(app, first_password, upgrade):
-    require_amd64()
+    expected = expected_version(app)
     data = app.path / APP_DATA
     certificate = data / 'server.pem'
     if first_password:
@@ -78,7 +103,7 @@ def start(app, first_password, upgrade):
         os.chown(data, UID, UID)
     app.command('up', '-d', 'controller')
     if first_password:
-        # Both published versions initialize SQLite before creating setup.code.
+        # The controller initializes SQLite before creating setup.code.
         wait_for(lambda: (data / 'setup.code').is_file(), 90,
                  'TWT Cast n’a pas préparé sa base de données privée.')
         app.cli('controller', *binary(app), 'create-account', app.login, data=first_password + '\n')
@@ -96,14 +121,15 @@ def start(app, first_password, upgrade):
         version = app.cli('controller', 'python3', '-c', 'from display_control import __version__; print(__version__)')
     else:
         version = app.cli('controller', *binary(app), '--version')
-    if version.strip() != PUBLISHED_VERSIONS[app.state['version']]:
+    if version.strip() != expected:
         raise Refusal('TWT Cast n’annonce pas la version attendue.')
 
 
 def reset(app, password):
+    expected_version(app)
     app.cli('controller', *binary(app), 'reset-password', '--', app.login, data=password + '\n')
 
 
 def before_restore(app):
-    require_amd64()
+    expected_version(app)
     app.command('run', '--rm', '--no-deps', '-T', 'controller', *binary(app), 'restore-invalidate')

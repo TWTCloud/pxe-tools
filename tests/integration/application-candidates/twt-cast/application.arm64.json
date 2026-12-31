@@ -1,0 +1,39 @@
+{
+  "id": "twt-cast",
+  "name": "TWT Cast",
+  "description": {
+    "fr": "Contrôleur d’affichage pour écrans distants",
+    "en": "Digital signage controller for remote screens"
+  },
+  "version": "0.9.0-beta1.arm64.r2.gf1b36ab",
+  "previous_version": "0.9.0-beta1.arm64.r1.gd53de9c",
+  "images": {
+    "web": {
+      "0.9.0-beta1.arm64.r2.gf1b36ab": "ghcr.io/twtcloud/twt-cast:test-arm64-f1b36abf18f5b408f7a6b8ee1d1ff7404d8a8ea9@sha256:9315654b35dc67751186d4c5c3835c6245f7fd07d339f98a3facb1a4f8fa7eff",
+      "0.9.0-beta1.arm64.r1.gd53de9c": "ghcr.io/twtcloud/twt-cast:test-arm64-d53de9c69002191297eee6767ab71a75eda3f217@sha256:55713eef189245e9be3d401f3847ed5e4be90905d00cc4adbf0e68a62325aa27"
+    },
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+  },
+  "recommended": {"memory_mib": 1024, "disk_gib": 5},
+  "field_groups": {},
+  "fields": [
+    {
+      "name": "hostname",
+      "group": null,
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {"fr": "Adresse du contrôleur", "en": "Controller address"}
+    },
+    {
+      "name": "admin_email",
+      "group": null,
+      "type": "email",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {"fr": "Adresse e-mail d’administration", "en": "Administrator email address"}
+    }
+  ]
+}
