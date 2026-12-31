@@ -23,8 +23,10 @@ du commit `d53de9c6` a été essayée sur deux VM Debian 13 distinctes du Mac
 mini ARM64. Le premier compte et la réinitialisation du mot de passe ont
 été vérifiés avant une sauvegarde à froid. Sur la seconde VM, la recette a
 vérifié l’empreinte de l’archive, récupéré le certificat et le fichier témoin
-et confirmé la connexion après redémarrage. La recette de mise à jour du
-catalogue utilise encore les deux versions historiques AMD64. Il reste à
-qualifier une mise à jour entre deux versions officielles ARM64 prises en
-charge par l’adaptateur.
-[Publication Test ARM64](https://github.com/TWTCloud/twt-cast/actions/runs/52981105070)
+et confirmé la connexion après redémarrage. Un second essai a remplacé cette
+image par celle du commit `f1b36abf` au digest
+`sha256:9315654b35dc67751186d4c5c3835c6245f7fd07d339f98a3facb1a4f8fa7eff`
+en conservant le volume. Le certificat, le fichier témoin et le compte ont
+survécu à la mise à jour puis à une restauration sur une seconde VM. Le
+playbook du catalogue utilise encore les deux versions historiques AMD64.
+[Premier build Test ARM64](https://github.com/TWTCloud/twt-cast/actions/runs/52981105070) · [Second build Test ARM64](https://github.com/TWTCloud/twt-cast/actions/runs/52985945078)
