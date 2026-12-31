@@ -35,9 +35,10 @@ impl Source {
         matches!(self, Self::Rhel9(_) | Self::Rpm { .. })
     }
 
-    pub(crate) fn stage2_in_ram(&self) -> bool {
+    pub(crate) fn stage2_in_ram(&self, arch: &str) -> bool {
         matches!(self, Self::Rpm { distro, version }
-            if distro == "fedora" || (distro == "oracle" && version == "10.3"))
+            if distro == "fedora" || (distro == "oracle"
+                && (version == "10.3" || (version == "9.9" && arch == "amd64"))))
     }
 
     pub(crate) fn proxmox(&self) -> Option<(Product, &str)> {
@@ -1179,7 +1180,7 @@ mod kickstart {
             ("centos", "10", "@^minimal-environment", false),
             ("fedora", "45", "@^custom-environment", true),
             ("oracle", "10.3", "@^minimal-environment", true),
-            ("oracle", "9.9", "@^minimal-environment", false),
+            ("oracle", "9.9", "@^minimal-environment", true),
             ("rhel", "9.6", "@^minimal-environment", false),
         ] {
             let answer = if distro == "rhel" {
