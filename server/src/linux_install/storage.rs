@@ -293,6 +293,7 @@ pub(super) fn script(plan: &Plan) -> Option<String> {
     }
     if plan.source.alma8_amd64(&plan.arch) {
         out.push_str("hyperv_udev_wwid=yes\n");
+        out.push_str("alma8_stage2_python=yes\n");
     }
     out.push_str(&super::ascii(include_str!("../../assets/pxe/kickstart-disks.sh")));
     writeln!(

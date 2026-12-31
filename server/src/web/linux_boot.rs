@@ -710,6 +710,13 @@ fn kickstart_boot_arguments(
         arguments,
         " inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks"
     )?;
+    if source.alma8_amd64(arch) {
+        // L'Anaconda EL8 monte live-rw pour inst.repo, même en mode OverlayFS.
+        // La racine live HTTPS choisit le générateur Livenet qui monte OverlayFS.
+        let repository =
+            crate::catalog::rpm_repository("almalinux", "8", arch).ok_or(std::fmt::Error)?;
+        write!(arguments, " root=live:{repository}/images/install.img")?;
+    }
     if let Some(stage2) = source.ram_stage2_arguments(arch) {
         write!(arguments, " {stage2}")?;
     }
@@ -1367,6 +1374,7 @@ mod tests {
                 kickstart.contains("detached_live_rootfs=yes\n"),
                 version == "9.9" && arch == "amd64"
             );
+            assert!(!kickstart.contains("alma8_stage2_python=yes\n"));
             assert!(kickstart.contains(&format!("url --url={url}/{repository}\n")));
             assert_eq!(
                 kickstart.contains(&format!("repo --name=pxe-appstream --baseurl={url}/repo/AppStream/\n")),
@@ -1427,13 +1435,15 @@ mod tests {
             let mut arguments = entry.arguments.clone();
             let seed = "http://192.0.2.1:8080/pxe/linux/auto/1/seed/";
             kickstart_boot_arguments(&mut arguments, &entry.source, arch, seed).unwrap();
-            let ram_argument = match (ram_stage2, detached_rootfs) {
-                (_, true) => " rd.live.ram=1 rd.live.overlay.overlayfs=1",
-                (true, false) => " rd.live.ram=1",
-                (false, false) => "",
+            let stage2_arguments = match (ram_stage2, detached_rootfs) {
+                (_, true) => format!(
+                    " root=live:{repo}/images/install.img rd.live.ram=1 rd.live.overlay.overlayfs=1"
+                ),
+                (true, false) => " rd.live.ram=1".to_owned(),
+                (false, false) => String::new(),
             };
             assert_eq!(arguments, format!(
-                "ip=dhcp inst.repo={repo} inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks{ram_argument}"
+                "ip=dhcp inst.repo={repo} inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks{stage2_arguments}"
             ));
 
             let plan: Plan = serde_json::from_value(serde_json::json!({
@@ -1449,6 +1459,7 @@ mod tests {
             assert_eq!(kickstart.contains("require_ram_stage2=yes\n"), ram_stage2);
             assert_eq!(kickstart.contains("detached_live_rootfs=yes\n"), detached_rootfs);
             assert_eq!(kickstart.contains("hyperv_udev_wwid=yes\n"), detached_rootfs);
+            assert_eq!(kickstart.contains("alma8_stage2_python=yes\n"), detached_rootfs);
         }
     }
 

@@ -53,7 +53,7 @@ impl Source {
                     if distro == "oracle" && version == "9.9"))
     }
 
-    fn alma8_amd64(&self, arch: &str) -> bool {
+    pub(crate) fn alma8_amd64(&self, arch: &str) -> bool {
         arch == "amd64" && matches!(self, Self::Rpm { distro, version }
             if distro == "almalinux" && version == "8")
     }
@@ -1417,6 +1417,7 @@ mod disks_without_serial {
             .replace("/run/initramfs/squashed.img", &format!("{fixture}/ram-stage2"))
             .replace("/initramfs/squashed.img", &format!("{fixture}/initramfs-stage2"))
             .replace("/run/twt-deploy-stage2.", &format!("{fixture}/stage2."))
+            .replace("/usr/libexec/platform-python", "platform_python")
             .replace("/tmp/twt-deploy-storage.ks", output.to_str().unwrap());
         if !sysfs.0.join("cmdline").exists() {
             std::fs::write(sysfs.0.join("cmdline"), "inst.repo=https://example.test/\n").unwrap();
@@ -1439,7 +1440,14 @@ lsblk() {{
 }}
 losetup() {{ cat '{fixture}/'"${{4##*/}}".status 2>/dev/null; }}
 udevadm() {{ cat '{fixture}/'"${{5##*/}}".udev 2>/dev/null; }}
-stat() {{ cat "$4.stat" 2>/dev/null; }}
+stat() {{
+    [ ! -e '{fixture}/no-stat' ] || return 127
+    cat "$4.stat" 2>/dev/null
+}}
+platform_python() {{
+    [ "$1" = -c ] && [ -e '{fixture}/no-stat' ] || return 1
+    cat "$3.stat" 2>/dev/null
+}}
 findmnt() {{
     case "$2" in
         MAJ:MIN) printf '%s\n' '8:1';;
@@ -1528,7 +1536,10 @@ umount() {{
         std::fs::write(root.join("ram-stage2.mount"), "0:26 tmpfs").unwrap();
         std::fs::write(root.join("loop0.status"), "0:26 378\n").unwrap();
 
-        for (distro, version) in [("oracle", "9.9"), ("almalinux", "8")] {
+        for (distro, version, stage2_device, squashfs_device, other_device, disk_device) in [
+            ("oracle", "9.9", "26", "1792", "1793", "2049"),
+            ("almalinux", "8", "0:26", "7:0", "7:1", "8:1"),
+        ] {
             let plan = plan(
                 Source::Rpm {
                     distro: distro.into(),
@@ -1538,20 +1549,28 @@ umount() {{
                 "DEMO-01",
             );
             let check = || kickstart_check(&plan, &sysfs, "sda disk DEMO-01", "", "", SIZE);
-            std::fs::write(root.join("ram-stage2.stat"), "26 378").unwrap();
-            for (identity, stat, mount, accepted) in [
-                ("7:0 2", "1792 2", "7:0 squashfs", true),
-                ("7:0 3", "1792 2", "7:0 squashfs", false),
-                ("7:0 2", "1792 2", "7:0 ext4", false),
-                ("8:1 2", "2049 2", "8:1 squashfs", false),
+            let cmdline = if distro == "almalinux" {
+                std::fs::write(root.join("no-stat"), "").unwrap();
+                "root=live:https://repo.example.test/images/install.img inst.repo=https://repo.example.test/"
+            } else {
+                "inst.repo=https://repo.example.test/"
+            };
+            std::fs::write(root.join("cmdline"), cmdline).unwrap();
+            std::fs::write(root.join("ram-stage2.stat"), format!("{stage2_device} 378")).unwrap();
+            for (identity, device, mount, accepted) in [
+                ("7:0 2", squashfs_device, "7:0 squashfs", true),
+                ("7:0 3", squashfs_device, "7:0 squashfs", false),
+                ("7:0 2", other_device, "7:0 squashfs", false),
+                ("7:0 2", squashfs_device, "7:0 ext4", false),
+                ("8:1 2", disk_device, "8:1 squashfs", false),
             ] {
                 std::fs::write(root.join("loop1.status"), format!("{identity}\n")).unwrap();
-                std::fs::write(root.join("rootfs.stat"), stat).unwrap();
+                std::fs::write(root.join("rootfs.stat"), format!("{device} 2")).unwrap();
                 std::fs::write(root.join("rootfs.mount"), mount).unwrap();
                 assert_eq!(
                     check().is_ok(),
                     accepted,
-                    "{distro} {identity} {stat} {mount}"
+                    "{distro} {identity} {device} {mount}"
                 );
                 assert!(!root.read_dir().unwrap().any(|entry| {
                     entry
@@ -1562,9 +1581,9 @@ umount() {{
                 }));
             }
             std::fs::write(root.join("loop1.status"), "7:0 2\n").unwrap();
-            std::fs::write(root.join("rootfs.stat"), "1792 2").unwrap();
+            std::fs::write(root.join("rootfs.stat"), format!("{squashfs_device} 2")).unwrap();
             std::fs::write(root.join("rootfs.mount"), "7:0 squashfs").unwrap();
-            std::fs::write(root.join("ram-stage2.stat"), "26 379").unwrap();
+            std::fs::write(root.join("ram-stage2.stat"), format!("{stage2_device} 379")).unwrap();
             assert!(check().is_err());
         }
     }
@@ -1696,6 +1715,12 @@ umount() {{
             "quiet inst.stage2=hd:LABEL=INSTALL",
         )
         .unwrap();
+        assert!(
+            kickstart_check(&plan, &sysfs, "sda disk DEMO-01", "", "", SIZE)
+                .unwrap_err()
+                .contains(r"m\u00e9dia")
+        );
+        std::fs::write(sysfs.0.join("cmdline"), "quiet root=live:LABEL=INSTALL").unwrap();
         assert!(
             kickstart_check(&plan, &sysfs, "sda disk DEMO-01", "", "", SIZE)
                 .unwrap_err()

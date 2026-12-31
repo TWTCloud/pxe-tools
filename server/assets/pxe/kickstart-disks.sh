@@ -24,6 +24,15 @@ disk_serial() {
 
 loop_file_matches() (
     backing=$1 number=$2 inode=$3
+    if [ "${alma8_stage2_python:-}" = yes ]; then
+        # Le système live AlmaLinux 8 ne contient plus stat après le changement de racine.
+        [ "$(/usr/libexec/platform-python -c '
+import os, sys
+metadata = os.stat(sys.argv[1])
+print("{}:{} {}".format(os.major(metadata.st_dev), os.minor(metadata.st_dev), metadata.st_ino))
+' "$backing")" = "$number $inode" ]
+        return
+    fi
     if [ "${detached_live_rootfs:-}" != yes ]; then
         [ "$(stat -Lc '%Hd:%Ld %i' -- "$backing")" = "$number $inode" ]
         return
@@ -205,6 +214,10 @@ reason="Le média d’installation ne peut pas être vérifié"
 cmdline=$(cat /proc/cmdline)
 # Les entrées générées utilisent HTTP(S). Une source locale peut rester utilisée après démontage.
 if printf '%s\n' "$cmdline" | grep -Eq '(^|[[:space:]])(inst\.)?(repo|stage2|ks|dd)=(hd:|cdrom([:/[:space:]]|$)|file:|/dev/)'; then
+    exit 1
+fi
+if printf '%s\n' "$cmdline" | grep -Eo '(^|[[:space:]])root=live:[^[:space:]]*' |
+    grep -Evq '^[[:space:]]*root=live:https://[^[:space:]]+$'; then
     exit 1
 fi
 reason="La liste des disques ne peut pas être lue"
