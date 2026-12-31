@@ -1159,7 +1159,22 @@ if [[ "$variant" == apt ]]; then
         fi
         # The optional module requires the worker to be stopped before dpkg removes it.
         systemctl stop pxe-tools-worker.service
+        cat > /etc/systemd/system/pxe-tools-nfs.service <<'NFS_UNIT'
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "touch /run/pxe-nfs-test-started; exec sleep infinity"
+ExecStopPost=/usr/bin/touch /run/pxe-nfs-test-stopped
+NFS_UNIT
+        systemctl daemon-reload
+        systemctl start --no-block pxe-tools-nfs.service
+        for _ in {1..50}; do
+            if test -f /run/pxe-nfs-test-started; then break; fi
+            sleep 0.1
+        done
+        test -f /run/pxe-nfs-test-started
+        test "$(systemctl show -p ActiveState --value pxe-tools-nfs.service)" = activating
         DEBIAN_FRONTEND=noninteractive apt-get remove -y "${packages[@]}"
+        test -f /run/pxe-nfs-test-stopped
         test "$(dpkg-query -W -f='${db:Status-Status}' twt-deploy)" = config-files
         test ! -L "$wants/$legacy"
         ln -s "/usr/lib/systemd/system/$legacy" "$wants/$legacy"
