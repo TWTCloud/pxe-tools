@@ -81,19 +81,9 @@ défaut, jamais d'envoi par e-mail.
 Une demande peut fournir un fournisseur OpenID Connect. La personne n'a alors aucun mot de passe de plus, quand
 l'application le permet.
 
-### Préparer TWT SMS
+### TWT SMS
 
-L’image de TWT SMS 0.1.0 est privée, déclarée `UNLICENSED` et disponible pour
-Linux AMD64. Son ajout au catalogue attend l’autorisation de distribuer une
-version identifiée et la définition du parcours d’administration par OpenID
-Connect.
-
-Le contrat de recette peut être préparé avec un fournisseur OIDC de banc. Il
-doit vérifier l’accès du premier administrateur, le refus d’une identité sans
-les droits attendus, la récupération après changement d’accès chez le
-fournisseur et une restauration sur machine vierge avec une passerelle SMS de
-test. Il faudra disposer d’images officielles épinglables pour AMD64 et ARM64
-avant de qualifier les deux architectures.
+TWT SMS reste réservé à un usage interne, hors du catalogue TWT Deploy.
 
 ## Installation sur la machine
 
