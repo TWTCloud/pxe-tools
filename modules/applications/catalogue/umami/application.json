@@ -1,0 +1,50 @@
+{
+  "id": "umami",
+  "name": "Umami",
+  "description": {
+    "fr": "Mesure d’audience web",
+    "en": "Web analytics"
+  },
+  "version": "3.5.1",
+  "previous_version": "3.5.0",
+  "images": {
+    "web": {
+      "3.5.1": "ghcr.io/umami-software/umami:3.5.1@sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0",
+      "3.5.0": "ghcr.io/umami-software/umami:3.5.0@sha256:b64f40400d77bcadd39cf5c62a1e368c99524ca442024f96e1133355a19a5dbc"
+    },
+    "db": "postgres:15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1",
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+  },
+  "recommended": {
+    "memory_mib": 2048,
+    "disk_gib": 10
+  },
+  "field_groups": {},
+  "fields": [
+    {
+      "name": "hostname",
+      "group": null,
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse de l’application",
+        "en": "Application address"
+      }
+    },
+    {
+      "name": "admin_login",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Identifiant de connexion",
+        "en": "Login name"
+      },
+      "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$"
+    }
+  ]
+}

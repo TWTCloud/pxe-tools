@@ -1,0 +1,74 @@
+{
+  "id": "wordpress",
+  "name": "WordPress",
+  "description": {
+    "fr": "Sites web et blogs",
+    "en": "Websites and blogs"
+  },
+  "version": "7.2.0",
+  "previous_version": "7.1.5",
+  "images": {
+    "web": {
+      "7.2.0": "wordpress:7.2.0-php8.4-apache@sha256:0e2cddfaa14243973d6954a01d82f73e6c493cb350b4458a1a9230694118b311",
+      "7.1.5": "wordpress:7.1.5-php8.4-apache@sha256:7aa67f566e296026d1c318fd052d8d32dca54382cf834a8083c147a5ecc53f23"
+    },
+    "db": "mariadb:11.8.10-noble@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8",
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+  },
+  "recommended": {
+    "memory_mib": 2048,
+    "disk_gib": 10
+  },
+  "field_groups": {},
+  "fields": [
+    {
+      "name": "hostname",
+      "group": null,
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse de l’application",
+        "en": "Application address"
+      }
+    },
+    {
+      "name": "admin_login",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Identifiant de connexion",
+        "en": "Login name"
+      },
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.@-]{0,59}$"
+    },
+    {
+      "name": "admin_email",
+      "group": null,
+      "type": "email",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse e-mail d’administration",
+        "en": "Administrator email"
+      }
+    },
+    {
+      "name": "site_title",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Titre du site",
+        "en": "Site title"
+      }
+    }
+  ]
+}

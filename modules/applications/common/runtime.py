@@ -103,7 +103,17 @@ def compose(directory, project, *args, **kwargs):
 
 
 def start_services(directory, project, timeout, *units):
-    compose(directory, project, 'up', '-d', '--wait', '--wait-timeout', str(timeout), *units)
+    for attempt in range(3):
+        try:
+            compose(directory, project, 'up', '-d', '--wait', '--wait-timeout', str(timeout), *units)
+            return
+        except subprocess.CalledProcessError as error:
+            if attempt == 2 or not re.search(
+                r'unexpected status from GET request to https://registry-1\.docker\.io/v2/\S+/blobs/\S+: (502|503|504)\b',
+                error.stderr or '',
+            ):
+                raise
+            time.sleep(2 * (attempt + 1))
 
 
 def wait_for(probe, timeout, failure):
