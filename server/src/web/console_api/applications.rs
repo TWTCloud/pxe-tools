@@ -291,7 +291,7 @@ pub(in crate::web) fn enqueue(
         Ok(id) => access::record(tx, account, "application.install", &id.to_string())?,
         Err(cause) => {
             if let Some(applications::Invalid(field, message)) = cause.downcast_ref() {
-                return Ok(Some(Refusal::invalid(field, *message)));
+                return Ok(Some(Refusal::invalid(*field, *message)));
             }
             if cause
                 .downcast_ref::<std::io::Error>()

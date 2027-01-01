@@ -39,3 +39,19 @@ test("les_journaux_se_telechargent_quelle_que_soit_l_issue", () => {
   expect(rendre("running", { close: true })).not.toContain("Journal d’installation");
   expect(rendre("failed", { reschedule: "ansible" })).toContain("Ouvrir l’automatisation Ansible");
 });
+
+test.each([
+  { cas: "garde refusé", partitionnement: false, effacement: false, ansible: false },
+  { cas: "partitionnement signalé", partitionnement: true, effacement: false, ansible: false },
+  { cas: "effacement seul", partitionnement: false, effacement: true, ansible: false },
+  { cas: "effacement et partitionnement", partitionnement: true, effacement: true, ansible: false },
+  { cas: "échec Ansible après installation", partitionnement: true, effacement: false, ansible: true },
+])("affiche les conséquences établies par les signaux reçus ($cas)", ({ partitionnement, effacement, ansible }) => {
+  const suivi = contratSuivi as SuiviAction;
+  const failure = { ...contratSuivi.failure, partitioning_reported: partitionnement, disk_erased: effacement };
+  const rendu = renderToStaticMarkup(createElement(VueSuivi, { suivi: { ...suivi, failure, ansible_failed: ansible }, fiche: contratFiche as FicheAppareil }));
+  expect(rendu).not.toMatch(/l’appareil ne démarrera pas/i);
+  expect(rendu.includes("Le partitionnement a été signalé")).toBe(partitionnement);
+  expect(/l’appareil pourrait ne plus démarrer/i.test(rendu)).toBe(partitionnement && !ansible);
+  expect(rendu.includes("L’effacement demandé avant l’installation a réussi")).toBe(effacement);
+});

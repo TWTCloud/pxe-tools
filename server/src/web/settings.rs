@@ -56,6 +56,8 @@ pub(super) enum Route {
     Ipxe,
     IpxeTasks,
     IsoShare,
+    IsoShareImages,
+    IsoShareRemove,
     RebuildGrub,
     RegenerateMok,
     Apply,
@@ -77,6 +79,8 @@ impl Route {
             IPXE => Self::Ipxe,
             IPXE_TASKS => Self::IpxeTasks,
             ISO_SHARE => Self::IsoShare,
+            "/settings/iso-share/images" => Self::IsoShareImages,
+            "/settings/iso-share/images/remove" => Self::IsoShareRemove,
             "/settings/rebuild-grub" => Self::RebuildGrub,
             "/settings/regenerate-mok" => Self::RegenerateMok,
             "/settings/apply-config" => Self::Apply,
@@ -91,6 +95,7 @@ impl Route {
             Self::Ansible => 16384,
             Self::VaultUnlock => 4096,
             Self::Network => 8192,
+            Self::IsoShareImages => 16384,
             _ => 2048,
         }
     }
@@ -118,6 +123,9 @@ impl Route {
         }
         if matches!(self, Self::IsoShare) {
             return iso_share::serve(db, db_path, form);
+        }
+        if matches!(self, Self::IsoShareImages | Self::IsoShareRemove) {
+            return iso_share::images(db, db_path, matches!(self, Self::IsoShareRemove), form);
         }
         let can_logs = account.allows(super::access::Permission::Logs);
         let task_feed = match self {
@@ -176,7 +184,8 @@ impl Route {
         let target = match self {
             Self::Updates | Self::UpdateStatus => unreachable!("handled above"),
             Self::Ansible | Self::VaultUnlock => unreachable!("handled above"),
-            Self::ConfigurationTasks | Self::IpxeTasks | Self::IsoShare => unreachable!("handled above"),
+            Self::ConfigurationTasks | Self::IpxeTasks | Self::IsoShare | Self::IsoShareImages
+            | Self::IsoShareRemove => unreachable!("handled above"),
             Self::ResetDevices | Self::FactoryReset => unreachable!("handled above"),
             Self::General => {
                 let [(key, value)] = input.as_slice() else {

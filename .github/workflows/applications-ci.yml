@@ -37,6 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Lister les applications et les cibles
         id: matrix
@@ -57,10 +58,8 @@ jobs:
           ]
           for path in sorted(candidates.glob('*/application.json')):
               app = path.parent.name
-              # Only the published TWT Cast images are limited to AMD64.
-              supported_runners = runners[:1] if app == 'twt-cast' else runners
               include.extend(dict(application=app, runner=runner, system='debian:13', candidate=True)
-                             for runner in supported_runners)
+                             for runner in runners)
           print('matrix=' + json.dumps({'include': include}, separators=(',', ':')))
           PY
 
@@ -77,6 +76,7 @@ jobs:
       - name: Récupérer le candidat
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Préparer le système
         env:

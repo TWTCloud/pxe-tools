@@ -245,7 +245,15 @@ function Maintenant({ s, a, systeme, agir }: { s: SuiviAction; a: FicheAppareil;
         </>}>
         {echec && <p className="m-0">{echec.explanation}</p>}
         {echec?.reported && <p className="mt-2 mb-0">Message de l’appareil : « {echec.reported} »</p>}
-        {echec?.disk_erased && <p className="mt-2 mb-0 font-medium">Le disque a déjà été effacé : l’appareil ne démarrera pas tant qu’un système n’est pas installé.</p>}
+        {echec?.disk_erased && (
+          <p className="mt-2 mb-0 font-medium">L’effacement demandé avant l’installation a réussi.</p>
+        )}
+        {echec?.partitioning_reported && (
+          <p className="mt-2 mb-0 font-medium">
+            Le partitionnement a été signalé. Les disques ciblés ont pu être modifiés.
+            {!s.ansible_failed && " L’appareil pourrait ne plus démarrer."}
+          </p>
+        )}
         {echec && echec.remedies.length > 0 && (
           <>
             <h3 className="mt-4 mb-1.5 text-base font-semibold">Que faire ?</h3>

@@ -1,0 +1,39 @@
+{
+  "id": "twt-status",
+  "name": "TWT Status",
+  "description": {
+    "fr": "Surveillance et pages de statut",
+    "en": "Monitoring and status pages"
+  },
+  "version": "1.6.0-test.723",
+  "previous_version": "1.5.0",
+  "images": {
+    "web": {
+      "1.6.0-test.723": "ghcr.io/twtcloud/twt-status:1.6.0-test.723@sha256:8458c37c56b57c14c78df3520eccf48c0f299468a2da713ea22a0a8c7fbd6f2e",
+      "1.5.0": "ghcr.io/twtcloud/twt-status:1.5.0@sha256:8dc6ba103877fdd118f794a314116306ed0d819d8bbbd6949cd9ed1fac16a913"
+    },
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+  },
+  "recommended": {"memory_mib": 1024, "disk_gib": 5},
+  "field_groups": {},
+  "fields": [
+    {
+      "name": "hostname",
+      "group": null,
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {"fr": "Adresse de l’application", "en": "Application address"}
+    },
+    {
+      "name": "admin_email",
+      "group": null,
+      "type": "email",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {"fr": "Adresse e-mail d’administration", "en": "Administrator email address"}
+    }
+  ]
+}

@@ -108,10 +108,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PACKAGES_PXETOOLS_COM }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: bash packaging/ci/deploy-worker-version.sh packaging/cloudflare/node_modules/.bin/wrangler "$RUNNER_TEMP/assets"
-      - name: Verify both signed indexes and retire older Test archives
+      - name: Verify both signed indexes
         if: steps.plan.outputs.status != 'noop'
         env:
           GH_TOKEN: ${{ github.token }}
           STABLE: ${{ steps.plan.outputs.stable }}
           TEST: ${{ steps.plan.outputs.test }}
-        run: python3 packaging/ci/apt_channel_publish.py confirm "$STABLE" --test "$TEST" --prune-test
+        run: python3 packaging/ci/apt_channel_publish.py confirm "$STABLE" --test "$TEST" --replaced test

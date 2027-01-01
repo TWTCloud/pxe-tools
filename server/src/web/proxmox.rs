@@ -7,10 +7,8 @@ use crate::{
     linux_install::{authority, Plan},
     pxe, setting,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use http_body_util::{BodyExt, Limited};
 use hyper::{body::Incoming, header, Method, Response, StatusCode};
-use ring::hmac;
 use rusqlite::{params, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::Value;
@@ -83,10 +81,6 @@ fn missing() -> Reply {
     plain(StatusCode::NOT_FOUND, "Installation Proxmox indisponible\n")
 }
 
-fn backup_completion_message(action: i64) -> String {
-    format!("twt-deploy/proxmox-backup/complete/{action}")
-}
-
 pub(super) async fn serve(
     site: &Site,
     path: &str,
@@ -126,7 +120,7 @@ pub(super) async fn serve(
             };
             Some(payload)
         }
-        (true, route) if route.starts_with("complete/") => {
+        (true, route) if product == Product::Ve && route.starts_with("complete/") => {
             let Ok(Ok(body)) = timeout(
                 Duration::from_secs(5),
                 Limited::new(body, 256 * 1024).collect(),
@@ -174,59 +168,25 @@ fn handle(
     if setting(&db, "pxe_enabled")? != "on" || !site.pxe_peer(&db, server, IpAddr::V4(peer))? {
         return Ok(missing());
     }
-    if let (Some(completion), Some(payload)) = (route.strip_prefix("complete/"), payload) {
-        let (action_path, ve_token, signature) = match product {
-            Product::Ve => {
-                let Some(token) = payload["token"]
-                    .as_str()
-                    .filter(|token| install::valid_token(token))
-                else {
-                    return Ok(missing());
-                };
-                (completion, Some(token), None)
-            }
-            Product::Backup if payload.is_object() => {
-                let Some((action, tag)) = completion.split_once('/') else {
-                    return Ok(missing());
-                };
-                // Une signature HMAC-SHA256 occupe 43 caractères en base64url sans remplissage.
-                if tag.len() != 43 {
-                    return Ok(missing());
-                }
-                let Ok(signature) = URL_SAFE_NO_PAD.decode(tag) else {
-                    return Ok(missing());
-                };
-                (action, None, Some(signature))
-            }
-            Product::Backup => return Ok(missing()),
+    if let (Some(action), Some(payload)) = (route.strip_prefix("complete/"), payload) {
+        let Some(action) = action.parse::<i64>().ok().filter(|id| *id > 0) else {
+            return Ok(missing());
         };
-        let Some(action) = action_path.parse::<i64>().ok().filter(|id| *id > 0) else {
+        let Some(token) = payload["token"]
+            .as_str()
+            .filter(|token| install::valid_token(token))
+        else {
             return Ok(missing());
         };
         let target = db.query_row(
-            "SELECT m.mac,m.install_config_json,a.token FROM actions a JOIN machines m ON m.id=a.machine_id
-             WHERE a.id=?1 AND (?2 IS NULL OR a.token=?2) AND a.type='install_only'",
-            params![action, ve_token],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
+            "SELECT m.mac,m.install_config_json FROM actions a JOIN machines m ON m.id=a.machine_id
+             WHERE a.id=?1 AND a.token=?2 AND a.type='install_only'",
+            params![action, token],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
         ).optional()?;
-        let Some((mac, config, token)) = target else {
+        let Some((mac, config)) = target else {
             return Ok(missing());
         };
-        if let Some(signature) = signature {
-            if action.to_string() != action_path || !install::valid_token(&token) {
-                return Ok(missing());
-            }
-            let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
-            if hmac::verify(&key, backup_completion_message(action).as_bytes(), &signature).is_err() {
-                return Ok(missing());
-            }
-        }
         let snapshot: Value = serde_json::from_str(&config)?;
         let Ok(plan) = serde_json::from_value::<Plan>(snapshot["linux_deployment"].clone()) else {
             return Ok(missing());
@@ -244,7 +204,7 @@ fn handle(
             &mut db,
             true,
             &mac,
-            &token,
+            token,
             install::EndReport {
                 status: "success",
                 source: Some(IpAddr::V4(peer)),
@@ -355,18 +315,11 @@ fn handle(
             ""
         };
         let hook = format!("https://{authority}{PREFIX}{prefix}hook/{boot}/{key}");
-        let complete = format!("https://{authority}{PREFIX}{prefix}complete/{action}");
-        let (complete, auth_token) = match product {
-            Product::Ve => (complete, Some(token.as_str())),
-            Product::Backup => {
-                // Le webhook PBS 4.2 ne reconnaît que l’URL et l’empreinte TLS.
-                let key = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
-                let signature = hmac::sign(&key, backup_completion_message(action).as_bytes());
-                let tag = URL_SAFE_NO_PAD.encode(signature.as_ref());
-                (format!("{complete}/{tag}"), None)
-            }
-        };
-        let answer = answer(&plan, &hook, &complete, &pin, auth_token);
+        // Dans PBS 4.2-1, la collecte du webhook peut échouer après installation
+        // et bloquer le redémarrage. Le script de premier démarrage confirme la fin.
+        let complete = format!("https://{authority}{PREFIX}complete/{action}");
+        let webhook = (product == Product::Ve).then_some((complete.as_str(), token.as_str()));
+        let answer = answer(&plan, &hook, &pin, webhook);
         if machine.status == "configured" {
             let id = install::start_row(&tx, &machine, Some(action))?;
             pxe::log_event(
@@ -399,8 +352,12 @@ fn text(content_type: &'static str, body: String) -> Result<Reply, ErrorBox> {
         .body(bytes(body))?)
 }
 
-fn answer(plan: &Plan, hook: &str, complete: &str, pin: &str, auth_token: Option<&str>) -> String {
-    let auth = auth_token.map_or_else(String::new, |token| format!("auth-token = {token:?}\n"));
+fn answer(plan: &Plan, hook: &str, pin: &str, webhook: Option<(&str, &str)>) -> String {
+    let webhook = webhook.map_or_else(String::new, |(url, token)| {
+        format!(
+            "[post-installation-webhook]\nurl = {url:?}\ncert-fingerprint = {pin:?}\nauth-token = {token:?}\n\n"
+        )
+    });
     format!(
         r#"[global]
 keyboard = "fr"
@@ -419,11 +376,7 @@ filesystem = "ext4"
 filter-match = "any"
 {disks}
 
-[post-installation-webhook]
-url = {complete:?}
-cert-fingerprint = {pin:?}
-{auth}
-[first-boot]
+{webhook}[first-boot]
 source = "from-url"
 ordering = "network-online"
 url = {hook:?}
@@ -551,9 +504,16 @@ mod tests {
                 "filter.ID_SERIAL_SHORT = \"{hex}\"\nfilter.ID_WWN_WITH_EXTENSION = \"0[Xx]{hex}\""
             )
         );
-        let answer = answer(&plan("", "DEMO-01"), "hook", "complete", "pin", Some("jeton"));
+        let answer = answer(
+            &plan("", "DEMO-01"),
+            "hook",
+            "pin",
+            Some(("complete", "jeton")),
+        );
         assert!(!answer.contains("DEVNAME") && !answer.contains("/dev/sda"), "{answer}");
-        assert!(answer.contains("cert-fingerprint = \"pin\"\nauth-token = \"jeton\"\n\n[first-boot]"));
+        assert!(answer.contains(
+            "[post-installation-webhook]\nurl = \"complete\"\ncert-fingerprint = \"pin\"\nauth-token = \"jeton\"\n\n[first-boot]"
+        ));
     }
 
     #[test]
@@ -569,7 +529,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn proxmox_backup_repond_et_suit_les_deux_etapes_jusqu_au_premier_demarrage() {
+    async fn proxmox_backup_confirme_l_installation_au_premier_demarrage() {
         let fixture = RoutingFixture::new();
         let server = Ipv4Addr::new(192, 0, 2, 1);
         let client = Ipv4Addr::new(192, 0, 2, 50);
@@ -619,16 +579,6 @@ mod tests {
         let json_headers = "Content-Type: application/json\r\n";
         let post =
             async |path: &str, body: &str| request("POST", path, body, true, json_headers).await;
-        let callback = "/pxe/proxmox/backup/complete/1";
-        let webhook = r#"{"product":{"product":"pbs"}}"#;
-        let secret = hmac::Key::new(hmac::HMAC_SHA256, token.as_bytes());
-        let early_tag = URL_SAFE_NO_PAD.encode(
-            hmac::sign(&secret, backup_completion_message(1).as_bytes()).as_ref(),
-        );
-        assert_eq!(
-            post(&format!("{callback}/{early_tag}"), webhook).await.status,
-            409
-        );
         assert_eq!(post("/pxe/proxmox/answer", &payload).await.status, 404);
         let answer = post("/pxe/proxmox/backup/answer", &payload).await;
         assert_eq!(answer.status, 200, "{}", answer.body);
@@ -637,21 +587,29 @@ mod tests {
             .body
             .contains("filter.ID_SERIAL_SHORT = \"[Dd][Ee][Mm][Oo]-01\""));
         assert!(!answer.body.contains("/dev/sda"));
+        assert!(!answer.body.contains("[post-installation-webhook]"));
         assert!(!answer.body.contains("auth-token"));
         assert!(!answer.body.contains(&token));
         let hook = format!("/pxe/proxmox/backup/hook/1/{key}");
-        assert!(answer.body.contains(&hook));
-        let url_prefix = format!("url = \"https://{server}:8443{callback}/");
-        let tag = answer
-            .body
-            .lines()
-            .find_map(|line| line.strip_prefix(&url_prefix)?.strip_suffix('"'))
-            .unwrap();
-        let completion = format!("{callback}/{tag}");
+        let first_boot_section = format!(
+            "[first-boot]\nsource = \"from-url\"\nordering = \"network-online\"\nurl = \"https://{server}:8443{hook}\"\ncert-fingerprint = {:?}",
+            site.tls.pin(),
+        );
+        assert!(answer.body.contains(&first_boot_section));
+        let foreign_peer = Ipv4Addr::new(192, 0, 2, 51);
+        assert_eq!(
+            request_from(foreign_peer, "GET", &hook, "", true, "").await.status,
+            404
+        );
+        assert_eq!(request("GET", &hook, "", false, "").await.status, 404);
         let script = request("GET", &hook, "", true, "").await;
         assert_eq!(script.status, 200, "{}", script.body);
         assert!(script.body.contains("proxmox-backup-proxy.service"));
         assert!(script.body.contains("https://127.0.0.1:8007/"));
+        assert!(script.body.contains("-d 'first_boot=1'"));
+        let end = format!("/api/install-end?mac={mac}&status=success");
+        let signal = format!("/api/internal/checkpoint?mac={mac}&code=os_first_boot&ack=1");
+        assert!(script.body.find(&end).unwrap() < script.body.find(&signal).unwrap());
         assert!(
             !script.body.contains("pveproxy")
                 && !script.body.contains("pveversion")
@@ -664,37 +622,51 @@ mod tests {
                 .unwrap()
         };
         let ve_body = json!({"token": token}).to_string();
-        for (path, body) in [
-            ("/pxe/proxmox/complete/1".to_owned(), ve_body.as_str()),
-            (callback.to_owned(), ve_body.as_str()),
-            (format!("{callback}/{token}"), webhook),
-            (format!("{callback}/{}", "A".repeat(43)), webhook),
-            (format!("/pxe/proxmox/backup/complete/2/{tag}"), webhook),
-            (format!("/pxe/proxmox/backup/complete/01/{tag}"), webhook),
-            (completion.clone(), "[]"),
+        for path in [
+            "/pxe/proxmox/complete/1",
+            "/pxe/proxmox/backup/complete/1",
         ] {
-            assert_eq!(post(&path, body).await.status, 404);
+            assert_eq!(post(path, &ve_body).await.status, 404);
         }
-        let foreign_peer = Ipv4Addr::new(192, 0, 2, 51);
+        let state = || {
+            db.query_row(
+                "SELECT m.status, m.local_boot_source, i.install_status FROM machines m
+                 JOIN installations i ON m.id=i.machine_id WHERE i.action_id=1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
         assert_eq!(
-            request_from(foreign_peer, "POST", &completion, webhook, true, json_headers)
-                .await
-                .status,
-            404
-        );
-        assert_eq!(
-            request("POST", &completion, webhook, false, json_headers).await.status,
-            404
+            state(),
+            ("installing".to_owned(), "none".to_owned(), "in_progress".to_owned())
         );
         assert!(!seen("os_first_boot_expected"));
-        assert_eq!(post(&completion, webhook).await.status, 200);
-        assert_eq!(post(&completion, webhook).await.status, 200);
+        let finish = async |bearer: &str| {
+            let headers = format!(
+                "Authorization: Bearer {bearer}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+            );
+            request("POST", &end, "first_boot=1", false, &headers).await.status
+        };
+        assert_eq!(finish(&"0".repeat(64)).await, 404);
+        assert!(!seen("os_first_boot_expected"));
+        assert_eq!(finish(&token).await, 200);
+        assert_eq!(
+            state(),
+            ("installed".to_owned(), "pxe".to_owned(), "success".to_owned())
+        );
         assert!(seen("os_first_boot_expected"));
         assert!(!seen("os_first_boot"));
         let headers = format!("Authorization: Bearer {token}\r\n");
-        let signal = format!("/api/internal/checkpoint?mac={mac}&code=os_first_boot&ack=1");
         let first = request("POST", &signal, "", false, &headers).await;
         assert_eq!(first.body, "accepted\n");
         assert!(seen("os_first_boot"));
+        assert_eq!(finish(&token).await, 200);
     }
 }

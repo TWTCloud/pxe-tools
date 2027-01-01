@@ -456,6 +456,20 @@ fn an_override_the_model_form_would_refuse_records_nothing() {
 }
 
 #[test]
+fn a_refused_fine_setting_stays_visible_on_the_html_form() {
+    debian_media();
+    let file = DatabaseFile::new(INSTALLABLE);
+
+    let (status, page) = guided(&file, &[("opt_directory", "debian")]);
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(page.contains(r#"<details class="form-stack" open><summary>Compte administrateur et réglages de cette installation"#));
+    assert!(page.contains(r#"<details class="form-stack" open><summary>Réglages fins de Debian"#));
+    assert!(input(&page, "opt_directory").contains(r#"aria-invalid="true" aria-describedby="form-problem" autofocus"#));
+    assert!(page.contains(r#"id="form-problem">Vérifiez le réglage « Répertoire du miroir »."#));
+}
+
+#[test]
 fn an_installation_can_open_or_close_root_whatever_the_model_says() {
     debian_media();
     let closed = DatabaseFile::new(INSTALLABLE);

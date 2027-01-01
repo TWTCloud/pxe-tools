@@ -61,7 +61,22 @@ guest '[[ "$(rpm -q --qf "%{VERSION}" twt-deploy)" == "0.0.1~ci2" ]]
 grep -l "\"phase\": \"complete\"" /var/lib/pxe-tools-native/upgrade/*/result.json >/dev/null'
 guest "$administration"
 echo '== Suppression'
-guest 'dnf -y -q remove twt-deploy
+guest 'cat > /etc/systemd/system/pxe-tools-nfs.service <<UNIT
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "touch /run/pxe-nfs-test-started; exec sleep infinity"
+ExecStopPost=/usr/bin/touch /run/pxe-nfs-test-stopped
+UNIT
+systemctl daemon-reload
+systemctl start --no-block pxe-tools-nfs.service
+for _ in {1..50}; do
+    if test -f /run/pxe-nfs-test-started; then break; fi
+    sleep 0.1
+done
+test -f /run/pxe-nfs-test-started
+test "$(systemctl show -p ActiveState --value pxe-tools-nfs.service)" = activating
+dnf -y -q remove twt-deploy
+test -f /run/pxe-nfs-test-stopped
 if systemctl is-active --quiet pxe-tools-pxe-http.service; then exit 1; fi
 test ! -e /usr/lib/pxe-tools
 test ! -e /opt/pxe-tools

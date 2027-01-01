@@ -69,9 +69,9 @@ class Catalogue(unittest.TestCase):
     def test_candidates_use_the_same_schema_and_stay_out_of_the_catalogue(self):
         validator = Draft202012Validator(json.loads((MODULE / 'application.schema.json').read_text()))
         candidates = MODULE.parents[1] / 'tests/integration/application-candidates'
-        for path in candidates.glob('*/application.json'):
+        for path in candidates.glob('*/application*.json'):
             manifest = json.loads(path.read_text())
-            with self.subTest(application=path.parent.name):
+            with self.subTest(manifest=str(path.relative_to(candidates))):
                 validator.validate(manifest)
                 self.assertEqual(path.parent.name, manifest['id'])
                 self.assertEqual(set(manifest['images']['web']), {manifest['previous_version'], manifest['version']})

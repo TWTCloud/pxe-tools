@@ -45,6 +45,39 @@ download() {
     printf '%s  %s\n' "$2" "$work/$1" | sha256sum -c -
 }
 
+stage_archived_apt_baseline() {
+    local version=$1 arch artifact digest archive package package_arch target
+    case "$version" in
+        '0.1.0~beta74')
+            artifact=18116802126
+            digest=1c74e369857e2a7ac41768ef8fca9e7c2e0735cc384e8b5df3a1cd9d48b912ce
+            ;;
+        '0.1.0~beta75')
+            artifact=18136066393
+            digest=4a9bab32a3c38645f66091f2ca87489d55adbca91f342e5dcd6664dd07b32842
+            ;;
+        *) return 1 ;;
+    esac
+    arch=$(dpkg-deb -f "$PXE_GUIDED_DEB" Architecture)
+    [[ "$arch" == amd64 || "$arch" == arm64 ]]
+    # Original channel build artifacts with 90-day retention from the build.
+    printf 'Using archived Test APT baseline %s (artifact %s).\n' "$version" "$artifact"
+    archive="$work/apt-baseline.zip"
+    gh api --allow-escape-sequences \
+        "repos/TWTCloud/twt-deploy/actions/artifacts/$artifact/zip" > "$archive"
+    printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+    mkdir "$work/apt-baseline"
+    for package in twt-deploy twt-deploy-ansible twt-deploy-archive-keyring; do
+        package_arch=all
+        if [[ "$package" == twt-deploy ]]; then package_arch="$arch"; fi
+        target="$work/apt-baseline/$package.deb"
+        unzip -p "$archive" "${package}_${version//\~/-}_${package_arch}.deb" > "$target"
+        test "$(dpkg-deb -f "$target" Package)" = "$package"
+        test "$(dpkg-deb -f "$target" Version)" = "$version"
+        test "$(dpkg-deb -f "$target" Architecture)" = "$package_arch"
+    done
+}
+
 case "$variant" in
     apt)
         earliest=0.1.0~beta74
@@ -82,34 +115,82 @@ case "$variant" in
             if docker exec "$name" systemctl list-units --no-legend >/dev/null 2>&1; then break; fi
             sleep 1
         done
-        docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- \
-            "$previous" "$PXE_TEST_APT_VERSION" "$expected_baseline" <<'APT_LEGACY'
+        configure_previous_apt() {
+            docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- \
+                "$previous" "$PXE_TEST_APT_VERSION" "$expected_baseline" <<'APT_LEGACY'
+            set -o pipefail
             fixture=/mnt/pxe-fixture
-            if [[ -f "$fixture/test-archive.gpg" ]]; then
-                printf 'deb [signed-by=%s] https://packages.pxetools.com/apt/ test main\n' \
-                    "$fixture/test-archive.gpg" > /etc/apt/sources.list.d/baseline.list
-            fi
+
+            update_test_index() {
+                local source=$1 delay output status
+                for delay in 2 5 0; do
+                    if output=$(LC_ALL=C apt-get -qq -o "Dir::Etc::sourcelist=$source" \
+                        -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 \
+                        -o APT::Update::Error-Mode=any -o Acquire::https::No-Cache=true update 2>&1); then
+                        printf '%s\n' "$output"
+                        return 0
+                    else
+                        status=$?
+                    fi
+                    printf '%s\n' "$output" >&2
+                    # A published Test index can change while APT fetches it.
+                    if [[ "$delay" == 0 ]] || ! awk '
+                        /^E: Failed to fetch / &&
+                            $5 ~ /^https:\/\/packages[.]pxetools[.]com\/apt\/dists\/test\/main\/binary-(amd64|arm64)\/Packages([.]gz)?$/ &&
+                            ($0 ~ / File has unexpected size / || $0 ~ / Hash Sum mismatch/) {
+                            mismatch = 1
+                            next
+                        }
+                        /^E: Some index files failed to download[.]/ { next }
+                        /^(E|W|Error|Warning):/ { other_error = 1 }
+                        END { exit !(mismatch && !other_error) }
+                    ' <<< "$output"; then
+                        return "$status"
+                    fi
+                    printf 'Test APT index changed during update. Retrying in %s seconds.\n' "$delay" >&2
+                    sleep "$delay"
+                done
+            }
+
+            source_list=/etc/apt/sources.list.d/baseline.list
+            rm -f -- "$source_list"
             apt-get update -qq
             if [[ -f "$fixture/test-archive.gpg" ]]; then
-                baseline=$3
-                if [[ -z "$baseline" ]]; then
-                    while read -r version; do
-                        if [[ "$version" =~ ^0\.1\.0~beta[0-9]+$ ]] &&
-                            dpkg --compare-versions "$version" ge "$1" &&
-                            dpkg --compare-versions "$version" lt "$2" &&
-                            dpkg --compare-versions "$version" gt "$baseline"; then
-                            baseline=$version
-                        fi
-                    done < <(apt-cache madison twt-deploy | awk '{print $3}')
-                    test -n "$baseline"
-                fi
                 # Keep the published .deb for the interrupted Ubuntu upgrade.
                 cd /var/tmp
-                apt-get download "twt-deploy=$baseline"
-                mv twt-deploy_*.deb baseline.deb
-                apt-get install -y --no-install-recommends ./baseline.deb \
-                    "twt-deploy-archive-keyring=$baseline" "twt-deploy-ansible=$baseline"
-                rm /etc/apt/sources.list.d/baseline.list
+                if [[ -d "$fixture/apt-baseline" ]]; then
+                    cp -- "$fixture/apt-baseline/twt-deploy.deb" baseline.deb
+                    baseline=$(dpkg-deb -f baseline.deb Version)
+                    apt-get install -y --no-install-recommends ./baseline.deb \
+                        "$fixture"/apt-baseline/twt-deploy-{archive-keyring,ansible}.deb
+                else
+                    printf 'deb [signed-by=%s] https://packages.pxetools.com/apt/ test main\n' \
+                        "$fixture/test-archive.gpg" > "$source_list"
+                    update_test_index "$source_list"
+                    baseline=
+                    versions=$(apt-cache madison twt-deploy | awk '{print $3}')
+                    if [[ -n "$3" ]]; then
+                        if grep -Fqx -- "$3" <<< "$versions"; then baseline=$3; fi
+                    else
+                        while read -r version; do
+                            if [[ "$version" =~ ^0\.1\.0~beta[0-9]+$ ]] &&
+                                dpkg --compare-versions "$version" ge "$1" &&
+                                dpkg --compare-versions "$version" lt "$2" &&
+                                dpkg --compare-versions "$version" gt "$baseline"; then
+                                baseline=$version
+                            fi
+                        done <<< "$versions"
+                    fi
+                    if [[ -z "$baseline" ]]; then
+                        printf 'No compatible released version remains in the Test APT index.\n' >&2
+                        exit 42
+                    fi
+                    apt-get download "twt-deploy=$baseline"
+                    mv twt-deploy_*.deb baseline.deb
+                    apt-get install -y --no-install-recommends ./baseline.deb \
+                        "twt-deploy-archive-keyring=$baseline" "twt-deploy-ansible=$baseline"
+                    rm -- "$source_list"
+                fi
                 for package in twt-deploy twt-deploy-archive-keyring twt-deploy-ansible; do
                     test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package")" = "installed $baseline"
                 done
@@ -149,6 +230,20 @@ case "$variant" in
             fi
             systemctl is-failed --quiet "$unit"
 APT_LEGACY
+        }
+        status=0
+        configure_previous_apt || status=$?
+        if [[ "$status" == 42 ]]; then
+            baseline=${expected_baseline:-$earliest}
+            if [[ -z "$expected_baseline" ]] &&
+                dpkg --compare-versions "$PXE_TEST_APT_VERSION" gt '0.1.0~beta75'; then
+                baseline=0.1.0~beta75
+            fi
+            stage_archived_apt_baseline "$baseline"
+            configure_previous_apt
+        elif [[ "$status" != 0 ]]; then
+            exit "$status"
+        fi
         if [[ -f "$work/test-archive.gpg" ]]; then
             previous=$(docker exec "$name" dpkg-query -W -f='${Version}' twt-deploy)
         fi
@@ -237,7 +332,6 @@ if [ "$variant" = apt ]; then
             # The package refuses to stop a worker that still has a subprocess.
             settled=0
             for _ in {1..120}; do
-                # The worker may hold a brief SQLite lock while it starts.
                 busy=$(sqlite3 -readonly -cmd '.timeout 5000' /var/lib/pxe-tools/pxe-tools.sqlite \
                     "SELECT EXISTS(SELECT 1 FROM init_jobs WHERE status IN ('pending','running'));")
                 worker=$(systemctl show -p MainPID --value pxe-tools-worker.service)

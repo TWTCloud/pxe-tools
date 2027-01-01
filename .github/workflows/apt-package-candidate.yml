@@ -162,6 +162,9 @@ jobs:
 
   exercise:
     needs: core
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -193,6 +196,8 @@ jobs:
           name: pxe-apt-module
           path: ${{ runner.temp }}/module
       - name: Exercise the native Rust package
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash packaging/ci/verify-clean-checkout.sh "$SOURCE"

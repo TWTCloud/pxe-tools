@@ -3,8 +3,8 @@ set -eu
 
 if [ "$1" != --notify ]; then
     mkdir -p "$1/multi-user.target.wants"
-    cat > "$1/pxe-first-boot.service" <<'UNIT'
-[Unit]
+    # Le here-document échoue au démarrage sous systemd 239 sur AlmaLinux 8.
+    printf '%s\n' '[Unit]
 Description=Signaler le premier démarrage à TWT Deploy
 After=network-online.target ssh.service
 Wants=network-online.target ssh.service
@@ -13,8 +13,7 @@ ConditionPathExists=/etc/systemd/system-generators/pxe-first-boot
 [Service]
 Type=oneshot
 ExecStart=/etc/systemd/system-generators/pxe-first-boot --notify
-TimeoutStartSec=190
-UNIT
+TimeoutStartSec=190' > "$1/pxe-first-boot.service"
     ln -sf ../pxe-first-boot.service "$1/multi-user.target.wants/pxe-first-boot.service"
     exit 0
 fi
