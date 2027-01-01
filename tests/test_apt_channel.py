@@ -324,7 +324,9 @@ class SnapshotRecovery(unittest.TestCase):
         with patch.object(channel, 'public_release', return_value=release), \
                 patch.object(publication, 'archive_assets', return_value=[latest, oldest]):
             publication.check_renewal()
-            latest['size'] = publication.ARCHIVE_LIMIT + 1
+            latest['size'] = 1024 ** 3 + 1
+            publication.check_renewal()
+            latest['size'] = 1900 * 1024 ** 2 + 1
             with self.assertRaisesRegex(ValueError, 'exceeds its budget'):
                 publication.check_renewal()
 

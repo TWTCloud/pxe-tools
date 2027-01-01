@@ -363,7 +363,10 @@ class TestSnapshot(unittest.TestCase):
             suite = relative.split('/')[1]
             return (published[suite] / relative).read_bytes()
 
-        def download(asset, destination):
+        def download(asset, destination, *, limit=publication.STABLE_ARCHIVE_LIMIT):
+            expected = (publication.TEST_ARCHIVE_LIMIT if asset['suite'] == 'test'
+                        else publication.STABLE_ARCHIVE_LIMIT)
+            self.assertEqual(limit, expected)
             return shutil.copytree(published[asset['suite']], destination / 'snapshot')
 
         digest = channel.file_hash(test / snapshot.DIST / 'InRelease')

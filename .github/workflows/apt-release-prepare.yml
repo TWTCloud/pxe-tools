@@ -279,7 +279,7 @@ jobs:
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/snapshot-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tar.gz"
-          tar -C "$RUNNER_TEMP/candidate" -czf "$archive" snapshot
+          python3 packaging/ci/apt_stable_channel.py pack "$RUNNER_TEMP/candidate/snapshot" "$archive"
           tag=$(cat packaging/ci/snapshot-release-tag.txt)
           [[ "$tag" =~ ^apt-snapshots(-[a-z0-9]+)*$ ]]
           gh release upload "$tag" "$archive" --repo "$GITHUB_REPOSITORY"
