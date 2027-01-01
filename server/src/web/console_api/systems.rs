@@ -13,7 +13,7 @@ use super::{
     error, method_not_allowed, not_found,
 };
 use crate::{
-    catalog::proxmox,
+    catalog::proxmox::{self, Product},
     connect, deployment_model,
     images::{self, BlockReason, Change, Changed},
     imported_media::{self, MediaKey},
@@ -39,6 +39,12 @@ const CHOICES: usize = 200;
 #[serde(deny_unknown_fields)]
 pub(in crate::web) struct Enabled {
     enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::web) struct Confirmed {
+    confirmed: bool,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +92,7 @@ pub(in crate::web) enum Route {
     Usages(i64),
     Enable(i64, Option<Enabled>),
     Download(i64, Option<Nothing>),
+    CancelDownload(i64, Option<Confirmed>),
     Delete(i64),
     Catalog,
     Select(Option<Selection>),
@@ -113,8 +120,9 @@ impl Route {
         let (expected, route) = match segments[..] {
             ["systems"] => (Method::GET, Self::List),
             ["systems", id, "usages"] => (Method::GET, Self::Usages(image(id)?)),
-            ["systems", id, "download"] => {
-                (Method::POST, Self::Download(image(id)?, read(body)))
+            ["systems", id, "download"] => (Method::POST, Self::Download(image(id)?, read(body))),
+            ["systems", id, "download", "cancel"] => {
+                (Method::POST, Self::CancelDownload(image(id)?, read(body)))
             }
             ["systems", id] if *method == Method::DELETE => {
                 (Method::DELETE, Self::Delete(image(id)?))
@@ -166,6 +174,13 @@ impl Route {
             Self::Catalog => catalog(db, proxmox_profile),
             Self::Enable(id, Some(body)) => change(path, *id, Change::Enable(Some(body.enabled))),
             Self::Download(id, Some(_)) => change(path, *id, Change::Download),
+            Self::CancelDownload(id, Some(body)) if body.confirmed => cancel_download(path, *id),
+            Self::CancelDownload(_, _) => Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "confirmation_required",
+                "Confirmez l’annulation du téléchargement.",
+                Some("confirmed"),
+            )),
             Self::Delete(id) => change(path, *id, Change::Delete),
             Self::Refresh(Some(_)) => write(path, |db| {
                 pages::refresh_catalog(db)?;
@@ -304,6 +319,44 @@ fn change(path: &Path, id: i64, requested: Change) -> Result<Reply, ErrorBox> {
     })
 }
 
+fn cancel_download(path: &Path, id: i64) -> Result<Reply, ErrorBox> {
+    write(path, |db| {
+        let updated = db.execute(
+            "UPDATE os_images SET status=CASE
+                WHEN status='downloading' THEN 'cancelling'
+                WHEN downloaded_at IS NOT NULL THEN 'downloaded' ELSE 'cancelled' END,
+             message=NULL, error_msg=NULL, updated_at=CURRENT_TIMESTAMP,
+             progress_percent=CASE WHEN status='pending' AND downloaded_at IS NOT NULL THEN 100 ELSE 0 END
+             WHERE id=?1 AND enabled=1 AND status IN ('pending','downloading')",
+            [id],
+        )?;
+        if updated == 1 {
+            return Ok(accepted());
+        }
+        let status: Option<String> = db
+            .query_row("SELECT status FROM os_images WHERE id=?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(match status.as_deref() {
+            None => not_found(),
+            Some("cancelling") => accepted(),
+            Some("finalizing") => error(
+                StatusCode::CONFLICT,
+                "download_finalizing",
+                "La préparation finale a commencé. Attendez la fin du téléchargement.",
+                None,
+            ),
+            _ => error(
+                StatusCode::CONFLICT,
+                "no_download_to_cancel",
+                "Aucun téléchargement de cette image n’est en attente ou en cours.",
+                None,
+            ),
+        })
+    })
+}
+
 fn automatic(db: &Connection, body: &Automatic) -> Result<Reply, ErrorBox> {
     let enabled = if body.enabled {
         "catalog_auto_refresh_enabled=on&"
@@ -337,12 +390,15 @@ fn select(path: &Path, choices: &[String], profile: Option<&str>) -> Result<Repl
     let mut images = Vec::new();
     let mut proxmox = BTreeSet::new();
     for choice in choices.iter().take(CHOICES + 1) {
-        match (choice.strip_prefix("proxmox:"), device_id(choice)) {
-            (Some(release), _) => {
-                proxmox.insert(release.to_owned());
-            }
-            (None, Some(id)) => images.push(id),
-            (None, None) => return Ok(unavailable()),
+        let release = choice.split_once(':').and_then(|(family, release)| {
+            Some((Product::from_family(family)?, release.to_owned()))
+        });
+        if let Some(release) = release {
+            proxmox.insert(release);
+        } else if let Some(id) = device_id(choice) {
+            images.push(id);
+        } else {
+            return Ok(unavailable());
         }
     }
     if choices.is_empty() || choices.len() > CHOICES {
@@ -373,7 +429,7 @@ fn select(path: &Path, choices: &[String], profile: Option<&str>) -> Result<Repl
             return Ok(error(
                 StatusCode::CONFLICT,
                 "proxmox_unavailable",
-                "Une ISO Proxmox VE de la sélection est indisponible ou incompatible. Revenez au catalogue pour choisir une ISO disponible.",
+                "Une ISO Proxmox de la sélection est indisponible ou incompatible. Revenez au catalogue pour choisir une ISO disponible.",
                 None,
             ));
         }
@@ -409,7 +465,7 @@ fn import(path: &Path, body: &Media) -> Result<Reply, ErrorBox> {
             ));
         }
     }
-    if request.kind == "proxmox" || !request.valid() {
+    if Product::from_family(&request.kind).is_some() || !request.valid() {
         return Ok(error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_media",
@@ -504,7 +560,7 @@ fn list(db: &Connection, account: &Account, root: &Path) -> Result<Reply, ErrorB
     let active = images.iter().any(|image| {
         matches!(
             image["state"].as_str(),
-            Some("pending" | "downloading" | "stalled" | "deleting")
+            Some("pending" | "downloading" | "stalled" | "finalizing" | "cancelling" | "deleting")
         )
     }) || preparations
         .iter()
@@ -536,8 +592,9 @@ fn imported_value(
         Value::Null
     };
     let family = match &item.key {
-        MediaKey::Proxmox { .. } => "proxmox",
+        MediaKey::Proxmox { product, .. } => product.family(),
         MediaKey::Rhel(_) => "rhel",
+        MediaKey::Sles(_) => "sles",
         _ => "windows",
     };
     Ok(json!({
@@ -581,7 +638,7 @@ fn managed(db: &Connection, can_edit: bool) -> Result<Vec<Value>, ErrorBox> {
                            AND status IN ('pending','running')),
                     extract_method, progress_percent, size_bytes, downloaded_at, updated_at, error_msg
              FROM os_images
-             ORDER BY status IN ('pending','downloading','failed','error') DESC,
+             ORDER BY status IN ('pending','downloading','finalizing','cancelling','failed','error') DESC,
                       distro, major DESC, version_full DESC, arch, id LIMIT 500",
         )?
         .query_map([], |row| {
@@ -616,13 +673,19 @@ fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> 
         _ if stalled => "stalled",
         "pending" if row.enabled => "pending",
         "downloading" => "downloading",
+        "finalizing" => "finalizing",
+        "cancelling" => "cancelling",
+        "cancelled" => "cancelled",
         "downloaded" if missing => "missing",
         "downloaded" if row.enabled => "ready",
         "downloaded" | "pending" => "disabled",
         "failed" | "error" => "failed",
         _ => "unavailable",
     };
-    let busy = matches!(state, "pending" | "downloading" | "deleting");
+    let busy = matches!(
+        state,
+        "pending" | "downloading" | "finalizing" | "cancelling" | "deleting"
+    );
     let actions = if can_edit && !busy {
         let rescue = row.distro == "debian"
             && row.enabled
@@ -659,6 +722,7 @@ fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> 
         "arch": row.arch,
         "state": state,
         "enabled": row.enabled,
+        "can_cancel_download": can_edit && row.enabled && matches!(state, "pending" | "downloading" | "stalled"),
         "progress": matches!(state, "downloading" | "stalled").then(|| row.progress.clamp(0, 100)),
         "error": match state {
             "stalled" => Some(pages::stall_message()),
@@ -676,10 +740,12 @@ fn system(db: &Connection, can_edit: bool, row: Row) -> Result<Value, ErrorBox> 
 fn preparations(db: &Connection) -> Result<Vec<Value>, ErrorBox> {
     let jobs = db
         .prepare(
-            "SELECT id, job_type, status, message, progress_percent FROM init_jobs
-             WHERE job_type IN (?1,?2) AND (status IN ('pending','running')
-                OR (status='failed' AND id=(SELECT MAX(id) FROM init_jobs WHERE job_type=?1)))
-             ORDER BY id DESC",
+            "SELECT j.id, j.job_type, j.status, j.message, j.progress_percent,
+                    COALESCE(json_extract(s.value, '$.kind')='sles',0)
+             FROM init_jobs j LEFT JOIN settings s ON s.key='media_import_request_' || j.id AND json_valid(s.value)
+             WHERE j.job_type IN (?1,?2) AND (j.status IN ('pending','running')
+                OR (j.status='failed' AND j.id=(SELECT MAX(id) FROM init_jobs WHERE job_type=?1)))
+             ORDER BY j.id DESC",
         )?
         .query_map([media::JOB, media::REDHAT_JOB], |row| {
             Ok((
@@ -688,19 +754,20 @@ fn preparations(db: &Connection) -> Result<Vec<Value>, ErrorBox> {
                 row.get::<_, String>(2)?,
                 row.get::<_, Option<String>>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, bool>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut preparations = Vec::new();
-    for (id, kind, status, message, phase) in jobs {
+    for (id, kind, status, message, phase, sles) in jobs {
         let windows = media::WindowsJob::load(db, id)?;
-        // Seul un média Windows garde son échec à l’écran.
-        if status == "failed" && windows.is_none() {
+        if status == "failed" && windows.is_none() && !sles {
             continue;
         }
         let title = match &windows {
             Some(windows) => windows.title(),
             None if kind == media::REDHAT_JOB => "Média Red Hat",
+            None if sles => "Média SUSE Linux Enterprise Server",
             None => "Média d’installation",
         };
         let transfer = windows
@@ -824,7 +891,7 @@ fn media_usages(
     let models = if models {
         let mut query = db.prepare(
             "SELECT id,name,distro,COALESCE(version_full,'') FROM presets
-             WHERE distro IN ('proxmox','rhel','windows') ORDER BY name,id",
+             WHERE distro IN ('proxmox','proxmox-backup','rhel','sles','windows') ORDER BY name,id",
         )?;
         let rows = query.query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
@@ -833,8 +900,11 @@ fn media_usages(
         for row in rows {
             let (id, name, family, version) = row?;
             let used = match key {
-                MediaKey::Proxmox { .. } => family == "proxmox" && item.version.as_deref() == Some(&version),
+                MediaKey::Proxmox { product, .. } => {
+                    family == product.family() && item.version.as_deref() == Some(&version)
+                }
                 MediaKey::Rhel(_) => family == "rhel" && item.version.as_deref() == Some(&version),
+                MediaKey::Sles(_) => family == "sles" && item.version.as_deref() == Some(&version),
                 _ => family == "windows" && MediaKey::of_edition(&version).as_ref() == Some(key),
             };
             if used {
@@ -864,14 +934,18 @@ fn media_usages(
     )?)
 }
 
-const FAMILIES: [(&str, &str); 7] = [
+const FAMILIES: [(&str, &str); 11] = [
     ("debian", "Debian"),
     ("ubuntu", "Ubuntu Server"),
     ("proxmox", "Proxmox VE"),
+    ("proxmox-backup", "Proxmox Backup Server"),
     ("centos", "CentOS Stream"),
     ("fedora", "Fedora Server"),
     ("almalinux", "AlmaLinux"),
     ("rocky", "Rocky Linux"),
+    ("oracle", "Oracle Linux"),
+    ("opensuse", "openSUSE Leap"),
+    ("xcp-ng", "XCP-ng"),
 ];
 
 fn catalog(db: &Connection, profile: Option<&str>) -> Result<Reply, ErrorBox> {
@@ -903,6 +977,11 @@ fn catalog(db: &Connection, profile: Option<&str>) -> Result<Reply, ErrorBox> {
         StatusCode::OK,
         json!({
             "families": families,
+            "sles_import": { "versions": [crate::catalog::suse::SLES], "arches": ["amd64", "arm64"] },
+            "rhel_import": {
+                "versions": media::RHEL_DVD_MAJORS,
+                "arches": ["amd64", "arm64"],
+            },
             "refresh": {
                 "running": matches!(refresh.as_deref(), Some("pending" | "running")),
                 "failed": refresh.as_deref() == Some("failed"),

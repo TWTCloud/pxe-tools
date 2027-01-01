@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use crate::{catalog::proxmox, connect, instance_secrets, setting};
+use crate::{
+    catalog::proxmox::{self, Product},
+    connect, instance_secrets, setting,
+};
 use hyper::Uri;
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -32,7 +35,10 @@ impl RhelDvd {
     }
 }
 
-// DVD checksums and advertised sizes from the Red Hat Developer release catalogue.
+pub(crate) const RHEL_DVD_MAJORS: [&str; 2] = ["9", "10"];
+
+// DVD checksums and advertised sizes from Red Hat. Only DVDs with a known
+// checksum are offered for download by token.
 pub(crate) static RHEL_DVDS: [RhelDvd; 4] = [
     RhelDvd {
         version: "9.9",
@@ -67,6 +73,7 @@ pub(crate) fn rhel_dvd(key: &str) -> Option<&'static RhelDvd> {
         .find(|dvd| dvd.version == version && dvd.arch == arch)
 }
 
+// Shared by imported RHEL DVDs of both majors to preserve existing media URLs.
 pub const RHEL_PREFIX: &str = "/pxe/rhel9/";
 const WINDOWS_ISO_HOSTS: &[&str] = &[
     "software.download.prss.microsoft.com",
@@ -434,13 +441,12 @@ impl Import {
         {
             return false;
         }
-        if self.kind == "proxmox" {
+        if let Some(product) = Product::from_family(&self.kind) {
             let mut parts = self.profile.split(':');
             let version = self.proxmox_version.as_deref().unwrap_or(proxmox::LEGACY_VERSION);
             return !self.remote
                 && self.redhat_token.is_none()
-                && matches!(self.source.as_str(), "amd64" | "arm64")
-                && proxmox::version(version).is_some()
+                && product.supports(version, &self.source)
                 && digest(&self.sha256)
                 && parts
                     .next()
@@ -470,13 +476,16 @@ impl Import {
         let computed_digest = self.sha256.is_empty()
             && (self.kind == "rhel9"
                 || self.kind == "windows-iso" && self.remote && evaluation_link(&self.source));
+        if self.kind == "sles" && (self.remote || !self.confirmed) {
+            return false;
+        }
         let vouched = self.kind != "rhel9"
             || self.confirmed
             || computed_digest
             || RHEL_DVDS.iter().any(|dvd| dvd.sha256 == self.sha256);
         matches!(
             self.kind.as_str(),
-            "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe"
+            "sles" | "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe"
         ) && (digest(&self.sha256) || computed_digest)
             && vouched
             && (if self.kind == "winpe" {
@@ -557,6 +566,7 @@ pub(crate) fn enqueue_in(tx: &Transaction<'_>, mut request: Import) -> Result<i6
 
 pub(crate) fn proxmox_job_states(
     db: &Connection,
+    product: Product,
 ) -> rusqlite::Result<HashMap<(String, String), String>> {
     let mut statement = db.prepare(
         "WITH media_jobs AS (
@@ -567,17 +577,18 @@ pub(crate) fn proxmox_job_states(
          SELECT COALESCE(json_extract(request, '$.proxmox_version'), ?2),
                 json_extract(request, '$.source'), status
          FROM media_jobs
-         WHERE json_extract(request, '$.kind') = 'proxmox'
+         WHERE json_extract(request, '$.kind') = ?3
            AND json_extract(request, '$.source') IN ('amd64', 'arm64')
            AND COALESCE(json_type(request, '$.proxmox_version'), 'null') IN ('text', 'null')
          ORDER BY status IN ('pending', 'running') DESC, id DESC",
     )?;
-    let mut jobs = statement.query(params![JOB, proxmox::LEGACY_VERSION])?;
+    let mut jobs = statement.query(params![JOB, proxmox::LEGACY_VERSION, product.family()])?;
     let mut states = HashMap::new();
     while let Some(job) = jobs.next()? {
         let version: String = job.get(0)?;
-        if proxmox::version(&version).is_some() {
-            states.entry((version, job.get(1)?)).or_insert(job.get(2)?);
+        let arch: String = job.get(1)?;
+        if product.supports(&version, &arch) {
+            states.entry((version, arch)).or_insert(job.get(2)?);
         }
     }
     Ok(states)
@@ -875,9 +886,11 @@ fn preparation_output(
             .and_then(|value| value.parse().ok())
         {
             let message = match request.kind.as_str() {
-                "proxmox" => proxmox_progress(pct),
+                "proxmox" => proxmox_progress(pct, Product::Ve),
+                "proxmox-backup" => proxmox_progress(pct, Product::Backup),
                 kind if windows_kind(kind) => windows_progress(kind, pct),
                 "rhel9" if redhat => redhat_progress(pct),
+                "sles" => Some("Vérification et préparation de l’ISO Agama"),
                 _ => None,
             };
             if let Some(message) = message {
@@ -906,10 +919,12 @@ fn redhat_progress(percent: u8) -> Option<&'static str> {
     })
 }
 
-fn proxmox_progress(percent: u8) -> Option<&'static str> {
+fn proxmox_progress(percent: u8, product: Product) -> Option<&'static str> {
     Some(match percent {
+        15..=80 if product == Product::Backup => "Téléchargement de l’ISO Proxmox Backup Server",
         15..=80 => "Téléchargement de l’ISO Proxmox VE",
         85 => "Vérification de l’empreinte SHA-256 de l’ISO",
+        88 if product == Product::Backup => "Téléchargement et vérification de l’assistant Proxmox",
         88 => "Téléchargement et vérification de l’assistant Proxmox VE",
         90 => "Préparation de l’ISO et des fichiers de démarrage PXE",
         95 => "Enregistrement du média dans le stockage PXE",
@@ -1076,7 +1091,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(
-            proxmox_job_states(&db).unwrap(),
+            proxmox_job_states(&db, Product::Ve).unwrap(),
             HashMap::from([
                 (("9.3-1".into(), "amd64".into()), "running".into()),
                 (

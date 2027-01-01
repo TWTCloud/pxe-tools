@@ -221,7 +221,7 @@ class Appliance(unittest.TestCase):
         with self.appliance(), patch.multiple(
                 worker, is_ansible_enabled=lambda: True, update_install=update_install,
                 append_install_log=lambda _id, line: log.append(line), update_machine_status=lambda *_: None,
-                send_install_checkpoint=lambda _job, code, *_, **__: self.checkpoints.append(code),
+                send_install_checkpoint=lambda _job, code, payload=None, **__: self.checkpoints.append((code, payload)),
                 _log_machine_event=lambda *event: self.events.append(event),
                 wait_for_os_first_boot=first_boot):
             worker.run_playbook(job)
@@ -361,7 +361,7 @@ class Redeploy(Appliance):
         self.assertEqual(updated, {'ansible_status': 'failed'}, log)
         self.assertFalse(self.record.exists(), 'ansible-playbook ran')
         self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
-        self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
+        self.assertEqual([code for code, _ in self.checkpoints], ['ansible_started', 'ansible_finished'])
 
     def test_an_approval_changed_during_the_first_boot_wait_stops_the_installation(self):
         for label, change in (
@@ -383,7 +383,7 @@ class Redeploy(Appliance):
                 self.assertIn('refusé avant lancement', log)
                 self.assertFalse(self.record.exists(), 'ansible-playbook ran')
                 self.assertFalse(self.vault_opened, 'a refusal must not consume the Vault password')
-                self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
+                self.assertEqual([code for code, _ in self.checkpoints], ['ansible_started', 'ansible_finished'])
 
     def test_a_stuck_playbook_is_stopped_with_everything_it_started(self):
         self.executable.write_text(STUCK.format(python=sys.executable, record=str(self.record)))
@@ -395,14 +395,16 @@ class Redeploy(Appliance):
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual(updated, {'ansible_status': 'failed'}, log)
         self.assertIn('FIRST TASK\nUNFINISHED LINE, STOPPED POLITELY', log)
-        self.assertIn(worker.PLAYBOOK_TIMED_OUT, log)
         self.assertNotIn('exit code', log)
-        self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
+        self.assertEqual([code for code, _ in self.checkpoints], ['ansible_started', 'ansible_finished'])
         (machine, action, _level, message), = self.events
         self.assertEqual((machine, action), (5, 7))
-        self.assertIn(worker.PLAYBOOK_TIMED_OUT, message)
-        # Only the server side is stopped: the message must not let the reader believe otherwise.
-        self.assertIn('une commande déjà lancée sur la machine peut encore s’y terminer', message)
+        for shown in (log, message, self.checkpoints[-1][1]['error']):
+            self.assertIn('le serveur TWT Deploy a arrêté le playbook après 30 minutes', shown)
+            self.assertIn('Une commande déjà lancée sur « target » peut encore être en cours.', shown)
+            self.assertIn('Consultez le journal Ansible', shown)
+            self.assertIn('Laissez toute mise à jour en cours se terminer.', shown)
+            self.assertIn('vérifiez sur cette machine que la tâche est terminée avant de relancer', shown)
 
     @unittest.skipUnless(sys.platform == 'linux', 'child subreaper and /proc are Linux')
     def test_a_stuck_playbook_is_stopped_in_other_sessions_too(self):
@@ -419,7 +421,7 @@ class Redeploy(Appliance):
         self.assertIsNone(stranger.poll())
         self.assertEqual(updated, {'ansible_status': 'failed'}, log)
         self.assertIn('ESCAPED TASK\n', log)
-        self.assertIn(worker.PLAYBOOK_TIMED_OUT, log)
+        self.assertIn('a arrêté le playbook après 30 minutes', log)
 
     def test_a_process_left_behind_does_not_hold_a_finished_playbook(self):
         self.executable.write_text(DETACHED.format(python=sys.executable))
@@ -439,9 +441,10 @@ class Redeploy(Appliance):
             fcntl.flock(record, fcntl.LOCK_EX)  # Granted once the child is gone too.
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual(done['status'], 'failed', done)
-        self.assertIn(worker.PLAYBOOK_TIMED_OUT, done['message'])
         self.assertIn('FIRST TASK\nUNFINISHED LINE, STOPPED POLITELY', done['log'])
-        self.assertIn(worker.PLAYBOOK_TIMED_OUT, done['log'])
+        for shown in (done['message'], done['log']):
+            self.assertIn('Une commande déjà lancée sur « target » peut encore être en cours.', shown)
+            self.assertIn('vérifiez sur cette machine que la tâche est terminée avant de relancer', shown)
 
     def test_ansible_receives_the_approved_object_written_again(self):
         expected = json.dumps(json.loads(DISGUISED))
@@ -607,7 +610,7 @@ class Redeploy(Appliance):
         self.assertEqual(sorted(os.listdir(touched)), [], log)
         self.assertEqual(updated, {'ansible_status': 'failed'}, log)
         self.assertIn('« web-servers »', log)
-        self.assertEqual(self.checkpoints, ['ansible_started', 'ansible_finished'])
+        self.assertEqual([code for code, _ in self.checkpoints], ['ansible_started', 'ansible_finished'])
 
 
 if __name__ == '__main__':

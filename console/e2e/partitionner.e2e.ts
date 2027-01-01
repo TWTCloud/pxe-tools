@@ -114,3 +114,57 @@ test("le réseau se règle carte par carte", async ({ page, serveur }) => {
   await expect(page.getByLabel("Préfixe").first()).toHaveValue("24");
   await sansDebordement(page);
 });
+
+test("Kickstart propose le partitionnement pris en charge puis demande l’accord pour les deux disques", async ({ page, serveur }) => {
+  const { id } = await preparer(serveur);
+  const api = `**/admin/api/devices/${id}`;
+  await page.route(`${api}/install-options`, async (route) => {
+    const response = await route.fetch();
+    const options = await response.json();
+    await route.fulfill({ response, json: {
+      ...options, linux: { ...options.linux, images: [{ id: "almalinux-10", family: "almalinux", version: "10" }], models: [] },
+    } });
+  });
+  const targets = [
+    { path: "/dev/nvme0n1", serial: "DEMO-01", size_mb: 512000 },
+    { path: "/dev/sda", serial: "DEMO-02", size_mb: 256000 },
+  ];
+  await page.route(`${api}/partition-review`, async (route) => {
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({ system: "almalinux", login: "admin" });
+    expect(body).not.toHaveProperty("password");
+    expect(body).not.toHaveProperty("wipe_disk_0");
+    const recipe = JSON.parse(body.partition_recipe);
+    expect(recipe.target_disks).toHaveLength(2);
+    expect(recipe.raid_arrays.map((r: { level: number }) => r.level)).toEqual([1, 1]);
+    await route.fulfill({ json: {
+      fingerprint: "verification-raid", version: "10", series: "almalinux", architecture: "amd64",
+      hostname: body.hostname, account: body.login, partitions: ["md0 · RAID 1", "md1 · RAID 1"],
+      targets, preserved: [], bootloader: "/dev/nvme0n1", erase: [], network: ["Automatique (DHCP)"],
+      network_notes: [], password_required: true, root_password_required: false, playbook: null, ansible_source: null,
+    } });
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ouvrir(page, `/appareils/${id}/installer`, TITRE);
+  await page.getByRole("button", { name: /^AlmaLinux 10/ }).click();
+  await page.getByRole("button", { name: "Partitionner à la main" }).click();
+  await expect(page.getByText("Effacer avant d’installer", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Ajouter une partition" }).first().click();
+  await page.getByRole("combobox", { name: "Usage" }).click();
+  await expect(page.getByRole("option", { name: "Fichiers (XFS)" })).toBeVisible();
+  await expect(page.getByRole("option", { name: /BIOS|btrfs/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Repartir d’un exemple" }).click();
+  await page.getByRole("menuitem", { name: "Deux disques en RAID 1 avec LVM" }).click();
+  await sansDebordement(page);
+  await page.getByRole("button", { name: "Continuer" }).click();
+  for (const libelle of ["Mot de passe", "Le même mot de passe"]) await saisirSecret(page, libelle, "phrase-de-demo");
+  await page.getByRole("button", { name: "Vérifier avant d’installer" }).click();
+  await expect(page.getByText("Ces disques seront entièrement effacés")).toBeVisible();
+  const lancer = page.getByRole("button", { name: "Effacer et installer" });
+  await expect(lancer).toBeDisabled();
+  await page.getByRole("checkbox", { name: /contenu de \/dev\/nvme0n1, \/dev\/sda sera perdu/ }).check();
+  await expect(lancer).toBeEnabled();
+  await sansDebordement(page);
+});

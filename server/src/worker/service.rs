@@ -11,13 +11,13 @@ use std::{
     error::Error,
     ffi::CString,
     fs::{self, OpenOptions},
-    io,
+    io::{self, Write},
     os::{
         fd::AsRawFd,
         unix::fs::{lchown, DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -161,16 +161,28 @@ pub(crate) fn run(config: &Path, helper: &Path) -> Result<(), ErrorBox> {
                     eprintln!("[worker] Le téléchargement #{image} a échoué : {error}");
                     open(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?.execute(
                         "UPDATE os_images SET status='failed',error_msg='Exécution du worker interrompue.',
-                         updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('pending','downloading')",
+                         updated_at=CURRENT_TIMESTAMP WHERE id=?1 AND status IN ('pending','downloading','finalizing')",
                         [image],
                     )?;
                 }
                 bootstrap::iso_share::refresh(&database)?;
                 return Ok(true);
             }
-            ansible::dispatch_installation(&db, &database, ansible_enabled, unlocked, |id| {
+            if ansible::dispatch_installation(&db, &database, ansible_enabled, unlocked, |id| {
                 worker.python("playbook", Some(&database), Some(id))
-            })
+            })? {
+                return Ok(true);
+            }
+            if ansible_enabled {
+                let mut writable = open(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                if let Some(id) = crate::applications::claim(&mut writable)? {
+                    if let Err(error) = worker.application(&database, id) {
+                        crate::applications::fail(&writable, id, &error.to_string())?;
+                    }
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })();
         match work {
             Ok(true) => continue,
@@ -499,7 +511,7 @@ impl Worker<'_> {
         Ok(())
     }
 
-    fn python(&self, step: &str, database: Option<&Path>, id: Option<i64>) -> Result<(), ErrorBox> {
+    fn python_command(&self, step: &str, database: Option<&Path>, id: Option<i64>) -> Command {
         let mut child = Command::new("/usr/bin/python3");
         child
             .arg(self.helper)
@@ -512,8 +524,27 @@ impl Worker<'_> {
         if let Some(id) = id {
             child.arg(id.to_string());
         }
-        if !child.status()?.success() {
+        child
+    }
+
+    fn python(&self, step: &str, database: Option<&Path>, id: Option<i64>) -> Result<(), ErrorBox> {
+        if !self.python_command(step, database, id).status()?.success() {
             return Err(format!("L’opération du worker {step} a échoué.").into());
+        }
+        Ok(())
+    }
+
+    fn application(&self, database: &Path, id: i64) -> Result<(), ErrorBox> {
+        use crate::applications::{bundle, ROOT};
+        let payload = serde_json::to_vec(&bundle(Path::new(ROOT))?)?;
+        let mut child = self
+            .python_command("application", Some(database), Some(id))
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let sent = child.stdin.take().expect("piped stdin").write_all(&payload);
+        let status = child.wait()?;
+        if sent.is_err() || !status.success() {
+            return Err("Exécution de l’application interrompue sur le contrôleur.".into());
         }
         Ok(())
     }

@@ -110,6 +110,7 @@ pub(in crate::web) fn launch(
         form.finish().as_bytes(),
         &bearer.account.username,
         bearer.account.allows(Permission::Ansible),
+        false,
     )? {
         Ok(id) => id,
         Err(refusal) => {

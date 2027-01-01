@@ -5,12 +5,16 @@ use super::{
     ROUTE,
 };
 use crate::{
+    catalog::proxmox::Product,
     connect, deployment_model,
     linux_install::{valid_email, Regional},
     preseed,
     web::{
         admin::escape,
-        devices::{linux::regional_fields, Draft, Refusal},
+        devices::{
+            linux::{regional_fields, SSH_KEYS_HINT},
+            Draft, Refusal,
+        },
         preset_ansible::{self, Choices},
         setup::redirect,
         ui::{page, ConsoleSection},
@@ -31,6 +35,7 @@ struct Model {
     hash: String,
     email: String,
     regional: Regional,
+    keys: String,
     role: String,
     vars: String,
 }
@@ -41,7 +46,7 @@ impl Model {
             .query_row(
                 "SELECT name,distro,COALESCE(version_full,''),admin_user_login,
                     COALESCE(admin_user_pwhash,''),advanced_config_json,
-                    COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,'')
+                    COALESCE(ansible_role,''),COALESCE(ansible_extra_vars,''),COALESCE(admin_user_pubkeys,'')
              FROM presets WHERE id=?1 AND variant=?2",
                 params![id, deployment_model::VARIANT],
                 |row| {
@@ -62,6 +67,7 @@ impl Model {
                         regional: Regional::saved(&advanced),
                         role: row.get(6)?,
                         vars: row.get(7)?,
+                        keys: row.get(8)?,
                     })
                 },
             )
@@ -136,16 +142,16 @@ pub(super) fn form(
         html.push_str(r#"">"#);
         draft.problem(&mut html, "version");
         html.push_str(r#"<small>Vous pourrez choisir le média prêt sur la fiche de la cible.</small></div>"#);
-        if system == "proxmox" {
+        if Product::from_family(system).is_some() {
             write!(
                 html,
-                r#"<div class="field"><label for="preset-email">Adresse e-mail Proxmox VE</label><input id="preset-email" name="email" type="email" maxlength="254" required{} value=""#,
+                r#"<div class="field"><label for="preset-email">Adresse e-mail Proxmox</label><input id="preset-email" name="email" type="email" maxlength="254" required{} value=""#,
                 draft.attributes("email", "")
             )?;
             escape(&mut html, draft.value("email", saved(|model| &model.email)));
             html.push_str(r#"">"#);
             draft.problem(&mut html, "email");
-            html.push_str(r#"<small>Proxmox VE utilise le compte root. Le nom DNS complet se renseigne pour chaque cible.</small></div>"#);
+            html.push_str(r#"<small>Proxmox utilise le compte root. Le nom DNS complet se renseigne pour chaque cible.</small></div>"#);
         } else {
             write!(
                 html,
@@ -160,6 +166,28 @@ pub(super) fn form(
         if deployment_model::kickstart(system) {
             let regional = model.as_ref().map_or_else(Regional::proposed, |model| model.regional.clone());
             regional_fields(&mut html, draft, &regional)?;
+            write!(
+                html,
+                r#"<div class="field"><label for="preset-pubkeys">Clés SSH publiques</label>
+<textarea id="preset-pubkeys" name="admin_user_pubkeys" rows="3" maxlength="8192" spellcheck="false"{}>"#,
+                draft.attributes("admin_user_pubkeys", "")
+            )?;
+            escape(
+                &mut html,
+                draft.value("admin_user_pubkeys", saved(|model| &model.keys)),
+            );
+            html.push_str("</textarea>");
+            draft.problem(&mut html, "admin_user_pubkeys");
+            html.push_str("<small>Une clé par ligne.</small></div>");
+            if ansible {
+                preset_ansible::model(
+                    db,
+                    &mut html,
+                    draft.value("ansible_role", saved(|model| &model.role)),
+                    draft.value("ansible_extra_vars", saved(|model| &model.vars)),
+                )?;
+                draft.problem(&mut html, "ansible_role");
+            }
         }
         let required = if id.is_none() { " required" } else { "" };
         write!(
@@ -223,6 +251,7 @@ pub(in crate::web) struct Native<'a> {
     pub(in crate::web) email: &'a str,
     pub(in crate::web) role: Option<&'a str>,
     pub(in crate::web) extra: Option<&'a str>,
+    pub(in crate::web) keys: Option<&'a str>,
     /// Absent : les réglages enregistrés restent.
     pub(in crate::web) regional: Option<Regional>,
 }
@@ -244,8 +273,13 @@ pub(super) fn save(
         !matches!(
             key.as_ref(),
             "system" | "name" | "version" | "login" | "password" | "confirm" | "email"
-        ) && !(system == "windows" && matches!(key.as_ref(), "ansible_role" | "ansible_extra_vars"))
-            && !(deployment_model::kickstart(system) && matches!(key.as_ref(), "locale" | "keymap" | "zone"))
+        ) && !((system == "windows" || deployment_model::kickstart(system))
+            && matches!(key.as_ref(), "ansible_role" | "ansible_extra_vars"))
+            && !(deployment_model::kickstart(system)
+                && matches!(
+                    key.as_ref(),
+                    "locale" | "keymap" | "zone" | "admin_user_pubkeys"
+                ))
     }) || deployment_model::system(system).is_none()
         || system == "debian"
         || (system == "windows"
@@ -263,6 +297,7 @@ pub(super) fn save(
         email: field("email"),
         role: fields.get("ansible_role").map(|value| value.as_ref()),
         extra: fields.get("ansible_extra_vars").map(|value| value.as_ref()),
+        keys: fields.get("admin_user_pubkeys").map(|value| value.as_ref()),
         regional: Some(Regional {
             locale: field("locale").into(),
             keymap: field("keymap").into(),
@@ -299,9 +334,22 @@ pub(in crate::web) fn store(
     if (role.is_some() || extra.is_some()) && !ansible {
         return Ok(Err(forbidden("La configuration Ansible requiert le droit d’exécuter Ansible")));
     }
-    if system != "windows" && (role.is_some() || extra.is_some()) {
-        return Ok(Err(Refusal::invalid("ansible_role", "Un playbook Ansible ne s’applique qu’à une édition Windows Server.")));
+    let kickstart = deployment_model::kickstart(system);
+    if system != "windows" && !kickstart && (role.is_some() || extra.is_some()) {
+        return Ok(Err(Refusal::invalid(
+            "ansible_role",
+            "Cet installateur ne reçoit pas de playbook Ansible.",
+        )));
     }
+    if input
+        .keys
+        .is_some_and(|keys| !kickstart || !super::valid_model_field("admin_user_pubkeys", keys))
+    {
+        return Ok(Err(Refusal::invalid("admin_user_pubkeys", SSH_KEYS_HINT)));
+    }
+    let keys = input
+        .keys
+        .map(|keys| preseed::public_keys(keys).collect::<Vec<_>>().join("\n"));
     let name = input.name.trim();
     let version = input.version.trim();
     let password = input.password;
@@ -327,11 +375,8 @@ pub(in crate::web) fn store(
     if id.is_some() && current.as_ref().is_none_or(|model| model.system != system) {
         return Ok(Err(unknown_model()));
     }
-    let login = if system == "proxmox" {
-        "root"
-    } else {
-        input.login.trim()
-    };
+    let proxmox = Product::from_family(system).is_some();
+    let login = if proxmox { "root" } else { input.login.trim() };
     let hash = if password.is_empty() {
         current
             .as_ref()
@@ -346,7 +391,7 @@ pub(in crate::web) fn store(
         .clone()
         .or_else(|| current.as_ref().map(|model| model.regional.clone()))
         .unwrap_or_default();
-    let advanced = if system == "proxmox" {
+    let advanced = if proxmox {
         json!({"deployment":{"proxmox_email":email}})
     } else {
         regional.advanced()
@@ -361,20 +406,11 @@ pub(in crate::web) fn store(
         if role.is_some_and(|role| !role.is_empty()) && !editions(root).server(version) {
             return Ok(Err(Refusal::invalid("ansible_role", "Un playbook Ansible ne s’applique qu’à une édition Windows Server.")));
         }
-        let previous = |field: fn(&Model) -> &str| current.as_ref().map(field).unwrap_or_default().trim().to_owned();
-        if let Some(role) = role.filter(|role| *role != previous(|model| &model.role)) {
-            if !Choices::read(&tx)?.allows(role) {
-                return Ok(Err(Refusal::invalid("ansible_role", "Ce playbook ne figure pas dans le profil validé.")));
-            }
-        }
-        if extra.is_some_and(|extra| extra != previous(|model| &model.vars) && preset_ansible::extra_json(extra).is_none()) {
-            return Ok(Err(Refusal::invalid("ansible_role", "Les variables Ansible doivent former un objet JSON.")));
-        }
     } else if !deployment_model::valid(system, login, &hash, version, &advanced) {
         let refusal = if !deployment_model::valid(system, login, &hash, "", &advanced) {
-            if system == "proxmox" && !valid_email(email) {
+            if proxmox && !valid_email(email) {
                 Refusal::invalid("email", "Indiquez une adresse e-mail valide, par exemple admin@example.test.")
-            } else if system != "proxmox" && !preseed::technical_account(login) {
+            } else if !proxmox && !preseed::technical_account(login) {
                 Refusal::invalid("login", ACCOUNT_RULE)
             } else {
                 Refusal::invalid("password", "Indiquez le mot de passe du compte installé, de 12 à 128 caractères.")
@@ -383,6 +419,30 @@ pub(in crate::web) fn store(
             Refusal::invalid("version", "Indiquez des chiffres séparés par des points ou des tirets, par exemple 24.04, ou laissez le champ vide.")
         };
         return Ok(Err(refusal));
+    }
+    let previous = |field: fn(&Model) -> &str| {
+        current
+            .as_ref()
+            .map(field)
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    };
+    if let Some(role) = role.filter(|role| *role != previous(|model| &model.role)) {
+        if !Choices::read(&tx)?.allows(role) {
+            return Ok(Err(Refusal::invalid(
+                "ansible_role",
+                "Ce playbook ne figure pas dans le profil validé.",
+            )));
+        }
+    }
+    if extra.is_some_and(|extra| {
+        extra != previous(|model| &model.vars) && preset_ansible::extra_json(extra).is_none()
+    }) {
+        return Ok(Err(Refusal::invalid(
+            "ansible_role",
+            "Les variables Ansible doivent former un objet JSON.",
+        )));
     }
     let collision: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM presets WHERE name=?1 AND id IS NOT ?2)",
@@ -400,8 +460,9 @@ pub(in crate::web) fn store(
                     admin_user_pwhash=NULLIF(?5,''),advanced_config_json=?6,
                     ansible_role=CASE WHEN ?7 IS NULL THEN ansible_role ELSE NULLIF(?7,'') END,
                     ansible_extra_vars=CASE WHEN ?8 IS NULL THEN ansible_extra_vars ELSE NULLIF(?8,'') END,
+                    admin_user_pubkeys=CASE WHEN ?9 IS NULL THEN admin_user_pubkeys ELSE NULLIF(?9,'') END,
                     updated_at=CURRENT_TIMESTAMP WHERE id=?1",
-            params![id, name, version, login, hash, advanced, role, extra_vars],
+            params![id, name, version, login, hash, advanced, role, extra_vars, keys],
         )?;
         if let Some(old) = current.filter(|old| old.name != name) {
             if repository_configured(&tx)? {
@@ -412,9 +473,9 @@ pub(in crate::web) fn store(
     } else {
         tx.execute(
             "INSERT INTO presets(name,distro,variant,version_full,admin_user_login,admin_user_pwhash,advanced_config_json,
-                                 ansible_role,ansible_extra_vars)
-             VALUES(?1,?2,?3,NULLIF(?4,''),?5,NULLIF(?6,''),?7,NULLIF(?8,''),NULLIF(?9,''))",
-            params![name, system, deployment_model::VARIANT, version, login, hash, advanced, role, extra_vars],
+                                 ansible_role,ansible_extra_vars,admin_user_pubkeys)
+             VALUES(?1,?2,?3,NULLIF(?4,''),?5,NULLIF(?6,''),?7,NULLIF(?8,''),NULLIF(?9,''),NULLIF(?10,''))",
+            params![name, system, deployment_model::VARIANT, version, login, hash, advanced, role, extra_vars, keys],
         )?;
         tx.last_insert_rowid()
     };

@@ -2,7 +2,7 @@
 
 use super::{delete, read};
 use super::super::tests::{
-    account, assert_error, assert_same_keys, get, submit, Bench, JSON, LIST, ORIGIN, ROOT,
+    account, assert_error, assert_same_keys, get, submit, Bench, FORM, JSON, LIST, ORIGIN, ROOT,
 };
 use crate::web::{
     access::Permission,
@@ -87,8 +87,20 @@ fn one<T: FromSql>(db: &Connection, sql: &str) -> T {
 /// Tout ce qu’une action peut changer.
 fn content(db: &Connection) -> Vec<String> {
     let mut rows = Vec::new();
-    for table in ["machines", "actions", "init_jobs", "wipes", "disk_tests", "discoveries", "machine_events"] {
-        let mut statement = db.prepare(&format!("SELECT * FROM {table} ORDER BY id")).unwrap();
+    for table in [
+        "machines",
+        "actions",
+        "init_jobs",
+        "wipes",
+        "disk_tests",
+        "discoveries",
+        "machine_events",
+        "application_installs",
+        "presets",
+    ] {
+        let mut statement = db
+            .prepare(&format!("SELECT * FROM {table} ORDER BY id"))
+            .unwrap();
         let columns = statement.column_count();
         let mut found = statement.query([]).unwrap();
         while let Some(row) = found.next().unwrap() {
@@ -158,36 +170,150 @@ async fn chaque_route_demande_son_droit() {
 
 #[tokio::test]
 async fn un_droit_retire_vaut_pour_la_demande_qui_attend() {
-    for (path, body) in [
-        ("/4/wipes", wipe()),
-        ("/4/disktests", writing_test()),
-        ("/4/ansible/redeploy", json!({})),
+    let mut routes_sans_attente = Vec::new();
+    for (method, path, format, body) in [
+        (
+            "POST",
+            "/admin/api/devices/4/wipes",
+            JSON,
+            wipe().to_string(),
+        ),
+        (
+            "POST",
+            "/admin/api/devices/4/disktests",
+            JSON,
+            writing_test().to_string(),
+        ),
+        (
+            "POST",
+            "/admin/api/devices/4/ansible/redeploy",
+            JSON,
+            "{}".into(),
+        ),
+        (
+            "POST",
+            "/admin/api/application-installs/1/access",
+            JSON,
+            "{}".into(),
+        ),
+        (
+            "POST",
+            "/admin/api/application-installs/1/remove",
+            JSON,
+            r#"{"confirm":"nextcloud"}"#.into(),
+        ),
+        ("POST", LIST, JSON, r#"{"mac":"02:00:00:00:00:08"}"#.into()),
+        (
+            "POST",
+            "/admin/inventaire",
+            FORM,
+            "mac=02%3A00%3A00%3A00%3A00%3A08".into(),
+        ),
+        ("DELETE", "/admin/api/presets/1", JSON, "{}".into()),
+        ("POST", "/presets/1", FORM, "_method=DELETE".into()),
+        (
+            "POST",
+            "/admin/api/settings/reset-inventory",
+            JSON,
+            r#"{"confirm":"REINITIALISER"}"#.into(),
+        ),
+        (
+            "POST",
+            "/settings/reset",
+            FORM,
+            "confirm=REINITIALISER".into(),
+        ),
+        (
+            "POST",
+            "/settings/factory-reset",
+            FORM,
+            "confirm=REINITIALISER".into(),
+        ),
     ] {
         let bench = bench();
-        account(&bench, "operateur", &[Permission::Wipe, Permission::Ansible]);
+        let admin = path.contains("/settings/");
+        let user = if admin { ROOT } else { "operateur" };
+        account(
+            &bench,
+            "operateur",
+            &[
+                Permission::Wipe,
+                Permission::Ansible,
+                Permission::DevicesRead,
+                Permission::DevicesEdit,
+                Permission::ApplicationsAccess,
+                Permission::ApplicationsWrite,
+                Permission::PresetsEdit,
+            ],
+        );
         let db = bench.database.open();
+        db.execute_batch(
+            "INSERT INTO presets(id,name,distro,admin_user_login) VALUES(1,'Atelier','debian','admin');
+             UPDATE machines SET preset_id=1,install_config_json='{}' WHERE id=4;
+             INSERT INTO settings(key,value) VALUES('ansible_enabled','on');
+             INSERT INTO actions(id,machine_id,type,status,token) VALUES(1,4,'install_only','success','jeton-fictif');
+             INSERT INTO installations(machine_id,action_id,install_status,ansible_status) VALUES(4,1,'success','no_role');",
+        ).unwrap();
+        crate::web::testing::master_key();
+        let cipher =
+            crate::instance_secrets::seal(br#"{"login":"exemple","password":"acces-fictif"}"#)
+                .unwrap();
+        db.execute(
+            "INSERT INTO application_installs(id,machine_id,machine_action_id,application,version,address,
+             settings_json,facade_json,status,access_cipher,access_expires_at)
+             VALUES(1,4,1,'nextcloud','1','https://fichiers.exemple.test','{}','{}','success',?1,unixepoch()+60)",
+            [cipher],
+        ).unwrap();
         let before = content(&db);
         let rights = bench.rights();
         let changing = rights.write().unwrap();
-        let mut waiting = Box::pin(call(&bench, "operateur", "POST", path, &body));
-        assert!(timeout(Duration::from_millis(500), &mut waiting).await.is_err(), "{path}");
-        db.execute("UPDATE users SET permissions=0 WHERE username='operateur'", []).unwrap();
+        let headers = format!("{}{format}{ORIGIN}", bench.cookie(user));
+        let mut waiting = Box::pin(bench.send(method, path, &headers, &body));
+        let early = timeout(Duration::from_millis(500), &mut waiting).await;
+        if early.is_ok() {
+            routes_sans_attente.push(path);
+            continue;
+        }
+        db.execute(
+            "UPDATE users SET permissions=0,is_admin=0 WHERE username=?1",
+            [user],
+        )
+        .unwrap();
         drop(changing);
-        assert_error(&waiting.await, 403, "forbidden");
+        let reply = waiting.await;
+        if path.starts_with("/admin/api/") {
+            assert_error(&reply, 403, "forbidden");
+        } else {
+            assert_eq!(reply.status, 403, "{path}");
+        }
+        if path.contains("/application-installs/") {
+            assert!(serde_json::from_str::<Value>(&reply.body)
+                .unwrap()
+                .get("password")
+                .is_none());
+        }
+        assert!(!reply.body.contains("acces-fictif"));
         assert_eq!(content(&db), before, "{path}");
     }
+    assert!(routes_sans_attente.is_empty(), "{routes_sans_attente:?}");
 }
 
 #[tokio::test]
 async fn un_changement_de_compte_attend_la_fin_des_actions() {
     let bench = bench();
     let rights = bench.rights();
-    let acting = rights.read().unwrap();
-    let headers = format!("{}{JSON}{ORIGIN}", bench.cookie(ROOT));
-    let mut waiting = Box::pin(bench.send("PATCH", "/admin/api/accounts/7", &headers, r#"{"inconnu":1}"#));
-    assert!(timeout(Duration::from_millis(500), &mut waiting).await.is_err());
-    drop(acting);
-    assert_eq!(waiting.await.status, 422);
+    for (method, path, format, body) in [
+        ("PATCH", "/admin/api/accounts/7", JSON, r#"{"inconnu":1}"#),
+        ("POST", "/settings/factory-reset", FORM, "confirm="),
+    ] {
+        let acting = rights.read().unwrap();
+        let headers = format!("{}{format}{ORIGIN}", bench.cookie(ROOT));
+        let mut waiting = Box::pin(bench.send(method, path, &headers, body));
+        let early = timeout(Duration::from_millis(500), &mut waiting).await;
+        drop(acting);
+        assert!(early.is_err(), "{path}");
+        assert_eq!(waiting.await.status, 422, "{path}");
+    }
 }
 
 #[tokio::test]

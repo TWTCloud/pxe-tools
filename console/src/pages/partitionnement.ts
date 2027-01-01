@@ -4,8 +4,8 @@
  */
 import { ErreurApi } from "../api/client.ts";
 import type { ConfirmationPartition, DemandePartition, ModeleDepart, VerificationPartition } from "../api/types.ts";
-import { ecrireRecette, exemples as surDisques, lireRecette, partitionsDe, refusInstallation, refusRecette, type Recette } from "../modeles/recette.ts";
-import { demandeAnsible, secretDuCompte, surcharges, type ModeleChoix, type Reglages, type Retour, type Systeme } from "./installation.ts";
+import { ecrireRecette, exemples as surDisques, lireRecette, partitionsDe, refusInstallation, refusRecette, volume, type Recette } from "../modeles/recette.ts";
+import { demandeAnsible, proposeAnsible, reglagesKickstart, secretDuCompte, surcharges, type ModeleChoix, type Reglages, type Retour, type Systeme } from "./installation.ts";
 
 /** « chemin:identité » → mode d’effacement avant l’installation. */
 export type Effacements = Record<string, "partial" | "full">;
@@ -19,8 +19,42 @@ export interface Partitionnement {
 }
 
 /** Les exemples sur les disques de l’appareil. L’effacement se choisit à part, disque par disque. */
-export const exemples = (chemins: string[], bios: boolean): { nom: string; recette: Recette }[] =>
-  surDisques(chemins, bios).map((e) => ({ ...e, recette: { ...e.recette, disques: e.recette.disques.map((d) => ({ ...d, effacement: "aucun" as const })) } }));
+export function exemples(chemins: string[], bios: boolean, kickstart = false): { nom: string; recette: Recette }[] {
+  const bases = surDisques(chemins, bios).map((e) => ({ ...e, recette: { ...e.recette, disques: e.recette.disques.map((d) => ({ ...d, effacement: "aucun" as const })) } }));
+  if (!kickstart || bases.length === 0) return bases;
+  const simple = bases[0]!, lvm = bases[1]!;
+  const xfs = (r: Recette): Recette => {
+    const formater = (v: ReturnType<typeof volume>) => v.format === "ext4" ? { ...v, format: "xfs" as const } : v;
+    return {
+      ...r,
+      disques: r.disques.map((d) => ({ ...d, partitions: d.partitions.map(formater) })),
+      groupes: r.groupes.map((g) => ({ ...g, volumes: g.volumes.map(formater) })),
+    };
+  };
+  const choix = [lvm, simple].map((e) => ({ ...e, recette: xfs(e.recette) }));
+  if (chemins.length < 2) return choix;
+  for (const avecLvm of [false, true]) {
+    const disques = chemins.slice(0, 2).map((chemin, i) => ({
+      ...simple.recette.disques[0]!, chemin, partitions: [
+        { ...simple.recette.disques[0]!.partitions[0]!, id: `efi${i}` },
+        volume({ id: `raid${i}`, format: "raid-member", ...(avecLvm ? { taille: 1000 } : { reste: true }) }),
+        ...(avecLvm ? [volume({ id: `lvm${i}`, format: "raid-member", reste: true })] : []),
+      ],
+    }));
+    choix.push({
+      nom: avecLvm ? "Deux disques en RAID 1 avec LVM" : "Deux disques en RAID 1",
+      recette: {
+        disques,
+        grappes: [
+          { nom: "md0", niveau: 1, membres: ["raid0", "raid1"], secours: [], lvm: false },
+          ...(avecLvm ? [{ nom: "md1", niveau: 1, membres: ["lvm0", "lvm1"], secours: [], lvm: true }] : []),
+        ],
+        groupes: avecLvm ? [{ ...choix[0]!.recette.groupes[0]!, supports: ["md1"] }] : [],
+      },
+    });
+  }
+  return choix;
+}
 
 /** Le mode qu’un modèle prévoit pour ce disque : par chemin, nom court, puis « * ». */
 function prevu(wipes: ModeleDepart["wipes"], chemin: string): Effacements[string] | undefined {
@@ -79,11 +113,12 @@ export interface DisquesDeLAppareil {
   /** Les mêmes, effaçables avant l’installation : « chemin:identité ». */
   effacables: string[];
   bios: boolean;
+  kickstart?: boolean;
 }
 
 export function partirDe(modele: ModeleDepart | undefined, disques: DisquesDeLAppareil): Partitionnement {
   const reprise = modele?.partition_plan ? lireRecette(modele.partition_plan, "", "") : null;
-  const exemple = exemples(disques.chemins, disques.bios)[0]?.recette;
+  const exemple = exemples(disques.chemins, disques.bios, disques.kickstart)[0]?.recette;
   return {
     modeleId: modele?.id ?? "",
     recette: reprise ?? exemple ?? { disques: [], groupes: [], grappes: [] },
@@ -101,7 +136,18 @@ export function changerRecette(plan: Partitionnement, recette: Recette): Partiti
 }
 
 /** Ce que le moteur refuserait à coup sûr, dit avant d’envoyer. */
-export function refusPartitionnement(recette: Recette, chemins: string[], demarrage: string | null): string[] {
+export function refusPartitionnement(recette: Recette, chemins: string[], demarrage: string | null, kickstart = false): string[] {
+  if (kickstart) {
+    const refus = [...refusRecette(recette, chemins, "l’appareil"), ...refusInstallation(recette)];
+    const miroir = recette.grappes.length > 0;
+    if (recette.disques.length !== (miroir ? 2 : 1) || recette.grappes.some((g) => g.niveau !== 1 || g.secours.length > 0))
+      refus.push("Choisissez un disque, ou deux disques en RAID 1 sans secours.");
+    if (demarrage !== "UEFI" || recette.disques.some((d) => d.partitions.filter((p) => p.format === "efi").length !== 1) || partitionsDe(recette).some((p) => p.format === "biosgrub"))
+      refus.push("Utilisez le mode UEFI, avec une partition EFI sur chaque disque.");
+    const volumes = [...partitionsDe(recette), ...recette.groupes.flatMap((g) => g.volumes)];
+    if (volumes.some((p) => p.format === "xfs" && !p.reste && p.taille < 315)) refus.push("Une partition ou un volume XFS demande au moins 315 Mo.");
+    return refus;
+  }
   // En RAID, /boot et / sont portés par les grappes : le moteur seul sait en juger, hors la présence des disques.
   if (recette.grappes.length > 0) return recette.disques.filter((d) => !chemins.includes(d.chemin)).map((d) => `${d.chemin || "Un disque sans chemin"} n’existe pas sur l’appareil.`);
   const refus = [...refusRecette(recette, chemins, "l’appareil"), ...refusInstallation(recette)];
@@ -111,17 +157,21 @@ export function refusPartitionnement(recette: Recette, chemins: string[], demarr
   return refus;
 }
 
-type Debian = Extract<Systeme, { type: "debian" }>;
+export type SystemePartition = Extract<Systeme, { type: "debian" | "linux" }>;
 
 /** Ce que la vérification envoie. Les mots de passe n’en font pas partie : ils partent avec la confirmation. */
-export function demandePartition(systeme: Debian, modele: ModeleChoix | undefined, r: Reglages, plan: Partitionnement): DemandePartition {
-  const effacements = Object.fromEntries(Object.entries(plan.effacements).map(([valeur, mode], rang) => [`wipe_disk_${rang}`, `${mode}:${valeur}`] as const));
-  return {
-    hostname: r.nom,
-    image: systeme.image.id,
-    preset: modele?.id ?? "",
+export function demandePartition(systeme: SystemePartition, modele: ModeleChoix | undefined, r: Reglages, plan: Partitionnement): DemandePartition {
+  const selection = {
+    hostname: r.nom, image: systeme.image.id, preset: modele?.id ?? "",
     partition_recipe: ecrireRecette(plan.recette).partition_recipe,
     ...(modele?.remplace ? { replace_image: true } : {}),
+  };
+  if (systeme.type === "linux") {
+    return { ...selection, system: systeme.famille, ...(!modele ? { login: r.compte } : {}), ...reglagesKickstart(r), ...(proposeAnsible(systeme) ? demandeAnsible(r) : {}) };
+  }
+  const effacements = Object.fromEntries(Object.entries(plan.effacements).map(([valeur, mode], rang) => [`wipe_disk_${rang}`, `${mode}:${valeur}`] as const));
+  return {
+    ...selection,
     ...surcharges(r),
     ...demandeAnsible(r),
     ...(r.parCarte ? { network_scope: "cards" as const, ...r.cartes } : {}),
@@ -137,9 +187,10 @@ export function confirmationPartition(
     review: verification.fingerprint,
     confirm: true,
     ...(verification.erase.length > 0 ? { erase: "EFFACER" as const } : {}),
-    ...(redemarrer ? { start_now: true } : {}),
+    ...(redemarrer && !demande.system ? { start_now: true } : {}),
+    ...(demande.system && verification.password_required ? { password: r.motDePasse, password_confirm: r.motDePasse2 } : {}),
     ...(verification.root_password_required ? { root_password: r.root, root_password_confirm: r.root2 } : {}),
-    ...secretDuCompte(r),
+    ...(!demande.system ? secretDuCompte(r) : {}),
   };
 }
 

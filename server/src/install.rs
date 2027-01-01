@@ -246,14 +246,64 @@ pub fn start(db: &mut Connection, local: bool, mac: &str) -> ApiResult {
     Ok((200, json!({"status":"ok","installation_id":id})))
 }
 
-pub fn end(
+#[derive(Default)]
+pub(crate) struct EndReport<'a> {
+    pub status: &'a str,
+    pub source: Option<IpAddr>,
+    pub expect_first_boot: bool,
+    pub ssh_fingerprint: Option<&'a str>,
+    pub anaconda_log: Option<&'a str>,
+}
+
+fn contest_identity(db: &Connection, action: &Action) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO machine_events(machine_id,level,message,checkpoint,action_id)
+         SELECT ?1,'warning','Identité de l’appareil contestée.', 'install_identity_contested',?2
+         WHERE NOT EXISTS(SELECT 1 FROM machine_events WHERE action_id=?2
+                          AND checkpoint='install_identity_contested')",
+        params![action.machine, action.id],
+    )?;
+    Ok(())
+}
+
+fn clean_anaconda_log(log: &str) -> Option<String> {
+    if log.len() > 13 * 1024 {
+        return None;
+    }
+    let text: String = log
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    let safe = text
+        .lines()
+        .filter(|line| {
+            let line = line.to_ascii_lowercase();
+            ![
+                "passw",
+                "pwhash",
+                "rootpw",
+                "iscrypted",
+                "secret",
+                "token",
+                "credential",
+                "authorization",
+                "://",
+                "$",
+            ]
+            .iter()
+            .any(|marker| line.contains(marker))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!safe.trim().is_empty()).then_some(safe)
+}
+
+pub(crate) fn end(
     db: &mut Connection,
     client_allowed: bool,
     raw_mac: &str,
     token: &str,
-    status: &str,
-    expect_first_boot: bool,
-    ssh_fingerprint: Option<&str>,
+    report: EndReport<'_>,
 ) -> ApiResult {
     if normalize_mac(raw_mac).is_none() {
         return failure(400, "mac required");
@@ -270,6 +320,10 @@ pub fn end(
     else {
         return failure(404, "not found");
     };
+    if crate::pxe::neighbor::foreign(&tx, report.source, machine.id)? {
+        tx.commit()?;
+        return failure(403, "unknown network card");
+    }
     let latest = tx.query_row(
         "SELECT id, action_id, install_status FROM installations WHERE machine_id = ? ORDER BY id DESC LIMIT 1",
         [machine.id], |row| Ok((row.get::<_,i64>(0)?, row.get::<_,Option<i64>>(1)?, row.get::<_,Option<String>>(2)?)),
@@ -277,25 +331,53 @@ pub fn end(
     let Some((id, _, prior_status)) = latest else {
         return failure(409, "no matching installation");
     };
-    let status = match status {
+    let status = match report.status {
         "failed" => "failed",
         "aborted" => "aborted",
         _ => "success",
     };
-    if prior_status.as_deref() != Some("in_progress")
-        && !(prior_status.as_deref() == Some("aborted")
-            && machine.status == "installing"
-            && reopen_closed(&tx, machine.id, action.id, status)?)
-    {
-        if status == "success"
-            && prior_status.as_deref() == Some("success")
-            && matches!(machine.status.as_str(), "installed" | "provisioned")
-        {
+    let fingerprint = report.ssh_fingerprint.filter(|value| {
+        value.strip_prefix("SHA256:").is_some_and(|digest| {
+            digest.len() == 43
+                && digest
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
+        })
+    });
+    if status == "success" && prior_status.as_deref() == Some("success") {
+        if let Some(fingerprint) = fingerprint {
+            let previous: Option<String> = tx
+                .query_row(
+                    "SELECT message FROM machine_events WHERE action_id=?1
+                     AND (checkpoint='install_ssh_identity'
+                          OR message GLOB 'Empreinte SSH déclarée par Debian Installer : *')
+                     ORDER BY id DESC LIMIT 1",
+                    [action.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if previous
+                .as_deref()
+                .and_then(|message| message.rsplit_once(" : "))
+                .is_some_and(|(_, retained)| retained != fingerprint)
+            {
+                contest_identity(&tx, &action)?;
+            }
+        }
+        tx.commit()?;
+        if matches!(machine.status.as_str(), "installed" | "provisioned") {
             return Ok((
                 200,
                 json!({"status":"ok","machine_status":machine.status,"installation_id":id}),
             ));
         }
+        return failure(409, "no installation in progress");
+    }
+    if prior_status.as_deref() != Some("in_progress")
+        && !(prior_status.as_deref() == Some("aborted")
+            && machine.status == "installing"
+            && reopen_closed(&tx, machine.id, action.id, status)?)
+    {
         return failure(409, "no installation in progress");
     }
     let ansible_status = (status == "success").then_some("pending");
@@ -304,10 +386,28 @@ pub fn end(
     } else {
         "failed"
     };
+    let diagnostic = report
+        .anaconda_log
+        .filter(|_| status == "failed")
+        .and_then(|log| {
+            let config: Value = serde_json::from_str(machine.config.as_deref()?).ok()?;
+            let source: crate::linux_install::Source =
+                serde_json::from_value(config["linux_deployment"]["source"].clone()).ok()?;
+            source
+                .kickstart()
+                .then(|| clean_anaconda_log(log))
+                .flatten()
+        });
     tx.execute(
         "UPDATE installations SET ended_at = CURRENT_TIMESTAMP, install_status = ?, ansible_status = ? WHERE id = ?",
         params![status, ansible_status, id],
     )?;
+    if let Some(log) = diagnostic {
+        tx.execute(
+            "UPDATE installations SET install_log=COALESCE(install_log,'')||?1 WHERE id=?2",
+            params![log, id],
+        )?;
+    }
     set_machine_status(&tx, machine.id, &machine.status, machine_status)?;
     if status == "failed" {
         recompute(&tx, action.id)?;
@@ -319,7 +419,7 @@ pub fn end(
             log_event(&tx, machine.id, "action", "Démarrage local : activé après installation PXE réussie", None, None)?;
             enqueue_menus(&tx)?;
         }
-        if expect_first_boot {
+        if report.expect_first_boot {
             log_event(
                 &tx,
                 machine.id,
@@ -329,22 +429,28 @@ pub fn end(
                 Some(action.id),
             )?;
         }
-        if let Some(fingerprint) = ssh_fingerprint.filter(|value| {
-            value.strip_prefix("SHA256:").is_some_and(|digest| {
-                digest.len() == 43
-                    && digest
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"+/".contains(&byte))
-            })
-        }) {
-            log_event(
-                &tx,
-                machine.id,
-                "info",
-                &format!("Empreinte SSH déclarée par Debian Installer : {fingerprint}"),
-                None,
-                Some(action.id),
-            )?;
+        if let Some(fingerprint) = fingerprint {
+            let config: Value = serde_json::from_str(machine.config.as_deref().unwrap_or_default())
+                .unwrap_or_default();
+            if config["linux_deployment"].is_object() {
+                log_event(
+                    &tx,
+                    machine.id,
+                    "info",
+                    &format!("Empreinte SSH déclarée par l’installateur : {fingerprint}"),
+                    Some("install_ssh_identity"),
+                    Some(action.id),
+                )?;
+            } else {
+                log_event(
+                    &tx,
+                    machine.id,
+                    "info",
+                    &format!("Empreinte SSH déclarée par Debian Installer : {fingerprint}"),
+                    None,
+                    Some(action.id),
+                )?;
+            }
         }
     }
     tx.commit()?;
@@ -647,6 +753,12 @@ pub fn checkpoint(
     {
         return Ok("");
     }
+    if input.code == "os_first_boot"
+        && crate::pxe::neighbor::foreign(&tx, Some(input.ip), action.machine)?
+    {
+        tx.commit()?;
+        return Ok("");
+    }
     if let Some(request) = input.request_id {
         if request.len() != 32 || !request.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Ok("");
@@ -921,6 +1033,73 @@ mod tests {
             |row| row.get(0),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn deux_empreintes_de_fin_d_installation_contestent_l_identite() {
+        let mut db = database();
+        db.execute(
+            "INSERT INTO installations(machine_id,action_id,install_status) VALUES(1,7,'in_progress')",
+            [],
+        )
+        .unwrap();
+        for (fingerprint, contested) in [("A", 0), ("A", 0), ("B", 1), ("B", 1), ("A", 1)] {
+            let fingerprint = format!("SHA256:{}", fingerprint.repeat(43));
+            let reply = end(
+                &mut db,
+                true,
+                MAC,
+                TOKEN,
+                EndReport {
+                    status: "success",
+                    ssh_fingerprint: Some(&fingerprint),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(reply.0, 200);
+            assert_eq!(recorded(&db, "install_identity_contested"), contested);
+        }
+    }
+
+    #[test]
+    fn une_autre_carte_de_l_appareil_confirme_aussi_le_premier_demarrage() {
+        let mut db = database();
+        db.execute(
+            r#"UPDATE machines SET inventory_json='{"interfaces":[{"mac":"02:00:00:00:00:02"}]}'"#,
+            [],
+        )
+        .unwrap();
+        crate::pxe::neighbor::TABLE.set(
+            "192.0.2.10 0x1 0x2 02:00:00:00:00:01 * eth0\n\
+             192.0.2.11 0x1 0x2 02:00:00:00:00:01 * eth0\n\
+             192.0.2.12 0x1 0x2 02:00:00:00:00:02 * eth0\n"
+                .to_owned(),
+        );
+        let catalog = serde_json::from_str(include_str!("checkpoints.json")).unwrap();
+        for last_octet in [10, 11, 13, 12, 12, 10] {
+            let receipt = checkpoint(
+                &mut db,
+                &catalog,
+                Checkpoint {
+                    token: TOKEN,
+                    mac: MAC,
+                    code: "os_first_boot",
+                    level: "",
+                    acknowledge: true,
+                    request_id: Some(FIRST),
+                    ip: IpAddr::from([192, 0, 2, last_octet]),
+                    proxy_headers_seen: false,
+                    body: b"{}",
+                },
+            )
+            .unwrap();
+            assert_eq!(receipt, "accepted\n");
+            assert_eq!(recorded(&db, "os_first_boot"), 1);
+            assert_eq!(recorded(&db, "install_identity_contested"), 0);
+            db.execute("UPDATE actions SET status='success' WHERE id=7", [])
+                .unwrap();
+        }
     }
 
     #[test]

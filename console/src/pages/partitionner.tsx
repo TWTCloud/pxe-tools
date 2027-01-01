@@ -7,8 +7,8 @@ import { ChampConfirmation, LogoFamille, nomAppareil } from "../composants.tsx";
 import { EditeurDisques } from "../modeles/disques.tsx";
 import { lireRecette } from "../modeles/recette.ts";
 import { identiteDite, taille, typeDisque } from "../releve.ts";
-import type { ModeleChoix, Reglages, Systeme } from "./installation.ts";
-import { changerRecette, choisirDisque, effacementsProposes, exemples, partirDe, refusPartitionnement, type DisquesDeLAppareil, type Effacements, type Partitionnement } from "./partitionnement.ts";
+import type { ModeleChoix, Reglages } from "./installation.ts";
+import { changerRecette, choisirDisque, effacementsProposes, exemples, partirDe, refusPartitionnement, type DisquesDeLAppareil, type Effacements, type Partitionnement, type SystemePartition } from "./partitionnement.ts";
 import { CarteChoix, Resume, Retour } from "./pieces-assistant.tsx";
 
 const EFFACEMENTS = { "": "Aucun effacement préalable", partial: "Effacement partiel : début et fin du disque", full: "Effacement complet, plusieurs heures" };
@@ -16,13 +16,13 @@ const EFFACEMENTS = { "": "Aucun effacement préalable", partial: "Effacement pa
 type Depart = ModeleChoix & { modele: ModeleDepart };
 
 export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, autreImage, bandeau, changer, accepterImage, retour, continuer }: {
-  fiche: FicheAppareil; systeme: Extract<Systeme, { type: "debian" }>; departs: Depart[]; disques: DisquesDeLAppareil; plan: Partitionnement;
+  fiche: FicheAppareil; systeme: SystemePartition; departs: Depart[]; disques: DisquesDeLAppareil; plan: Partitionnement;
   autreImage: boolean; bandeau: ReactNode; changer: (plan: Partitionnement) => void; accepterImage: (accord: boolean) => void; retour: () => void; continuer: () => void;
 }) {
   const releves = fiche.inventory?.disks ?? [];
   const depart = departs.find((m) => m.id === plan.modeleId);
   const demarrage = fiche.inventory?.firmware.boot_mode ?? null;
-  const refus = refusPartitionnement(plan.recette, disques.chemins, demarrage);
+  const refus = refusPartitionnement(plan.recette, disques.chemins, demarrage, disques.kickstart);
   const connus = releves.filter((d) => disques.chemins.includes(d.path))
     .map((d) => ({ path: d.path, model: d.model ?? "", serial: d.serial ?? "", size_bytes: d.size_bytes ?? 0 }));
   // Les chemins que le modèle prévoit : chacun se pose sur un disque de cet appareil.
@@ -38,13 +38,13 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
     <CarteChoix titre="Comment préparer les disques ?" texte="Ce partitionnement ne concerne que cette installation. Aucun modèle n’est modifié.">
       {bandeau}
       <div className="flex flex-col gap-5">
-        <Select label="Partir de" className="w-full" value={plan.modeleId}
+        {!disques.kickstart && <Select label="Partir de" className="w-full" value={plan.modeleId}
           onValueChange={(v) => {
             accepterImage(false);
             changer(partirDe(departs.find((m) => m.id === v)?.modele, disques));
           }}
           items={{ "": "De zéro, sans modèle", ...Object.fromEntries(departs.map((m) => [m.id, m.remplace ? `${m.nom} (prévu pour ${m.remplace})` : m.nom])) }}
-          description={depart ? "Il apporte son compte, son réseau et ses réglages. Ses disques se changent ici." : "Sans modèle : réglages Debian par défaut et réseau automatique (DHCP)."} />
+          description={depart ? "Il apporte son compte, son réseau et ses réglages. Ses disques se changent ici." : "Sans modèle : réglages Debian par défaut et réseau automatique (DHCP)."} />}
         {depart?.remplace && (
           <Checkbox checked={autreImage} onCheckedChange={(v) => accepterImage(Boolean(v))} label={`Installer ${systeme.nom} à la place de ${depart.remplace}, cette fois`} />
         )}
@@ -61,9 +61,9 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
           </fieldset>
         )}
         <EditeurDisques recette={plan.recette} changer={(recette) => recette && changer(changerRecette(plan, recette))} reference={null} choisirReference={() => {}}
-          pourInstaller={{ disques: connus, departs: exemples(disques.chemins, demarrage === "BIOS"), refus }} />
+          pourInstaller={{ disques: connus, departs: exemples(disques.chemins, demarrage === "BIOS", disques.kickstart), refus, kickstart: disques.kickstart }} />
 
-        <fieldset className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
+        {!disques.kickstart && <fieldset className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
           <legend className="mb-3 p-0 text-base font-medium text-kumo-default">Effacer avant d’installer</legend>
           <p className="m-0 text-sm text-pretty text-kumo-subtle">Les disques partitionnés perdent déjà leur contenu. Effacer sert quand une ancienne installation gêne, ou pour un disque qui n’est pas partitionné.</p>
           {releves.map((d) => {
@@ -80,7 +80,7 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
           {depart?.modele.wipes && Object.keys(effacementsProposes(depart.modele.wipes, disques.effacables)).some((valeur) => valeur in plan.effacements) && (
             <p className="m-0 text-sm text-kumo-subtle">L’effacement du modèle est proposé ci-dessus : vérifiez-le.</p>
           )}
-        </fieldset>
+        </fieldset>}
       </div>
       <Retour vers={retour}>
         <Button variant="primary" disabled={refus.length > 0 || Boolean(depart?.remplace && !autreImage)} onClick={continuer}>Continuer</Button>
@@ -89,9 +89,9 @@ export function EtapePartitionnement({ fiche, systeme, departs, disques, plan, a
   );
 }
 
-export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r, verification: v, propres, bandeau, envoi, retour, lancer }: {
-  fiche: FicheAppareil; systeme: Extract<Systeme, { type: "debian" }>; modele: ModeleChoix | undefined; reglages: Reglages; verification: VerificationPartition;
-  propres: { libelle: string; valeur: string }[]; bandeau: ReactNode; envoi: boolean; retour: () => void; lancer: (redemarrer: boolean) => void;
+export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r, verification: v, propres, bandeau, envoi, applications, retour, lancer }: {
+  fiche: FicheAppareil; systeme: SystemePartition; modele: ModeleChoix | undefined; reglages: Reglages; verification: VerificationPartition;
+  propres: { libelle: string; valeur: string }[]; bandeau: ReactNode; envoi: boolean; applications?: string; retour: () => void; lancer: (redemarrer: boolean) => void;
 }) {
   const [accord, setAccord] = useState(false);
   const [mot, setMot] = useState("");
@@ -106,6 +106,7 @@ export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r
     { libelle: "Réseau", valeur: v.network.length > 1 ? <span className="flex flex-col">{v.network.map((ligne) => <span key={ligne}>{ligne}</span>)}</span> : (v.network[0] ?? "Automatique (DHCP)") },
     ...(v.playbook ? [{ libelle: "Ansible", valeur: v.playbook }] : []),
     ...(r.ansible === "off" ? [{ libelle: "Ansible", valeur: "Désactivé pour cette installation" }] : []),
+    ...(applications ? [{ libelle: "Applications", valeur: applications }] : []),
     ...(modele?.remplace ? [{ libelle: "Version", valeur: `${systeme.nom} à la place de ${modele.remplace}` }] : []),
   ];
   const pret = accord && (v.erase.length === 0 || mot === "EFFACER");
@@ -154,7 +155,7 @@ export function EtapeVerificationPartition({ fiche, systeme, modele, reglages: r
         {v.erase.length > 0 && <ChampConfirmation mot="EFFACER" suite="pour confirmer l’effacement préalable" valeur={mot} surSaisie={setMot} />}
         {/* « Non » par défaut : la case n’est jamais cochée d’avance. */}
         <Checkbox checked={accord} onCheckedChange={(x) => setAccord(Boolean(x))} label={`J’ai compris que le contenu de ${perdus.join(", ")} sera perdu`} />
-        <Checkbox checked={redemarrer} onCheckedChange={(x) => setRedemarrer(Boolean(x))} label="Demander aussi le redémarrage de l’appareil" />
+        {systeme.type === "debian" && <Checkbox checked={redemarrer} onCheckedChange={(x) => setRedemarrer(Boolean(x))} label="Demander aussi le redémarrage de l’appareil" />}
       </div>
       <Retour vers={retour}>
         <Button variant="destructive" disabled={!pret || envoi} onClick={() => lancer(redemarrer)}>Effacer et installer</Button>

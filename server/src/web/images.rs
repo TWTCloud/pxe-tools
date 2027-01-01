@@ -15,7 +15,7 @@ use super::{
     ErrorBox, Reply,
 };
 use crate::{
-    catalog::proxmox,
+    catalog::proxmox::{self, Product},
     connect,
     images::{BlockReason, Change, Changed},
     imported_media::{self, MediaKey},
@@ -48,6 +48,8 @@ const SELECTABLE_CATALOG_IMAGE: &str = "c.arch IN ('amd64','arm64')
     AND ((c.distro='debian' AND (c.extract_method='direct'
           OR (c.extract_method='iso_extract' AND NULLIF(c.iso_url,'') IS NOT NULL)))
       OR (c.distro='ubuntu' AND c.extract_method='iso_extract')
+      OR (c.distro IN ('oracle','opensuse') AND c.extract_method='iso_extract' AND NULLIF(c.iso_url,'') IS NOT NULL)
+      OR (c.distro='xcp-ng' AND c.version_full='8.3' AND c.arch='amd64' AND c.extract_method='iso_extract' AND NULLIF(c.iso_url,'') IS NOT NULL)
       OR (c.distro IN ('fedora','centos','almalinux','rocky') AND c.extract_method='direct'))";
 const DISTRIBUTIONS: [(&str, &str); 6] = [
     ("debian", "Debian"),
@@ -464,7 +466,7 @@ fn queue_media(
             return Ok(reply);
         }
     }
-    if request.kind == "proxmox"
+    if Product::from_family(&request.kind).is_some()
         || expected_kind.is_some_and(|kind| kind != request.kind)
         || !request.valid()
     {
@@ -515,7 +517,7 @@ fn queue_proxmox(
         return Ok(invalid());
     };
     let catalogue = proxmox::snapshot(db)?;
-    let Some(image) = selectable_proxmox(&catalogue, version, arch) else {
+    let Some(image) = selectable_proxmox(&catalogue, Product::Ve, version, arch) else {
         return Ok(unavailable_proxmox());
     };
     let Some(configuration) = configuration else {
@@ -526,16 +528,17 @@ fn queue_proxmox(
 
 fn selectable_proxmox<'a>(
     catalogue: &'a proxmox::Snapshot,
+    product: Product,
     version: &str,
     arch: &str,
 ) -> Option<&'a proxmox::Image> {
-    if proxmox::version(version).is_none() || !matches!(arch, "amd64" | "arm64") {
+    if !product.supports(version, arch) {
         return None;
     }
     catalogue
         .images
         .iter()
-        .find(|image| image.version == version && image.arch == arch)
+        .find(|image| image.product == product && image.version == version && image.arch == arch)
 }
 
 fn unavailable_proxmox() -> Reply {
@@ -554,7 +557,7 @@ fn proxmox_needs_pxe() -> Reply {
 
 fn proxmox_request(image: &proxmox::Image, configuration: &str) -> media::Import {
     media::Import {
-        kind: "proxmox".into(),
+        kind: image.product.family().into(),
         source: image.arch.clone(),
         sha256: image.sha256.clone(),
         profile: configuration.into(),
@@ -568,7 +571,7 @@ fn proxmox_request(image: &proxmox::Image, configuration: &str) -> media::Import
 
 pub(super) fn queue_catalog_proxmox(
     tx: &Transaction<'_>,
-    choices: BTreeSet<String>,
+    choices: BTreeSet<(Product, String)>,
     configuration: Option<&str>,
 ) -> Result<Option<Reply>, ErrorBox> {
     if choices.is_empty() {
@@ -578,15 +581,17 @@ pub(super) fn queue_catalog_proxmox(
         return Ok(Some(proxmox_needs_pxe()));
     };
     let catalogue = proxmox::snapshot(tx)?;
-    let states = media::proxmox_job_states(tx)?;
+    let ve = media::proxmox_job_states(tx, Product::Ve)?;
+    let backup = media::proxmox_job_states(tx, Product::Backup)?;
     let root = iso_storage::http_root();
-    for choice in choices {
+    for (product, choice) in choices {
         let Some(image) = choice
             .split_once('/')
-            .and_then(|(version, arch)| selectable_proxmox(&catalogue, version, arch))
+            .and_then(|(version, arch)| selectable_proxmox(&catalogue, product, version, arch))
         else {
             return Ok(Some(unavailable_proxmox()));
         };
+        let states = if product == Product::Ve { &ve } else { &backup };
         let state = states
             .get(&(image.version.clone(), image.arch.clone()))
             .map(String::as_str);
@@ -879,7 +884,7 @@ fn queue_form(
             "image" if choice_count < MAX_CATALOG_CHOICES => {
                 choice_count += 1;
                 if let Some(choice) = value.strip_prefix("proxmox:") {
-                    proxmox_choices.insert(choice.to_owned());
+                    proxmox_choices.insert((Product::Ve, choice.to_owned()));
                 } else if let Some(choice) = value.strip_prefix("rhel9:") {
                     rhel_choices.insert(choice.to_owned());
                 } else if let Some(version) = value.strip_prefix("windows-evaluation:") {
@@ -1406,7 +1411,7 @@ fn managed_images(
     let mut library = String::new();
     let mut service = String::new();
     let active_transfers: i64 = db.query_row(
-        "SELECT (SELECT COUNT(*) FROM os_images WHERE status='downloading' OR (status='pending' AND enabled=1))
+        "SELECT (SELECT COUNT(*) FROM os_images WHERE status IN ('downloading','finalizing','cancelling') OR (status='pending' AND enabled=1))
               + (SELECT COUNT(*) FROM init_jobs WHERE status IN ('pending','running')
                   AND (job_type IN (?1,?2) OR job_type LIKE 'image:delete:%'))",
         [media::JOB, media::REDHAT_JOB],
@@ -1438,7 +1443,7 @@ fn managed_images(
              SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
                  AND status IN ('pending','running')
          ))=?1
-         ORDER BY status IN ('pending','downloading','failed','error') DESC,
+         ORDER BY status IN ('pending','downloading','finalizing','cancelling','failed','error') DESC,
                   distro,major DESC,version_full DESC,arch,id LIMIT ?2 OFFSET ?3",
     )?;
     let mut rows = query.query(rusqlite::params![!transfers, PAGE_SIZE + 1, u64::from(number - 1) * PAGE_SIZE])?;
@@ -1464,6 +1469,9 @@ fn managed_images(
             ("downloading", _, _) if stalled => ("stalled", "failed", "Transfert sans progression"),
             ("pending", true, _) => ("pending", "pending", "Téléchargement en attente"),
             ("downloading", _, _) => ("downloading", "downloading", "Téléchargement en cours"),
+            ("finalizing", _, _) => ("finalizing", "downloading", "Préparation finale"),
+            ("cancelling", _, _) => ("cancelling", "downloading", "Annulation en cours"),
+            ("cancelled", _, _) => ("cancelled", "neutral", "Téléchargement annulé"),
             ("downloaded", _, _) if assets_missing => ("failed", "failed", "Fichiers manquants"),
             ("downloaded", true, _) => ("downloaded", "downloaded", "Prête"),
             ("downloaded", false, _) => ("disabled", "neutral", "Désactivée"),
@@ -1526,7 +1534,10 @@ fn managed_images(
             }
         }
         html.push_str("</div>");
-        let busy = matches!(state, "pending" | "downloading" | "stalled" | "deleting");
+        let busy = matches!(
+            state,
+            "pending" | "downloading" | "stalled" | "finalizing" | "cancelling" | "deleting"
+        );
         html.push_str(r#"<div data-image-actions>"#);
         if show_usages {
             usage_link(html, id)?;
@@ -1797,9 +1808,9 @@ pub(super) fn queue_image(db: &Connection, id: i64, resume: bool) -> rusqlite::R
                 FROM catalog_entries c WHERE c.id=?1 AND {SELECTABLE_CATALOG_IMAGE}
                 ON CONFLICT(distro,version_full,arch) WHERE version_full IS NOT NULL
                 DO UPDATE SET enabled=1,
-                    status=CASE WHEN os_images.status IN ('downloaded','downloading')
+                    status=CASE WHEN os_images.status IN ('downloaded','downloading','finalizing','cancelling')
                                 THEN os_images.status ELSE 'pending' END,
-                    error_msg=CASE WHEN os_images.status IN ('downloaded','downloading')
+                    error_msg=CASE WHEN os_images.status IN ('downloaded','downloading','finalizing','cancelling')
                                    THEN os_images.error_msg ELSE NULL END
                 WHERE os_images.extract_method=excluded.extract_method AND ?2
                   AND NOT EXISTS(SELECT 1 FROM init_jobs WHERE job_type='image:delete:' || os_images.id
@@ -1962,6 +1973,7 @@ fn catalog(
                     &iso_storage::http_root(),
                     configuration,
                     &snapshot.images,
+                    Product::Ve,
                 )?
             }
             "rhel9" => rhel::series(db)?,
@@ -2028,11 +2040,17 @@ pub(super) fn catalog_series(
     code: &str,
     configuration: Option<&str>,
 ) -> Result<Vec<CatalogSeries>, ErrorBox> {
+    if let Some(product) = Product::from_family(code) {
+        let images = proxmox::snapshot(db)?.images;
+        return proxmox_catalog_series(
+            db,
+            &iso_storage::http_root(),
+            configuration,
+            &images,
+            product,
+        );
+    }
     match code {
-        "proxmox" => {
-            let images = proxmox::snapshot(db)?.images;
-            proxmox_catalog_series(db, &iso_storage::http_root(), configuration, &images)
-        }
         "rhel9" => rhel::series(db),
         "windows" => windows_catalog::series(db, &iso_storage::http_root()),
         _ => distribution_catalog_series(db, &mut db.prepare(&catalog_query())?, code),
@@ -2149,7 +2167,7 @@ fn distribution_cell(
     let state: Option<String> = row.get(status_column)?;
     let state = match state.as_deref() {
         Some("pending") => CatalogState::Pending,
-        Some("downloading") => CatalogState::Downloading,
+        Some("downloading" | "finalizing" | "cancelling") => CatalogState::Downloading,
         Some("deleting") => CatalogState::Deleting,
         Some("downloaded") => {
             let managed = row.get::<_, i64>(column + 1)?;
@@ -2193,11 +2211,12 @@ fn proxmox_catalog_series(
     root: &Path,
     configuration: Option<&str>,
     images: &[proxmox::Image],
+    product: Product,
 ) -> Result<Vec<CatalogSeries>, ErrorBox> {
-    let jobs = media::proxmox_job_states(db)?;
+    let jobs = media::proxmox_job_states(db, product)?;
     let removing = imported_media::removing(db)?;
     let mut versions = BTreeMap::new();
-    for image in images {
+    for image in images.iter().filter(|image| image.product == product) {
         let Some(parts) = proxmox::release_parts(&image.version) else {
             continue;
         };
@@ -2206,7 +2225,7 @@ fn proxmox_catalog_series(
             "arm64" => 1,
             _ => continue,
         };
-        let supported = proxmox::version(&image.version).is_some();
+        let supported = product.supports(&image.version, &image.arch);
         let state = if supported {
             let job = jobs
                 .get(&(image.version.clone(), image.arch.clone()))
@@ -2215,6 +2234,7 @@ fn proxmox_catalog_series(
                 Some("pending") => CatalogState::Pending,
                 Some("running") => CatalogState::Preparing,
                 _ if removing.contains(&MediaKey::Proxmox {
+                    product,
                     version: image.version.clone(),
                     arch: image.arch.clone(),
                 }) => CatalogState::Deleting,
@@ -2238,7 +2258,7 @@ fn proxmox_catalog_series(
                 cells: [None, None],
             });
         row.cells[column] = Some(CatalogCell {
-            value: format!("proxmox:{}/{}", image.version, image.arch),
+            value: format!("{}:{}/{}", product.family(), image.version, image.arch),
             state,
             detail: None,
         });
@@ -2255,7 +2275,12 @@ fn proxmox_catalog_series(
             });
             current_major = Some(major);
         }
-        row.latest = !latest_shown && proxmox::version(&row.version).is_some();
+        row.latest = !latest_shown
+            && row
+                .cells
+                .iter()
+                .flatten()
+                .any(|cell| !matches!(cell.state, CatalogState::Unsupported));
         latest_shown |= row.latest;
         series
             .last_mut()
@@ -2284,7 +2309,10 @@ mod tests {
             "INSERT INTO users(username,password_hash,is_admin) VALUES('admin','unused',1);
              INSERT INTO os_images(id,distro,version,version_full,arch,status,updated_at) VALUES
                (1,'debian','13.1','13.1','amd64','downloading',datetime('now','-10 minutes')),
-               (2,'debian','12.1','12.1','amd64','downloading',datetime('now'));",
+               (2,'debian','12.1','12.1','amd64','downloading',datetime('now')),
+               (3,'debian','13.2','13.2','amd64','finalizing',datetime('now')),
+               (4,'debian','13.3','13.3','amd64','cancelling',datetime('now')),
+               (5,'debian','13.4','13.4','amd64','cancelled',datetime('now'));",
         )
         .unwrap();
         let account = access::account(&db, "admin", false).unwrap().unwrap();
@@ -2295,7 +2323,13 @@ mod tests {
         assert!(cards.contains("Aucune progression depuis plus de 5 minutes"));
         assert!(cards.contains(r#"action="/settings/images/1/download""#));
         assert!(!cards.contains(r#"action="/settings/images/2/download""#));
-        for (id, relaunched) in [(1, true), (2, false)] {
+        assert!(cards.contains("Préparation finale"));
+        assert!(cards.contains("Annulation en cours"));
+        assert!(cards.contains("Téléchargement annulé"));
+        assert!(!cards.contains(r#"action="/settings/images/3/download""#));
+        assert!(!cards.contains(r#"action="/settings/images/4/download""#));
+        assert!(cards.contains(r#"action="/settings/images/5/download""#));
+        for (id, relaunched) in [(1, true), (2, false), (3, false), (4, false), (5, true)] {
             let changed = crate::images::change(&db, id, crate::images::Change::Download).unwrap();
             assert_eq!(matches!(changed, crate::images::Changed::Updated), relaunched, "{id}");
         }
@@ -2311,6 +2345,7 @@ mod tests {
             images: releases
                 .iter()
                 .map(|&(version, arch)| proxmox::Image {
+                    product: Product::Ve,
                     version: version.into(),
                     arch: arch.into(),
                     sha256: "b".repeat(64),

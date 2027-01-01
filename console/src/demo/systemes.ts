@@ -8,6 +8,7 @@ const image = (id: string, distro: string, titre: string, version: string, state
   id, distro, title: `${titre} ${version}`, version, arch: "amd64", state, enabled: state !== "disabled", progress: null, error: null,
   size_bytes: 512 * 1024 * 1024, downloaded_at: state === "ready" || state === "disabled" ? "2026-12-20T08:00:00Z" : null,
   updated_at: "2026-12-20T08:00:00Z", iso_retained: null,
+  can_cancel_download: state === "pending" || state === "downloading",
   actions: state === "pending" || state === "downloading" ? null : { enable: LIBRE, download: LIBRE, delete: LIBRE },
   ...autres,
 });
@@ -54,7 +55,11 @@ const changer = (id: string, change: (i: Systeme) => Systeme) => {
 };
 
 export const activerDemo = (id: string, enabled: boolean) => changer(id, (i) => ({ ...i, enabled, state: enabled ? "ready" : "disabled" }));
-export const telechargerDemo = (id: string) => changer(id, (i) => ({ ...i, enabled: true, state: "pending", error: null, actions: null }));
+export const telechargerDemo = (id: string) => changer(id, (i) => ({ ...i, enabled: true, state: "pending", can_cancel_download: true, error: null, actions: null }));
+export const annulerTelechargementDemo = (id: string) => changer(id, (i) => ({
+  ...i, state: i.downloaded_at ? "ready" : "cancelled", can_cancel_download: false,
+  actions: { enable: LIBRE, download: LIBRE, delete: LIBRE },
+}));
 
 export function supprimerSystemeDemo(id: string) {
   if (usagesDemo(id).models?.length) throw new ErreurApi(409, "Cette image est requise par des modèles d’installation. Modifiez les modèles avant de la supprimer.");
@@ -86,6 +91,7 @@ export function catalogueDemo(): Catalogue {
         }),
       }],
     })),
+    rhel_import: { versions: ["9", "10"], arches: ["amd64", "arm64"] },
     refresh: { running: false, failed: false },
     auto: automatique,
     proxmox_unavailable: false,

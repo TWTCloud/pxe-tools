@@ -10,6 +10,7 @@ import re
 import runpy
 import subprocess
 import tempfile
+import time
 
 import apt_channel as channel
 
@@ -57,11 +58,30 @@ def checksum_entry(release, algorithm, path):
     return digest, int(size)
 
 
-def public_index(release, suite, arch):
+def fetch_after_publication(relative, limit, destination=None, *, deadline):
+    missing = False
+    for delay in (0, 10, 25, 50):
+        if deadline - time.monotonic() <= delay:
+            break
+        if delay:
+            time.sleep(delay)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        data = channel.fetch(relative, limit, destination, timeout=min(60, remaining))
+        if data is not None:
+            return data
+        missing = True
+    if missing:
+        raise ValueError(f'Le fichier public {relative} reste indisponible après publication (HTTP 404).')
+    raise ValueError(f'Le délai de deux minutes pour vérifier le fichier public {relative} est dépassé.')
+
+
+def public_index(release, suite, arch, *, fetch=None):
     relative = f'main/binary-{arch}'
     sha256, size256 = checksum_entry(release, 'SHA256', f'{relative}/Packages')
     sha512, size512 = checksum_entry(release, 'SHA512', f'{relative}/Packages')
-    data = channel.fetch(f'dists/{suite}/{relative}/by-hash/SHA512/{sha512}', size512)
+    data = (fetch or channel.fetch)(f'dists/{suite}/{relative}/by-hash/SHA512/{sha512}', size512)
     if (data is None or len(data) != size512 or len(data) != size256
             or hashlib.sha512(data).hexdigest() != sha512 or hashlib.sha256(data).hexdigest() != sha256):
         raise ValueError(f'public {suite} {arch} index differs from signed Release')
@@ -89,21 +109,21 @@ def check_index(index, suite, arch, manifest):
         raise ValueError(f'public {suite} {arch} index differs from the approved version')
 
 
-def check_indexes(release, suite, manifest):
+def check_indexes(release, suite, manifest, *, fetch=None):
     if channel.field(release, 'Architectures').split() != ['amd64', 'arm64']:
         raise ValueError('promotion requires both supported APT architectures')
     if channel.field(release, 'Acquire-By-Hash') != 'yes':
         raise ValueError('promotion requires immutable Packages paths')
     for arch in ('amd64', 'arm64'):
-        check_index(public_index(release, suite, arch), suite, arch, manifest)
+        check_index(public_index(release, suite, arch, fetch=fetch), suite, arch, manifest)
 
 
-def copy_public_packages(suite, manifest, packages, approved=None):
+def copy_public_packages(suite, manifest, packages, approved=None, *, fetch=None):
     packages.mkdir()
     for arch, metadata in manifest['packages'].items():
         path = packages / metadata['asset']
         relative = channel.pool_path(suite, metadata['sha256'])
-        if channel.fetch(relative, metadata['size'], path) is None:
+        if (fetch or channel.fetch)(relative, metadata['size'], path) is None:
             raise ValueError(f'public {suite} {arch} package is missing')
         channel.check_package(path, manifest['version'], arch, metadata, manifest['schema'])
         if approved is not None and not filecmp.cmp(path, approved / path.name, shallow=False):
@@ -272,11 +292,16 @@ def write_api(method, path, values):
 def finish(manifest, packages: Path, notes: Path):
     """Create or complete the release once the approved bytes are public in Stable."""
     tag, tagged, release, missing = preflight(manifest, packages, notes)
-    stable = channel.public_release('stable')
+    deadline = time.monotonic() + 120
+
+    def fetch(relative, limit, destination=None):
+        return fetch_after_publication(relative, limit, destination, deadline=deadline)
+
+    stable = channel.public_release('stable', signed=fetch('dists/stable/InRelease', channel.METADATA_LIMIT))
     check_stable_release(stable, manifest)
-    check_indexes(stable, 'stable', manifest)
+    check_indexes(stable, 'stable', manifest, fetch=fetch)
     with tempfile.TemporaryDirectory(prefix='pxe-promoted-apt-') as temporary:
-        copy_public_packages('stable', manifest, Path(temporary) / 'public', approved=packages)
+        copy_public_packages('stable', manifest, Path(temporary) / 'public', approved=packages, fetch=fetch)
 
     if tagged is None:
         write_api('POST', 'git/refs', {'ref': f'refs/tags/{tag}', 'sha': manifest['source_commit']})

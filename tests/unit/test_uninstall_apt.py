@@ -141,6 +141,42 @@ class ScopedRemovalTests(unittest.TestCase):
         uninstall.remove_tree(self.root, '/var/lib/pxe-tools', mounts=(), owner=None, dry_run=True)
         self.assertTrue((self.target / 'data').exists())
 
+    def test_device_renumbering_requires_a_verified_creation_marker(self):
+        import ctypes
+        import struct
+        from types import SimpleNamespace
+
+        info = self.target.stat()
+        proof = fixture_proof(self.target)
+        proof['dev'] += 1
+        raw = bytearray(256)
+        struct.pack_into('=I', raw, 0, 0x900)
+        struct.pack_into('=Q', raw, 32, info.st_ino)
+        struct.pack_into('=qI', raw, 80, proof['btime_sec'], proof['btime_nsec'])
+        struct.pack_into('=II', raw, 136, os.major(info.st_dev), os.minor(info.st_dev))
+
+        def statx(fd, path, flags, mask, output):
+            ctypes.memmove(output, bytes(raw), len(raw))
+            return 0
+
+        options = dict(mounts=(), owner=None, dry_run=True, expected=proof)
+        with self.assertRaisesRegex(ValueError, 'identity changed'):
+            uninstall.remove_tree(self.root, '/var/lib/pxe-tools', **options)
+        options['generation_matches'] = uninstall.recorded_generation_matches
+        # Linux opens each directory through the real syscall.
+        libc = SimpleNamespace(statx=statx, syscall=ctypes.CDLL(None, use_errno=True).syscall)
+        with patch('ctypes.CDLL', return_value=libc), \
+                patch('os.getxattr', return_value=bytes.fromhex(proof['nonce']), create=True) as xattr:
+            uninstall.remove_tree(self.root, '/var/lib/pxe-tools', **options)
+            for major, minor, marker in ((os.major(info.st_dev), os.minor(info.st_dev), b'other'),
+                                         (os.major(info.st_dev), os.minor(info.st_dev) + 1, xattr.return_value)):
+                with self.subTest(major=major, minor=minor):
+                    struct.pack_into('=II', raw, 136, major, minor)
+                    xattr.return_value = marker
+                    with self.assertRaisesRegex(ValueError, 'generation'):
+                        uninstall.remove_tree(self.root, '/var/lib/pxe-tools', **options)
+        self.assertEqual((self.target / 'data').read_text(), 'instance')
+
     def test_missing_tree_is_idempotent(self):
         self.remove()
         self.remove()

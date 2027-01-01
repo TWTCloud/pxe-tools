@@ -100,8 +100,9 @@ class Generation:
     def matches(self, fd, proof):
         try:
             info = os.fstat(fd)
+            # The kernel can renumber the device between boots.
             if (not isinstance(proof, dict) or set(proof) != {'dev', 'ino', 'btime_sec', 'btime_nsec', 'nonce'}
-                    or proof['dev'] != info.st_dev or proof['ino'] != info.st_ino
+                    or proof['ino'] != info.st_ino
                     or not isinstance(proof['nonce'], str) or not re.fullmatch('[0-9a-f]{64}', proof['nonce'])
                     or self.getxattr is None):
                 return False
@@ -367,7 +368,8 @@ class Store:
                     info = os.fstat(child)
                     proof = record['directories'][path]
                     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != self.owner or info.st_mode & 0o022
-                            or (proof['dev'], proof['ino']) != (info.st_dev, info.st_ino)):
+                            or proof['ino'] != info.st_ino
+                            or (proof.get('nonce') is None and proof['dev'] != info.st_dev)):
                         raise ValueError('native runtime directory changed; preserved')
                     if held is not None and path in held:
                         if not os.path.samestat(info, os.fstat(held[path])):
@@ -595,7 +597,8 @@ class Store:
                 try:
                     info = os.fstat(child)
                     proof = record['directories'][path]
-                    if (proof['dev'], proof['ino']) != (info.st_dev, info.st_ino):
+                    if (proof['ino'] != info.st_ino
+                            or (proof['nonce'] is None and proof['dev'] != info.st_dev)):
                         raise ValueError('initial PXE Tools directory was replaced')
                     if held is not None and path in held:
                         if not os.path.samestat(info, os.fstat(held[path])):
@@ -696,11 +699,14 @@ class Store:
                     self._write(directory, record)
                 name = 'pxe-tools-ansible'
                 path = '/var/lib/pxe-tools-ansible'
-                try:
-                    os.mkdir(name, 0o700, dir_fd=parent)
-                    created_root = True
-                except FileExistsError:
-                    created_root = False
+                proof = record['directories'].get(path)
+                created_root = False
+                if proof is None:
+                    try:
+                        os.mkdir(name, 0o700, dir_fd=parent)
+                        created_root = True
+                    except FileExistsError:
+                        pass
                 base = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
                 try:
                     if created_root:
@@ -712,12 +718,10 @@ class Store:
                     if (info.st_uid != entry.pw_uid or info.st_gid != entry.pw_gid
                             or stat.S_IMODE(info.st_mode) != 0o700):
                         raise ValueError('Ansible workspace ownership or mode differs; preserved')
-                    identity = {'dev': info.st_dev, 'ino': info.st_ino}
-                    if path in record['directories']:
-                        proof = record['directories'][path]
-                        if (proof['dev'], proof['ino']) != (info.st_dev, info.st_ino):
-                            raise ValueError('Ansible workspace differs from its creation proof; preserved')
-                        if record['format'] == 2 and proof['nonce'] is not None and not self.generation.matches(base, proof):
+                    if proof is not None and not self.generation.matches(base, proof):
+                        # Older proofs have no marker: without one, only the same device and inode count.
+                        if (proof.get('nonce') is not None
+                                or (proof['dev'], proof['ino']) != (info.st_dev, info.st_ino)):
                             raise ValueError('Ansible workspace generation differs; preserved')
                     if created_root and record['format'] == 2:
                         proof = self.generation.capture(base)

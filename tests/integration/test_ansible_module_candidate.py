@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
 """Build the optional package and exercise a real isolated Ansible Vault run."""
-import os
+from hashlib import sha256
 from pathlib import Path
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = (ROOT / 'packaging/ci/apt-exchange-version.txt').read_text().strip()
+VERSION = (ROOT / 'packaging/ci/release-version.txt').read_text().strip()
 
 
 def run(args, *, env=None, cwd=None):
@@ -27,6 +27,18 @@ def main():
             assert dependency in depends
         contents = run(['dpkg-deb', '-c', str(package)])
         assert './usr/lib/systemd/system/pxe-tools-worker.service.d/50-ansible.conf' in contents
+        assert run(['dpkg-deb', '-f', package, 'Conflicts']).strip() == 'pxe-tools-applications'
+        unpacked = root / 'unpacked'
+        run(['dpkg-deb', '-x', package, unpacked])
+        payload = unpacked / 'usr/share/pxe-tools/applications'
+        manifest = ROOT / 'modules/applications/files.sha256'
+        expected = {name: digest for digest, name in
+                    (line.split('  ', 1) for line in manifest.read_text().splitlines())}
+        actual = {file.relative_to(payload).as_posix(): sha256(file.read_bytes()).hexdigest()
+                  for file in payload.rglob('*') if file.is_file()}
+        assert actual == expected
+        assert all(line.split()[1] == 'root/root' for line in contents.splitlines()
+                   if './usr/share/pxe-tools/applications' in line)
         duplicate = subprocess.run(['python3', str(builder), str(package), '--release', '--version', VERSION],
                                    capture_output=True)
         assert duplicate.returncode != 0

@@ -3,7 +3,7 @@ import { DropdownMenu, Tooltip } from "@cloudflare/kumo";
 import { FlaskIcon } from "@phosphor-icons/react";
 import { useSyncExternalStore } from "react";
 import { ErreurApi } from "../api/client.ts";
-import type { AffectationWindows } from "../api/types.ts";
+import type { AffectationWindows, SystemeAppareil } from "../api/types.ts";
 import { invalider } from "../api/signal.ts";
 import { APPAREILS_AU_PLUS, type Source } from "../api/source.ts";
 import { annoncer } from "../messages.ts";
@@ -20,15 +20,17 @@ import {
   acmeDemo, certificatDemo, certificatImporteDemo, essaiDemo, majDemo, misesAJourDemo, portDemo, reglagesDemo, reglerDemo,
   reglerReseauDemo, reseauDemo, servicesDemo,
 } from "./reglages.ts";
-import { ansibleDemo, approuverDemo, coffreDemo, gitDemo, moduleDemo, secretDemo } from "./ansible.ts";
+import { applicationsDemo, catalogueApplicationsDemo, programmerApplicationsDemo } from "./applications.ts";
+import { ansibleDemo, approuverDemo, approuverVariablesDemo, coffreDemo, gitDemo, moduleDemo, secretDemo } from "./ansible.ts";
 import {
   changerCompteDemo, comptesDemo, connexionDemo, creerCompteDemo, creerJetonDemo, jetonsDemo, journalDemo, renouvelerJetonDemo, revoquerJetonDemo,
 } from "./comptes.ts";
 import {
   accueilDemo, activiteDemo, annulerSuiviDemo, cloturerSuiviDemo, detailTacheDemo, relancerDemo, suiviDemo, tachesDemo,
 } from "./suivi.ts";
+import { utiliseKickstart } from "../systemes.ts";
 import {
-  activerDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, retirerMediaDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo, usagesMediaDemo,
+  activerDemo, annulerTelechargementDemo, automatiserDemo, bibliothequeDemo, catalogueDemo, choisirDemo, offresDemo, retirerMediaDemo, supprimerSystemeDemo, telechargerDemo, usagesDemo, usagesMediaDemo,
 } from "./systemes.ts";
 import { choisirStockageDemo, creationDemo, creerDossierDemo, dossiersDemo, stockageDemo } from "./stockage.ts";
 import { partageIsoDemo } from "./partage-iso.ts";
@@ -118,8 +120,9 @@ const verifierDemo = (ids: string[]) => verificationDemo(ids.map((id) => ({ id, 
 
 let windowsReserve: { id: string; affectation: NonNullable<AffectationWindows["assignment"]> } | null = null;
 
-const programmerDemo = (id: string) =>
-  modifierDemo(id, () => ({ display_state: "programmee", last_operation: { id: `op-install-${id}`, kind: "install", outcome: "pending", at: new Date().toISOString() } }));
+const programmerDemo = (id: string, systeme?: SystemeAppareil) =>
+  modifierDemo(id, () => ({ display_state: "programmee", ...(systeme ? { planned_system: systeme } : {}),
+    last_operation: { id: `op-install-${id}`, kind: "install", outcome: "pending", at: new Date().toISOString() } }));
 
 export const source: Source = {
   moi: async () => MOI,
@@ -163,18 +166,27 @@ export const source: Source = {
   testerDisques: async (id) => ({ action_id: operationDemo(id, "disktest") }),
   annulerTest: async (id) => modifierDemo(id, (a) => ({ display_state: a.system ? "installe" : "pret", last_operation: null })),
   effacerDisques: async (id) => ({ action_id: operationDemo(id, "wipe") }),
-  optionsInstallation: async (id) => optionsDemo(connu(id)),
+  ...applicationsDemo,
+  optionsInstallation: async (id) => ({ ...optionsDemo(connu(id)), applications: catalogueApplicationsDemo }),
   affectationWindows: async (id) => ({ assignment: windowsReserve?.id === id ? windowsReserve.affectation : null }),
   retirerWindows: async () => {
     windowsReserve = null;
   },
   installer: async (id, { systeme, corps }) => {
-    if (systeme !== "windows") return programmerDemo(id);
+    if (systeme !== "windows") {
+      programmerApplicationsDemo("devices", id, corps.applications ?? []);
+      const image = systeme === "linux" ? optionsDemo(connu(id)).linux?.images.find((i) => i.id === corps.image) : undefined;
+      return programmerDemo(id, image && { family: image.family, version: image.version, installed_at: null });
+    }
     const label = optionsDemo(connu(id)).windows?.models.find((m) => m.id === corps.preset)?.label ?? "Windows";
     windowsReserve = { id, affectation: { label, unattended: corps.setup_mode === "unattended", playbook: null, served: false, applied: false, first_boot: false, expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
   },
   verifierPartition: async (id, demande) => partitionDemo(connu(id), demande),
-  partitionner: async (id) => programmerDemo(id),
+  partitionner: async (id, demande) => {
+    programmerApplicationsDemo("devices", id, demande.applications ?? []);
+    const image = optionsDemo(connu(id)).linux?.images.find((i) => i.id === demande.image);
+    return programmerDemo(id, image && { family: image.family, version: image.version, installed_at: null });
+  },
   modelePropose: async (id) => {
     if (connu(id).system?.family !== "debian") throw new ErreurApi(409, "Aucune installation Debian de cet appareil à enregistrer.", "refused");
     return { series: "trixie", layout: "Disque entier", account: "admin", network: "Automatique (DHCP)", playbook: null, playbook_dropped: false, settings: false, admin_user_pubkeys: "" };
@@ -197,7 +209,19 @@ export const source: Source = {
   suivi: async (action) => suiviDemo(tous(), action),
   annulerSuivi: async (action) => annulerSuiviDemo(tous(), action),
   cloturerSuivi: async (action) => cloturerSuiviDemo(tous(), action),
-  telechargerJournal: () => annoncer("Maquette", "Le journal serait téléchargé.", "info"),
+  telechargerJournal: (action, journal) => {
+    const appareil = tous().find((a) => a.last_operation?.id === action);
+    if (journal === "install" && appareil?.last_operation?.outcome === "failed" && utiliseKickstart(appareil.planned_system?.family ?? "")) {
+      const url = URL.createObjectURL(new Blob(["[packaging.log]\nERROR Dépôt d’installation injoignable.\n"], { type: "text/plain" }));
+      const lien = document.createElement("a");
+      lien.href = url;
+      lien.download = "journal-installation-exemple.txt";
+      lien.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } else {
+      annoncer("Maquette", "Le journal serait téléchargé.", "info");
+    }
+  },
   taches: async (requete) => tachesDemo(requete, etat.traitementArrete),
   tache: async (id) => creationDemo(id) ?? detailTacheDemo(id),
   relancerTache: async (id) => {
@@ -210,6 +234,7 @@ export const source: Source = {
   usagesSysteme: async (id) => usagesDemo(id),
   activerSysteme: async (id, enabled) => activerDemo(id, enabled),
   telechargerSysteme: async (id) => telechargerDemo(id),
+  annulerTelechargement: async (id) => annulerTelechargementDemo(id),
   supprimerSysteme: async (id) => supprimerSystemeDemo(id),
   usagesMedia: async (cle) => usagesMediaDemo(cle),
   retirerMedia: async (cle) => retirerMediaDemo(cle),
@@ -301,6 +326,7 @@ export const source: Source = {
     return { secret: "exemple-de-secret-de-demonstration" };
   },
   approuverSources: async (playbook) => approuverDemo(playbook),
+  approuverVariables: async (digest) => approuverVariablesDemo(digest),
   deverrouillerCoffre: async () => coffreDemo(),
   installerModuleAnsible: async () => undefined,
   commandeAnsible: async () => ({ job_id: "1", action_id: null }),

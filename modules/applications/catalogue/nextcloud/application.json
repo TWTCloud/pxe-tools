@@ -1,0 +1,216 @@
+{
+  "id": "nextcloud",
+  "name": "Nextcloud",
+  "description": {
+    "fr": "Fichiers et agendas partagés",
+    "en": "Shared files and calendars"
+  },
+  "version": "34.0.7",
+  "previous_version": "33.0.12",
+  "images": {
+    "web": {
+      "34.0.7": "nextcloud:34.0.7-apache@sha256:7a66d41166645d1927cae821f9261c4c0f07e5a9faa3a1d8bd8857bd5a930169",
+      "33.0.12": "nextcloud:33.0.12-apache@sha256:f83a5793c5c79a96114730f31cf7f98ce4b5f6b4748ee3f321b29e59a89cbf85"
+    },
+    "db": "postgres:17-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57",
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+  },
+  "recommended": {
+    "memory_mib": 2048,
+    "disk_gib": 20
+  },
+  "field_groups": {
+    "settings": {
+      "fr": "Réglages de Nextcloud",
+      "en": "Nextcloud settings"
+    },
+    "email": {
+      "fr": "Envoi des e-mails",
+      "en": "Sending emails"
+    }
+  },
+  "fields": [
+    {
+      "name": "hostname",
+      "group": null,
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse de l’application",
+        "en": "Application address"
+      },
+      "help": {
+        "fr": "Cette adresse doit mener à la machine avant l’installation.",
+        "en": "This address must point to the machine before installation."
+      }
+    },
+    {
+      "name": "admin_login",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Identifiant de connexion",
+        "en": "Login name"
+      },
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}$"
+    },
+    {
+      "name": "admin_name",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Nom de la première personne",
+        "en": "First administrator’s name"
+      }
+    },
+    {
+      "name": "admin_email",
+      "group": null,
+      "type": "email",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse e-mail de la première personne",
+        "en": "First administrator’s email"
+      }
+    },
+    {
+      "name": "language",
+      "group": "settings",
+      "type": "select",
+      "required": false,
+      "secret": false,
+      "default": "fr",
+      "label": {
+        "fr": "Langue",
+        "en": "Language"
+      },
+      "choices": [
+        "fr",
+        "en"
+      ],
+      "choice_labels": {
+        "fr": {
+          "fr": "Français",
+          "en": "French"
+        },
+        "en": {
+          "fr": "Anglais",
+          "en": "English"
+        }
+      }
+    },
+    {
+      "name": "quota_gib",
+      "group": "settings",
+      "type": "integer",
+      "required": false,
+      "secret": false,
+      "default": 0,
+      "label": {
+        "fr": "Espace par personne (Go)",
+        "en": "Space per person (GiB)"
+      },
+      "min": 0,
+      "help": {
+        "fr": "0 signifie sans limite.",
+        "en": "0 means unlimited."
+      }
+    },
+    {
+      "name": "calendar",
+      "group": "settings",
+      "type": "boolean",
+      "required": false,
+      "secret": false,
+      "default": false,
+      "label": {
+        "fr": "Agenda",
+        "en": "Calendar"
+      }
+    },
+    {
+      "name": "contacts",
+      "group": "settings",
+      "type": "boolean",
+      "required": false,
+      "secret": false,
+      "default": false,
+      "label": {
+        "fr": "Contacts",
+        "en": "Contacts"
+      }
+    },
+    {
+      "name": "smtp_host",
+      "group": "email",
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Serveur de messagerie",
+        "en": "SMTP server"
+      }
+    },
+    {
+      "name": "smtp_port",
+      "group": "email",
+      "type": "integer",
+      "required": false,
+      "secret": false,
+      "default": 587,
+      "label": {
+        "fr": "Port du serveur de messagerie",
+        "en": "SMTP port"
+      },
+      "min": 1,
+      "max": 65535
+    },
+    {
+      "name": "smtp_user",
+      "group": "email",
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Identifiant de messagerie",
+        "en": "SMTP username"
+      }
+    },
+    {
+      "name": "smtp_password",
+      "group": "email",
+      "type": "string",
+      "required": false,
+      "secret": true,
+      "default": null,
+      "label": {
+        "fr": "Mot de passe de messagerie",
+        "en": "SMTP password"
+      }
+    },
+    {
+      "name": "smtp_from",
+      "group": "email",
+      "type": "email",
+      "required": false,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse d’expédition",
+        "en": "Sender address"
+      }
+    }
+  ]
+}

@@ -12,7 +12,7 @@ import { Cadre, EnTete, LogoFamille, Page } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
 import { aller, useRoute } from "../route.ts";
-import { famille } from "../systemes.ts";
+import { estProxmox, famille } from "../systemes.ts";
 import { FenetreMedia, type Editeur } from "./media.tsx";
 
 /** `null` hors de la sélection multiple. */
@@ -28,7 +28,8 @@ export function Catalogue() {
   const [processeur, setProcesseur] = useState<"amd64" | "arm64">("amd64");
   const [choisies, setChoisies] = useState<string[] | null>(null);
   // Une tâche Red Hat en échec renvoie ici : la fenêtre s’ouvre aussitôt.
-  const demande = useRoute().parametres.get("media") === "rhel" ? "rhel" : null;
+  const media = useRoute().parametres.get("media");
+  const demande = media === "rhel" || media === "sles" ? media : null;
   const [editeur, setEditeur] = useState<Editeur | null>(demande);
   const fermerEditeur = () => {
     setEditeur(null);
@@ -58,7 +59,7 @@ export function Catalogue() {
       />
       {erreur && <Banner className="mb-4" variant="error" title="Le catalogue n’a pas pu être lu" description={erreur.message} />}
       {donnees?.refresh.failed && <Banner className="mb-4" variant="alert" title="La dernière recherche de versions a échoué" description="Les versions connues restent affichées." />}
-      {donnees?.proxmox_unavailable && <Banner className="mb-4" variant="alert" title="La source Proxmox VE est indisponible" description="Les dernières images vérifiées sont affichées." />}
+      {donnees?.proxmox_unavailable && <Banner className="mb-4" variant="alert" title="La source Proxmox est indisponible" description="Les dernières images vérifiées sont affichées." />}
       {!donnees ? !erreur && <div className="flex justify-center py-16"><Loader aria-label="Chargement" /></div> : (
         <LayerCard>
           <LayerCard.Primary className="gap-0 overflow-hidden p-0">
@@ -66,11 +67,16 @@ export function Catalogue() {
               {donnees.families.filter((f) => f.series.length > 0).map((f) => (
                 <LigneCatalogue key={f.code} famille={f} colonne={processeur === "amd64" ? 0 : 1} proxmoxPret={donnees.pxe_ready} selection={selection} telecharger={modifiable ? telecharger : null} />
               ))}
-              {modifiable && (["windows", "rhel"] as const).map((e) => (
+              {modifiable && (["windows", "rhel", "sles"] as const).filter((e) => e !== "sles" || donnees.sles_import).map((e) => (
                 <li key={e} className="flex flex-wrap items-center gap-4 border-t border-kumo-hairline px-4 py-4">
                   <Cadre><LogoFamille id={e} taille={24} /></Cadre>
                   <div className="min-w-0 flex-1">
-                    <h2 className="m-0 text-lg leading-6 font-medium">{famille(e).nom}</h2>
+                    <div className="flex flex-wrap items-baseline gap-x-2">
+                      <h2 className="m-0 text-lg leading-6 font-medium">{famille(e).nom}</h2>
+                      {e !== "windows" && donnees[`${e}_import`]?.arches.includes(processeur) && (
+                        <span className="chiffres text-sm text-kumo-subtle">{donnees[`${e}_import`]?.versions.join(", ")}</span>
+                      )}
+                    </div>
                     <p className="m-0 text-base text-pretty text-kumo-subtle">{famille(e).usage}</p>
                   </div>
                   <Button variant="secondary" icon={PlusIcon} aria-label={`Ajouter ${famille(e).nom}`} onClick={() => setEditeur(e)}>Ajouter…</Button>
@@ -115,7 +121,7 @@ export const recommandee = (f: FamilleCatalogue): VersionCatalogue | undefined =
 interface PropsVersion {
   nom: string;
   cellule: CaseCatalogue | null | undefined;
-  /** Proxmox VE se prépare avec l’adresse du serveur : il faut le démarrage par le réseau. */
+  /** Un média Proxmox se prépare avec l’adresse du serveur : il faut le démarrage par le réseau. */
   bloquee: boolean;
   selection: Selection;
   telecharger: ((valeurs: string[]) => unknown) | null;
@@ -161,7 +167,7 @@ function LigneCatalogue({ famille: entree, colonne, proxmoxPret, selection, tele
   const versions = entree.series.flatMap((s) => s.versions.map((v) => ({ v, serie: s.name, canal: s.channel })));
   const autres = versions.filter(({ v }) => v !== principale);
   const rangees = autres.filter(({ v }) => v.archived).length;
-  const commun = { bloquee: entree.code === "proxmox" && !proxmoxPret, selection, telecharger };
+  const commun = { bloquee: estProxmox(entree.code) && !proxmoxPret, selection, telecharger };
   return (
     <li className="border-t border-kumo-hairline first:border-t-0">
       <Collapsible.Root open={ouvert} onOpenChange={setOuvert}>

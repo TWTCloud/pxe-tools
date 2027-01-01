@@ -1,0 +1,7 @@
+twt-deploy-ansible (0.1.0~beta76) stable; urgency=medium
+
+  * Installez Nextcloud, Dolibarr ou DocuSeal avec un système compatible.
+  * Le module reconnaît son espace de travail après un redémarrage si sa
+    marque de création est intacte, même si le disque a changé de numéro.
+
+ -- TWT Deploy <security@pxetools.com>  Tue, 29 Dec 2026 13:42:43 +0100

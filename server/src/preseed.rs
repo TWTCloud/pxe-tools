@@ -139,7 +139,13 @@ pub fn serve(
     {
         return Ok(reply(503, "# ERREUR : jeton d'action invalide\n"));
     }
-    let seed = match Profile::new(&tx, &machine, &config, &mac) {
+    let applications: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM application_installs
+         WHERE machine_action_id=?1 AND machine_id=?2 AND status='pending')",
+        rusqlite::params![action_id, machine.id],
+        |row| row.get(0),
+    )?;
+    let seed = match Profile::new(&tx, &machine, &config, &mac, applications) {
         Ok(profile) => profile,
         Err(ProfileError::Db(error)) => return Err(error),
         Err(ProfileError::Invalid(reason)) => {
@@ -173,7 +179,8 @@ fn reply(status: u16, body: impl Into<String>) -> HttpResponse {
     response(status, TEXT, body).with_header(header("Cache-Control", "no-store"))
 }
 
-enum ProfileError {
+#[derive(Debug)]
+pub(crate) enum ProfileError {
     Invalid(&'static str),
     Db(rusqlite::Error),
 }
@@ -192,7 +199,7 @@ pub(crate) fn validate_plan(
     machine: &Machine,
     config: &Value,
 ) -> rusqlite::Result<Result<(), &'static str>> {
-    match Profile::new(db, machine, config, &machine.mac) {
+    match Profile::new(db, machine, config, &machine.mac, false) {
         Ok(_) => Ok(Ok(())),
         Err(ProfileError::Invalid(message)) => Ok(Err(message)),
         Err(ProfileError::Db(error)) => Err(error),
@@ -213,7 +220,7 @@ struct Profile {
     root_hash: String,
     user_keys: Vec<String>,
     remote_keys: Vec<String>,
-    ansible: Option<(String, String)>,
+    ansible: Option<AnsibleAccess>,
     advanced: Value,
 }
 
@@ -224,6 +231,7 @@ impl Profile {
         machine: &Machine,
         config: &Value,
         boot: &str,
+        applications: bool,
     ) -> Result<Self, ProfileError> {
         let invalid = ProfileError::Invalid;
         let distro = distro_codename(config);
@@ -330,29 +338,12 @@ impl Profile {
                 .then(|| url.to_owned())
             })
             .collect();
-        let ansible_requested = config["ansible_role"]
-            .as_str()
-            .is_some_and(|role| !php_trim(role).is_empty())
-            && setting(db, "ansible_enabled")? == "on";
-        let ansible = if ansible_requested {
-            let key = setting(db, "ansible_ssh_pubkey")?;
-            let key = php_trim(&key);
-            if !key.is_empty() && !public_key(key) {
-                return Err(invalid("clé publique du module Ansible invalide."));
-            }
-            let technical = setting(db, "ansible_target_user")?;
-            let technical = php_trim(&technical);
-            let technical = if technical.is_empty() {
-                "ansible"
-            } else {
-                technical
-            };
-            if !technical_account(technical) {
-                return Err(invalid(
-                    "nom du compte technique du module Ansible invalide.",
-                ));
-            }
-            (!key.is_empty()).then(|| (technical.to_owned(), key.to_owned()))
+        let requested = applications
+            || config["ansible_role"]
+                .as_str()
+                .is_some_and(|role| !php_trim(role).is_empty());
+        let ansible = if requested {
+            AnsibleAccess::read(db)?
         } else {
             None
         };
@@ -499,23 +490,10 @@ impl Profile {
     }
 
     fn append_accounts(&self, late: &mut Vec<String>) {
-        if let Some((user, key)) = &self.ansible {
-            late.push(format!("in-target /usr/sbin/groupadd -f {user}"));
-            late.push(format!("in-target /usr/bin/id -u {user} >/dev/null 2>&1 || in-target /usr/sbin/useradd -m -s /bin/bash -g {user} -G sudo {user}"));
-            let file = format!("/home/{user}/.ssh/authorized_keys");
+        if let Some(access) = &self.ansible {
             late.push(format!(
-                "in-target /usr/bin/install -d -m 0700 -o {user} -g {user} /home/{user}/.ssh"
-            ));
-            late.push(write_target(&file, format!("{key}\n")));
-            late.push(format!("in-target /bin/chown {user}:{user} {file}"));
-            late.push(format!("in-target /bin/chmod 0600 {file}"));
-            late.push(write_target(
-                &format!("/etc/sudoers.d/{user}"),
-                format!("{user} ALL=(ALL) NOPASSWD:ALL\n"),
-            ));
-            late.push(format!("in-target /bin/chmod 0440 /etc/sudoers.d/{user}"));
-            late.push(format!(
-                "in-target /usr/sbin/visudo -cf /etc/sudoers.d/{user}"
+                "in-target /bin/sh -ec '{}' || exit 1",
+                access.commands(" -G sudo")
             ));
         }
         let user = &self.user;
@@ -903,6 +881,59 @@ fn valid_disk(path: &str) -> bool {
     })
 }
 
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub(crate) struct AnsibleAccess {
+    pub(crate) user: String,
+    key: String,
+}
+
+impl AnsibleAccess {
+    pub(crate) fn read(db: &Connection) -> Result<Option<Self>, ProfileError> {
+        if setting(db, "ansible_enabled")? != "on" {
+            return Ok(None);
+        }
+        let key = setting(db, "ansible_ssh_pubkey")?;
+        let key = php_trim(&key);
+        let user = setting(db, "ansible_target_user")?;
+        let user = match php_trim(&user) {
+            "" => "ansible",
+            user => user,
+        };
+        if !technical_account(user) {
+            return Err(ProfileError::Invalid(
+                "nom du compte technique du module Ansible invalide.",
+            ));
+        }
+        if !key.is_empty() && !public_key(key) {
+            return Err(ProfileError::Invalid(
+                "clé publique du module Ansible invalide.",
+            ));
+        }
+        Ok((!key.is_empty()).then(|| Self {
+            user: user.into(),
+            key: key.into(),
+        }))
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        technical_account(&self.user) && public_key(&self.key)
+    }
+
+    pub(crate) fn commands(&self, groups: &str) -> String {
+        let user = &self.user;
+        let key = STANDARD.encode(format!("{}\n", self.key));
+        let sudoers = STANDARD.encode(format!("{user} ALL=(ALL) NOPASSWD:ALL\n"));
+        format!(
+            "umask 077; /usr/sbin/groupadd -f {user}; id -u {user} >/dev/null 2>&1 || /usr/sbin/useradd -m -s /bin/bash -g {user}{groups} {user}; \
+             install -d -m 0700 -o {user} -g {user} /home/{user}/.ssh; \
+             echo {key} | base64 -d > /home/{user}/.ssh/authorized_keys; \
+             chown {user}:{user} /home/{user}/.ssh/authorized_keys; chmod 0600 /home/{user}/.ssh/authorized_keys; \
+             echo {sudoers} | base64 -d > /etc/sudoers.d/{user}; chmod 0440 /etc/sudoers.d/{user}; \
+             /usr/sbin/visudo -cf /etc/sudoers.d/{user}"
+        )
+    }
+}
+
 pub(crate) fn public_key(key: &str) -> bool {
     let mut parts = key.split_ascii_whitespace();
     let (Some(kind), Some(bytes)) = (parts.next(), parts.next()) else {
@@ -910,6 +941,7 @@ pub(crate) fn public_key(key: &str) -> bool {
     };
     let payload = bytes.trim_end_matches('=');
     !key.contains(['\r', '\n'])
+        && !key.contains("PRIVATE KEY-----")
         && !payload.is_empty()
         && bytes.len() - payload.len() <= 2
         && payload
@@ -922,6 +954,10 @@ pub(crate) fn public_key(key: &str) -> bool {
                         .bytes()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             }))
+}
+
+pub(crate) fn public_keys(value: &str) -> impl Iterator<Item = &str> {
+    value.lines().map(str::trim).filter(|line| !line.is_empty())
 }
 
 // Debian n’entretient que la partition EFI montée : ce script tient celles de tous les disques de
@@ -1083,6 +1119,34 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_application_opens_ssh_even_without_a_personal_playbook() {
+        for with_application in [false, true] {
+            let mut db = device();
+            db.execute_batch(
+                "INSERT INTO settings(key,value) VALUES('ansible_enabled','on'),
+                 ('ansible_ssh_pubkey','ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExempleFictif');
+                 INSERT INTO actions(id,machine_id,type,status,token)
+                 VALUES(2,1,'install_only','pending',
+                        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+                 UPDATE machines SET install_config_json=json_set(install_config_json,'$._pending_action_id',2)
+                 WHERE id=1;",
+            )
+            .unwrap();
+            if with_application {
+                db.execute(
+                    "INSERT INTO application_installs(machine_id,machine_action_id,application,version,
+                     settings_json,facade_json) VALUES(1,2,'nextcloud','1.2.3','{}','{}')",
+                    [],
+                )
+                .unwrap();
+            }
+            let (status, body) = request(&mut db, PRIMARY);
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(body.contains("/home/ansible/.ssh/authorized_keys"), with_application);
+        }
+    }
+
+    #[test]
     fn an_unrecorded_or_shared_card_receives_nothing() {
         let mut db = device();
         let (status, body) = request(&mut db, "02:00:00:00:00:03");
@@ -1161,7 +1225,7 @@ mod tests {
             "partition_custom_json": plan.to_string(),
             "advanced": {"bootloader": {"bootdev": bootdev}},
         });
-        let Ok(profile) = Profile::new(&db, &machine, &config, &machine.mac) else {
+        let Ok(profile) = Profile::new(&db, &machine, &config, &machine.mac, false) else {
             panic!("RAID profile refused");
         };
         profile.render(&machine.mac, Ipv4Addr::new(192, 0, 2, 1), 1, None)

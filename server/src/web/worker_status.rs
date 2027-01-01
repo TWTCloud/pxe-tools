@@ -56,7 +56,7 @@ pub(super) fn problem(db: &Connection, now: i64) -> rusqlite::Result<Option<Prob
                    UNION ALL
                    SELECT COALESCE(updated_at,created_at) FROM os_images WHERE enabled=1 AND status='pending')),
                 EXISTS(SELECT 1 FROM init_jobs WHERE status='running')
-                  OR EXISTS(SELECT 1 FROM os_images WHERE status='downloading')",
+                  OR EXISTS(SELECT 1 FROM os_images WHERE status IN ('downloading','finalizing','cancelling'))",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;

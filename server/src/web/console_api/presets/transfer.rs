@@ -130,7 +130,7 @@ pub(super) fn import(path: &Path, upload: &Upload, ansible: bool) -> Result<Repl
     let name = text(&payload, "name").to_owned();
     let family = text(&payload, "distro").to_owned();
     let password = upload.password.as_deref().filter(|password| !password.is_empty());
-    if !matches!(family.as_str(), "windows" | "proxmox")
+    if !matches!(family.as_str(), "windows" | "proxmox" | "proxmox-backup")
         && !preseed::technical_account(text(&payload, "admin_user_login"))
     {
         return Ok(refused(Refusal::invalid(

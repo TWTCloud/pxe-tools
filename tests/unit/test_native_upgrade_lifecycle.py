@@ -23,6 +23,7 @@ spec = importlib.util.spec_from_file_location('native_upgrade', ROOT / 'packagin
 lifecycle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lifecycle)
 EXCHANGE_VERSION = (ROOT / 'packaging/ci/apt-exchange-version.txt').read_text().strip()
+RELEASE_VERSION = (ROOT / 'packaging/ci/release-version.txt').read_text().strip()
 INSTALLED_UNITS = set(lifecycle.UNITS) - {lifecycle.LEGACY_MONITOR_UNIT}
 
 
@@ -174,6 +175,51 @@ class PackageOwnership(unittest.TestCase):
                         self.assertEqual(lifecycle.check_package(root, package, legacy, EXCHANGE_VERSION, []),
                                          (True, {}))
                         run.assert_called_once_with(['dpkg', '--compare-versions', version, 'lt', EXCHANGE_VERSION])
+
+    def test_application_files_are_checked_and_owned_by_the_ansible_module(self):
+        spec = importlib.util.spec_from_file_location(
+            'ansible_package', ROOT / 'packaging/native/build-local-ansible-package.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        module = ROOT / builder.APPLICATIONS
+        manifest = (module / 'files.sha256').read_text().splitlines()
+        expected = {name: digest for digest, name in (line.split('  ', 1) for line in manifest)}
+        run = subprocess.run
+
+        def pack(command, **options):
+            if command[0] == 'dpkg':
+                return
+            if command[0] != 'dpkg-deb':
+                return run(command, **options)
+            staged, archive = map(Path, command[-2:])
+            control = (staged / 'DEBIAN/control').read_text()
+            payload = staged / builder.APPLICATIONS_PAYLOAD
+            if control.startswith('Package: twt-deploy-ansible\n'):
+                actual = {file.relative_to(payload).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+                          for file in payload.rglob('*') if file.is_file()}
+                self.assertEqual(actual, expected)
+                self.assertIn('Conflicts: pxe-tools-applications\n', control)
+                preinst = (staged / 'DEBIAN/preinst').read_text()
+                for name, digest in expected.items():
+                    self.assertIn(json.dumps([f'/{builder.APPLICATIONS_PAYLOAD}/{name}', digest]), preinst)
+            else:
+                self.assertFalse(payload.exists())
+            archive.touch()
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(builder.subprocess, 'run', side_effect=pack):
+            root = Path(temporary)
+            for package in ('twt-deploy-ansible', 'pxe-tools-ansible'):
+                builder.build(root / f'{package}.deb', RELEASE_VERSION, package_name=package)
+            modified = root / 'applications.yml'
+            modified.write_text('# ancienne version\n')
+            checked_file = builder.source_inventory.checked_file
+
+            def input_file(root, path, tracked):
+                return modified if path == module / 'applications.yml' else checked_file(root, path, tracked)
+
+            with patch.object(builder.source_inventory, 'checked_file', side_effect=input_file):
+                with self.assertRaisesRegex(ValueError, 'Application package input changed'):
+                    builder.build(root / 'invalid.deb', RELEASE_VERSION, package_name='twt-deploy-ansible')
 
 
 @contextmanager
@@ -608,7 +654,7 @@ class NativeUpgrade(unittest.TestCase):
         self.assertIn(command, str(error.exception))
         self.assertEqual(self.subject.load(), original)
 
-    def test_beta75_preinst_resumes_blocked_ubuntu_upgrade_without_replacing_the_snapshot(self):
+    def test_candidate_preinst_resumes_blocked_ubuntu_upgrade_without_replacing_the_snapshot(self):
         os_release = self.root / 'etc/os-release'
         for version, option in (('0.1.0~beta73', 'install'), ('0.1.0~beta74', 'upgrade')):
             with self.subTest(version=version):
@@ -617,7 +663,7 @@ class NativeUpgrade(unittest.TestCase):
                     self.subject.configure(begin=True)
                     os_release.write_text('ID=debian\n')
                     with self.assertRaisesRegex(RuntimeError, 'La configuration .* a commencé'):
-                        self.subject.prepare('0.1.0~beta75')
+                        self.subject.prepare(RELEASE_VERSION)
                 os_release.write_text('ID=ubuntu\n')
                 original = self.subject.load()
                 snapshot = self.snapshot()
@@ -625,7 +671,7 @@ class NativeUpgrade(unittest.TestCase):
                           (snapshot / 'manifest.json', snapshot / 'database.sqlite')}
                 self.assertFalse(self.systemd.active)
                 self.row("UPDATE settings SET value='live-data' WHERE key='fixture'")
-                args = ['-', 'check-package', 'twt-deploy', 'pxe-tools', '0.1.0~beta75', option]
+                args = ['-', 'check-package', 'twt-deploy', 'pxe-tools', RELEASE_VERSION, option]
                 is_dir = Path.is_dir
                 with patch.object(lifecycle, 'Lifecycle', return_value=self.subject), \
                         patch.object(lifecycle.sys, 'argv', args), \
@@ -639,7 +685,7 @@ class NativeUpgrade(unittest.TestCase):
                 self.assertEqual(self.systemd.active, INSTALLED_UNITS)
                 self.assertIsNone(self.subject.load())
                 completion = json.loads((snapshot / 'result.json').read_text())
-                self.assertEqual(completion['version'], '0.1.0~beta75')
+                self.assertEqual(completion['version'], RELEASE_VERSION)
                 self.assertEqual(completion['phase'], 'complete')
                 self.assertEqual({file: file.read_bytes() for file in backup}, backup)
                 with database_connection(self.db) as connection:

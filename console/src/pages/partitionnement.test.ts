@@ -5,7 +5,7 @@ import { ErreurApi } from "../api/client.ts";
 import type { OptionsInstallation, VerificationPartition } from "../api/types.ts";
 import { ecrireRecette, partitionsDe } from "../modeles/recette.ts";
 import { choixDebian, erreursDe, reglagesInitiaux, systemesDe, type Systeme } from "./installation.ts";
-import { changerRecette, choisirDisque, confirmationPartition, demandePartition, partirDe, refusPartitionnement, retourPartition } from "./partitionnement.ts";
+import { changerRecette, choisirDisque, confirmationPartition, demandePartition, exemples, partirDe, refusPartitionnement, retourPartition } from "./partitionnement.ts";
 
 const OPTIONS = options as OptionsInstallation;
 const DEBIAN = systemesDe(OPTIONS)[0] as Extract<Systeme, { type: "debian" }>;
@@ -141,4 +141,31 @@ test("un_refus_ramene_a_l_etape_qui_le_corrige", () => {
   expect(retourPartition(new ErreurApi(422, "La recette dépasse la taille du disque.", "invalid_request", "partition_recipe")).etape).toBe("disque");
   expect(retourPartition(new ErreurApi(409, "Ce disque ne correspond plus à l’inventaire.", "refused")).etape).toBe("disque");
   expect(retourPartition(new ErreurApi(422, "Indiquez le nom d’hôte.", "invalid_request", "hostname")).etape).toBe("reglages");
+});
+
+test("Kickstart commence par LVM en XFS et propose les miroirs avec deux disques", () => {
+  const { chemins } = DISQUES;
+  const [lvm, simple, raid, raidLvm] = exemples(chemins, false, true);
+  expect(lvm!.recette.groupes[0]!.volumes.find((v) => v.montage === "/")?.format).toBe("xfs");
+  expect(simple!.recette.groupes).toEqual([]);
+  expect(raid!.recette.grappes.map((g) => [g.niveau, g.lvm])).toEqual([[1, false]]);
+  expect(raidLvm!.recette.grappes.map((g) => [g.niveau, g.lvm])).toEqual([[1, false], [1, true]]);
+  for (const { recette } of [lvm!, simple!, raid!, raidLvm!]) {
+    expect(refusPartitionnement(recette, chemins, "UEFI", true)).toEqual([]);
+    expect(refusPartitionnement(recette, chemins, "BIOS", true)).toContain("Utilisez le mode UEFI, avec une partition EFI sur chaque disque.");
+  }
+  expect(exemples(chemins.slice(0, 1), false, true)).toHaveLength(2);
+});
+
+test("la vérification Kickstart envoie ses réglages et la confirmation ajoute le mot de passe", () => {
+  const systeme = { cle: "rocky", type: "linux", famille: "rocky", nom: "Rocky Linux 9",
+    image: { id: "rocky-9", family: "rocky", version: "9", supports_ansible: true } } as const;
+  const plan = partirDe(undefined, { ...DISQUES, bios: false, kickstart: true });
+  const saisie = { ...reglages, compte: "technique", langue: "fr_FR.UTF-8", ansible: "off" as const, motDePasse: "phrase-de-demo", motDePasse2: "phrase-de-demo" };
+  const demande = demandePartition(systeme, undefined, saisie, plan);
+  expect(demande).toMatchObject({ system: "rocky", image: "rocky-9", login: "technique", locale: "fr_FR.UTF-8", ansible_mode: "off" });
+  for (const champ of ["password", "admin_user_login", "domain", "confirm"]) expect(demande).not.toHaveProperty(champ);
+  const confirmation = confirmationPartition(demande, { ...(review as VerificationPartition), erase: [], password_required: true }, saisie, false);
+  expect(confirmation).toMatchObject({ confirm: true, password: "phrase-de-demo", password_confirm: "phrase-de-demo" });
+  expect(confirmation).not.toHaveProperty("admin_user_password");
 });

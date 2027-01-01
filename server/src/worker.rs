@@ -25,6 +25,7 @@ pub fn recover(path: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    crate::applications::interrupt(&tx)?;
     let deletions = tx.execute(
         "UPDATE init_jobs SET status='pending', updated_at=CURRENT_TIMESTAMP
          WHERE status='running' AND (job_type GLOB 'image:delete:*'
@@ -38,12 +39,7 @@ pub fn recover(path: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
          WHERE status='running'",
         [],
     )?;
-    let downloads = tx.execute(
-        "UPDATE os_images SET status='pending', updated_at=CURRENT_TIMESTAMP,
-         error_msg=COALESCE(error_msg,'') || ' [reaper: worker redémarré]'
-         WHERE status='downloading'",
-        [],
-    )?;
+    let downloads = download::recover(&tx, path)?;
     tx.commit()?;
     println!(
         "{}",

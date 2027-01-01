@@ -2,7 +2,7 @@
 # bootstrap-download-image-iso — Téléchargement ISO + extraction kernel/initrd.
 #
 # Spec catalogue v2 (mai 2026) — utilisé pour les distros dont extract_method
-# = 'iso_extract' (Debian, Ubuntu). Le worker brancche sur ce script via
+# = 'iso_extract'. Le worker utilise ce script via
 # `run_image_download` en lisant os_images.extract_method.
 #
 # Input : env IMAGE_ID (row os_images).
@@ -51,19 +51,20 @@ if ! safe_component "$distro" || ! safe_component "$version_full" || ! safe_comp
     echo '[download-image-iso] ERREUR : identité de catalogue invalide.' >&2; exit 1
 fi
 
+start_standalone_download || exit 1
 if [ -z "$iso_url" ]; then
     echo "[download-image-iso] ERREUR : iso_url vide pour id=$IMAGE_ID ($distro/$version_full/$arch)" >&2
     sqlite3 "$PXE_DB_PATH" \
-        "UPDATE os_images SET status='failed', error_msg='Adresse de téléchargement manquante', updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID"
+        "UPDATE os_images SET status='failed', error_msg='Adresse de téléchargement manquante', updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID AND status='downloading'"
     exit 2
 fi
 
 label="$distro $version_full $arch"
 dest_dir="$HTTP_ROOT/netboot/$distro/$version_full/$arch"
-if [ "${PXE_SERVICE_MANAGER:-}" = systemd ]; then
+if [ "${PXE_SERVICE_MANAGER:-}" = systemd ] && [ "$distro" != opensuse ]; then
     python3 "$(dirname "${BASH_SOURCE[0]}")/validate-native-runtime.py" http-tree "$HTTP_ROOT" "netboot/$distro/$version_full/$arch"
 fi
-stage_dir=$(mktemp -d /var/tmp/pxe-image.XXXXXXXX)
+stage_dir=$(image_stage "${IMAGE_STAGE_ROOT:-/var/tmp}")
 iso_stage_dir="$stage_dir"
 cleanup() {
     if [ "$iso_stage_dir" != "$stage_dir" ]; then
@@ -77,13 +78,13 @@ trap 'exit 1' HUP INT TERM
 # entre les deux : elle n’y est alors déposée qu’au moment de sa conservation.
 if [ -n "${PXE_ISO_STORAGE_PATH:-}" ] \
    && python3 "$(dirname "${BASH_SOURCE[0]}")/local_disk.py" "$PXE_ISO_STORAGE_PATH"; then
-    iso_stage_dir=$(mktemp -d "$PXE_ISO_STORAGE_PATH/pxe-image.XXXXXXXX")
+    iso_stage_dir=$(image_stage "$PXE_ISO_STORAGE_PATH")
 fi
 iso_path="$iso_stage_dir/.tmp.iso"
 publisher="$(dirname "${BASH_SOURCE[0]}")/publish-verified-image.py"
+media_preparer="$(dirname "${BASH_SOURCE[0]}")/prepare-pxe-media.py"
 
 echo "[download-image-iso] ▶ id=$IMAGE_ID $label"
-echo "[download-image-iso]   iso_url=$iso_url"
 echo "[download-image-iso]   dest_dir=$dest_dir"
 
 sql_quote() { printf "%s" "$1" | sed "s/'/''/g"; }
@@ -93,7 +94,8 @@ publish() {
     local safe
     safe=$(sql_quote "$message")
     sqlite3 "$PXE_DB_PATH" \
-        "UPDATE os_images SET message='$safe', progress_percent=$pct, updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID" \
+        "UPDATE os_images SET message='$safe', progress_percent=$pct, updated_at=strftime('%Y-%m-%d %H:%M:%S','now')
+         WHERE id=$IMAGE_ID AND status IN ('downloading','finalizing')" \
         2>/dev/null || true
 }
 publish_error() {
@@ -101,7 +103,8 @@ publish_error() {
     local safe
     safe=$(sql_quote "$err")
     sqlite3 "$PXE_DB_PATH" \
-        "UPDATE os_images SET status='failed', error_msg='$safe', updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID" \
+        "UPDATE os_images SET status='failed', error_msg='$safe', updated_at=strftime('%Y-%m-%d %H:%M:%S','now')
+         WHERE id=$IMAGE_ID AND status IN ('downloading','finalizing')" \
         2>/dev/null || true
 }
 
@@ -133,6 +136,9 @@ iso_paths_for() {
             # live-server : casper/vmlinuz + casper/initrd (sans .gz)
             echo "casper/vmlinuz casper/initrd"
             ;;
+        oracle) echo "images/pxeboot/vmlinuz images/pxeboot/initrd.img" ;;
+        opensuse) echo "Agama" ;;
+        xcp-ng) [[ "$version_full/$arch" = 8.3/amd64 ]] && echo "XCP-ng" ;;
         *) return 1 ;;
     esac
 }
@@ -148,14 +154,16 @@ initrd_in_iso=$(awk '{print $2}' <<< "$iso_paths")
 # 1. Sonde la taille de l'ISO (pour progress %)
 # ------------------------------------------------------------------------
 publish "$label · préparation du téléchargement…" 1
-iso_size=$(curl -ILs --max-time 10 "$iso_url" 2>/dev/null \
-    | awk 'tolower($1) == "content-length:" { gsub("\r","",$2); print $2 }' | tail -1)
-if [ -z "$iso_size" ] || [ "$iso_size" = "0" ]; then
-    # Fallback : certains miroirs ne renvoient pas Content-Length sur HEAD mais
-    # honorent une requête Range — Content-Range donne la taille totale sans
-    # télécharger l'ISO (bytes 0-0/TOTAL).
-    iso_size=$(curl -sL --max-time 10 -D - -o /dev/null -H "Range: bytes=0-0" "$iso_url" 2>/dev/null \
-        | awk 'tolower($1) == "content-range:" { print $NF }' | awk -F/ '{gsub("\r","",$2); print $2}' | tail -1)
+if [[ "$distro" = oracle || "$distro" = opensuse || "$distro" = xcp-ng ]]; then
+    iso_size=$(bounded_download 64 20 python3 "$media_preparer" --probe-iso "$iso_url" 2>/dev/null) || iso_size=0
+else
+    iso_size=$(curl -ILs --max-time 10 "$iso_url" 2>/dev/null \
+        | awk 'tolower($1) == "content-length:" { gsub("\r","",$2); print $2 }' | tail -1 || true)
+    if [ -z "$iso_size" ] || [ "$iso_size" = "0" ]; then
+        # Certains miroirs donnent la taille totale seulement dans Content-Range.
+        iso_size=$(curl -sL --max-time 10 -D - -o /dev/null -H "Range: bytes=0-0" "$iso_url" 2>/dev/null \
+            | awk 'tolower($1) == "content-range:" { print $NF }' | awk -F/ '{gsub("\r","",$2); print $2}' | tail -1 || true)
+    fi
 fi
 [[ "$iso_size" =~ ^[1-9][0-9]{0,14}$ ]] || iso_size=0
 echo "[download-image-iso]   taille upstream : $(human_size "$iso_size")"
@@ -167,10 +175,20 @@ fi
 # ------------------------------------------------------------------------
 # 2. Download avec progress live (50% du job)
 # ------------------------------------------------------------------------
+download_catalog_iso() {
+    local blocks="$1" seconds="$2" url="$3" output="$4"
+    bounded_download "$blocks" "$seconds" python3 "$media_preparer" \
+        --download-iso "$url" "$output" "$((blocks * 1024))" >/dev/null
+}
+
 publish "$label · téléchargement…" 2
-# 16 Gio et 12 h : large marge pour une ISO d'installation.
-( bounded_download 16777216 43200 \
-    wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" ) &
+# Les DVD Oracle contiennent les dépôts de paquets complets.
+if [[ "$distro" = oracle || "$distro" = opensuse || "$distro" = xcp-ng ]]; then
+    ( download_catalog_iso 67108864 43200 "$iso_url" "$iso_path" ) &
+else
+    ( bounded_download 16777216 43200 \
+        wget --tries=3 --timeout=60 --connect-timeout=10 -q -O "$iso_path" "$iso_url" ) &
+fi
 wget_pid=$!
 
 while kill -0 "$wget_pid" 2>/dev/null; do
@@ -199,7 +217,7 @@ done
 
 if ! wait "$wget_pid"; then
     rm -f "$iso_path"
-    publish_error "Échec du téléchargement"
+    publish_error "Impossible de télécharger l’image depuis $(download_host "$iso_url")."
     echo "[download-image-iso] ✗ wget failed" >&2
     exit 1
 fi
@@ -209,18 +227,80 @@ echo "[download-image-iso]   ✓ ISO téléchargé ($(human_size "$iso_real_size
 
 # ------------------------------------------------------------------------
 # 2b. Vérification d'intégrité de l'ISO (F-05) — AVANT toute extraction.
-#     SHA256SUMS du dossier + signature CD détachée (.sign Debian / .gpg Ubuntu)
-#     vérifiée via clé officielle épinglée, puis SHA256 de l'ISO. Fail-closed.
+#     SHA256SUMS à signature détachée (Debian, Ubuntu) ou empreintes signées
+#     en clair (Oracle), puis SHA256 de l'ISO.
 # ------------------------------------------------------------------------
 publish "$label · vérification d'intégrité…" 52
-if ! verify_iso_gpg "$iso_path" "$iso_url" "$distro"; then
+verify_downloaded_iso() {
+    if [ "$distro" = opensuse ]; then
+        [[ "${OPENSUSE_ISO_SHA512:-}" =~ ^[0-9a-f]{128}$ ]] \
+            && printf '%s  %s\n' "$OPENSUSE_ISO_SHA512" "$iso_path" | sha512sum --strict -c -
+    elif [ "$distro" = xcp-ng ]; then
+        [[ "${XCP_NG_ISO_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
+            && printf '%s  %s\n' "$XCP_NG_ISO_SHA256" "$iso_path" | sha256sum --strict -c -
+    else
+        verify_iso_gpg "$iso_path" "$iso_url" "$distro"
+    fi
+}
+verify_downloaded_iso || {
+    publish_verification_error "$?" "${ORACLE_CHECKSUM_URL:-$iso_url}" \
+        "La vérification de l’intégrité de l’image a échoué."
     rm -f "$iso_path"
-    publish_error "Vérification d'intégrité de l'image échouée (signature ou somme de contrôle invalide) — image rejetée."
     echo "[download-image-iso] ✗ id=$IMAGE_ID intégrité ISO INVALIDE" >&2
     exit 1
-fi
+}
 
 publish "$label · extraction du système depuis l'image téléchargée…" 55
+
+if [ "$distro" = oracle ]; then
+    publish "$label · téléchargement de l’ISO de démarrage…" 55
+    boot_iso="$iso_stage_dir/boot.iso"
+    if ! ( download_catalog_iso 4194304 7200 "${ORACLE_BOOT_URL:?}" "$boot_iso" ); then
+        publish_error "Impossible de télécharger l’image de démarrage depuis $(download_host "$ORACLE_BOOT_URL")."
+        exit 1
+    fi
+    verify_iso_gpg "$boot_iso" "$ORACLE_BOOT_URL" oracle || {
+        publish_verification_error "$?" "$ORACLE_CHECKSUM_URL" "La vérification de l’image de démarrage Oracle Linux a échoué."
+        exit 1
+    }
+    begin_image_finalization || exit 1
+    publish "$label · extraction du DVD et de l’ISO de démarrage…" 65
+    size_file="$stage_dir/oracle-size"
+    python3 "$media_preparer" --oracle \
+        "$iso_path" "$boot_iso" "$HTTP_ROOT" "$version_full" "$arch" >"$size_file" &
+    extract_pid=$!
+    while kill -0 "$extract_pid" 2>/dev/null; do
+        publish "$label · extraction du DVD et de l’ISO de démarrage…" 65
+        sleep 5
+    done
+    if ! wait "$extract_pid"; then
+        error=$(cat "$size_file")
+        publish_error "${error:-Échec de la préparation du média Oracle Linux.}"
+        exit 1
+    fi
+    size=$(cat "$size_file")
+    [[ "$size" =~ ^[1-9][0-9]*$ ]] || exit 1
+elif [[ "$distro" = opensuse || "$distro" = xcp-ng ]]; then
+    begin_image_finalization || exit 1
+    preparation=--agama
+    if [ "$distro" = xcp-ng ]; then
+        preparation=--xcp-ng
+    fi
+    size_file="$stage_dir/media-size"
+    python3 "$media_preparer" "$preparation" \
+        "$iso_path" "$HTTP_ROOT" "$arch" "$version_full" >"$size_file" &
+    extract_pid=$!
+    while kill -0 "$extract_pid" 2>/dev/null; do
+        publish "$label · préparation du média…" 65
+        sleep 5
+    done
+    if ! wait "$extract_pid"; then
+        publish_error "$(cat "$size_file")"
+        exit 1
+    fi
+    size=$(cat "$size_file")
+    [[ "$size" =~ ^[1-9][0-9]*$ ]] || exit 1
+else
 
 # ------------------------------------------------------------------------
 # 3. Extraction via 7z (50..90 %)
@@ -285,24 +365,27 @@ publish "$label · noyau et initrd extraits ($(human_size "$extracted_size"))" 8
 #     menus GRUB/PXE. Sans lui, GRUB échoue sur fichier manquant au boot.
 #     Non-fatal : absent pour les distros sans firmware_url (non-Debian).
 # ------------------------------------------------------------------------
+firmware_absent=false
 if [ -n "${firmware_url:-}" ]; then
     publish "$label · téléchargement des pilotes réseau…" 90
     if ( bounded_download 2097152 14400 \
             wget -q --tries=3 --timeout=60 --connect-timeout=10 -O "$stage_dir/firmware.cpio.gz" "$firmware_url" ); then
         # F-05 : le firmware est un 2e initrd chargé au boot → un cpio trafiqué =
         # exécution de code en initramfs. Vérif obligatoire ; échec = fatal.
-        if verify_firmware "$stage_dir/firmware.cpio.gz" "$firmware_url"; then
-            echo "[download-image-iso]   ✓ firmware.cpio.gz vérifié ($(human_size "$(stat -c%s "$stage_dir/firmware.cpio.gz" 2>/dev/null || echo 0)"))"
-        else
-            publish_error "Vérification d'intégrité du firmware échouée — image rejetée."
+        verify_firmware "$stage_dir/firmware.cpio.gz" "$firmware_url" || {
+            publish_verification_error "$?" "$firmware_url" "La vérification des pilotes réseau a échoué."
             echo "[download-image-iso] ✗ id=$IMAGE_ID intégrité firmware INVALIDE" >&2
             exit 1
-        fi
+        }
     else
         rm -f "$stage_dir/firmware.cpio.gz"
-        python3 "$publisher" --remove "$dest_dir/firmware.cpio.gz"
-        echo "[download-image-iso]   ⚠ firmware injoignable ($firmware_url) — skip (non-fatal)"
+        firmware_absent=true
+        echo "[download-image-iso]   Pilotes réseau indisponibles sur $(download_host "$firmware_url")."
     fi
+fi
+begin_image_finalization || exit 1
+if [ "$firmware_absent" = true ]; then
+    python3 "$publisher" --remove "$dest_dir/firmware.cpio.gz"
 fi
 
 # ------------------------------------------------------------------------
@@ -368,12 +451,13 @@ fi
 size=$(( $(stat -c%s "$stage_dir/linux" 2>/dev/null || echo 0) \
       + $(stat -c%s "$stage_dir/initrd.gz" 2>/dev/null || echo 0) \
       + $(stat -c%s "$stage_dir/firmware.cpio.gz" 2>/dev/null || echo 0) + retained_iso_bytes ))
+fi
 # Commit the completed image and a subsequent menu render together. A render
 # already running may have read the old image state, so only a pending render
 # can be reused.
 sqlite3 -cmd ".timeout 5000" "$PXE_DB_PATH" <<SQL
 BEGIN IMMEDIATE;
-UPDATE os_images SET status='downloaded', downloaded_at=CURRENT_TIMESTAMP, size_bytes=$size, error_msg=NULL, progress_percent=100, message=NULL, updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID;
+UPDATE os_images SET status='downloaded', downloaded_at=CURRENT_TIMESTAMP, size_bytes=$size, error_msg=NULL, progress_percent=100, message=NULL, updated_at=strftime('%Y-%m-%d %H:%M:%S','now') WHERE id=$IMAGE_ID AND status='finalizing';
 INSERT INTO init_jobs(job_type, status, message)
 SELECT 'bootstrap:render_templates', 'pending', 'Mise à jour des menus après téléchargement'
 WHERE changes() = 1 AND NOT EXISTS (

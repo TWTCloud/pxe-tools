@@ -7,6 +7,7 @@ import type { Comptes, Jetons } from "../api/types.ts";
 import { changement, ListeComptes, resume } from "../reglages/comptes.tsx";
 import { lots } from "./droits.tsx";
 import { ListeJetons, SecretAffiche } from "./jetons.tsx";
+import { comptesDemo, jetonsDemo } from "../demo/comptes.ts";
 
 const COMPTES = contratComptes as Comptes;
 const JETONS = contratJetons as Jetons;
@@ -41,6 +42,15 @@ test("modification_n_envoie_que_ce_qui_change", () => {
 test("aucun_droit_n_est_cache", () => {
   const inconnu = { key: "futur.droit", label: "Droit à venir", api: false };
   expect(lots([...COMPTES.rights, inconnu]).flatMap((l) => l.droits)).toContainEqual(inconnu);
+});
+
+test("les_droits_applications_sont_proposes_aux_comptes_et_aux_jetons", () => {
+  const cles = ["applications.read", "applications.write", "applications.access"];
+  const groupe = (droits: Comptes["rights"]) => lots(droits).find(({ titre }) => titre === "Applications");
+  expect(groupe(comptesDemo().rights)?.droits.map(({ key }) => key)).toEqual(cles);
+  const jetons = jetonsDemo(false);
+  expect(groupe(jetons.rights.filter(({ key }) => jetons.offered.includes(key)))?.droits.map(({ key }) => key)).toEqual(cles);
+  expect(jetons.tokens[0]?.rights).not.toContain("applications.access");
 });
 
 test("le_dernier_secours_et_l_absence_de_droit_se_lisent", () => {

@@ -1,0 +1,6 @@
+pxe-tools-ansible (0.1.0~beta76) stable; urgency=medium
+
+  * Les mises à jour de ce paquet continuent d’installer le module Ansible de
+    TWT Deploy.
+
+ -- TWT Deploy <security@pxetools.com>  Tue, 29 Dec 2026 13:42:43 +0100

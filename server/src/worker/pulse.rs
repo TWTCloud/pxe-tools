@@ -33,6 +33,7 @@ fn beat(db: &Connection, now: i64) -> rusqlite::Result<()> {
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         [KEY, &now.to_string()],
     )?;
+    crate::applications::expire(db, now)?;
     Ok(())
 }
 

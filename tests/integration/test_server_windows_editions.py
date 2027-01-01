@@ -642,7 +642,8 @@ def check_automatic_linux(database, tls, auth, form_headers, rhel_sha):
             if offset > 3:
                 repo = RPM_REPOSITORIES[image.rsplit('-', 1)[0]][1]
                 assert f'url --url={repo}'.encode() in config and f'inst.repo={repo}'.encode() in chain
-            assert b'ignoredisk --only-use=vda\nclearpart --all --initlabel --drives=vda' in config
+            assert b'%include /tmp/twt-deploy-storage.ks' in config
+            assert b'ignoredisk --only-use=$disk1\nclearpart --all --initlabel --drives=$disk1' in config
             assert b'%pre --erroronfail' in config and serial.encode() in config
             environment = b'custom' if image.startswith('fedora-') else b'minimal'
             assert b'%packages\n@^' + environment + b'-environment\ncurl\n%end' in config
@@ -715,17 +716,19 @@ def check_proxmox_catalogue(binary, root, database, tls, auth, env):
     other = [('b', 'proxmox-backup-server_4.2-1.iso')]
     _, first = refresh(available + other + [('e', 'proxmox-ve_9.10-1.iso')])
     assert [image['version'] for image in first['images']] == [
-        '9.10-1', '9.3-1', '9.3-1', '9.2-1', '9.1-1', '8.4-1',
+        '9.10-1', '9.3-1', '9.3-1', '9.2-1', '9.1-1', '8.4-1', '4.2-1',
     ], first
     _, untrusted = refresh(other, valid=False)
     assert untrusted['unavailable'] and untrusted['images'] == first['images']
     _, ambiguous = refresh(available + [('f', 'proxmox-ve_9.3-1.iso')])
     assert ambiguous['unavailable'] and ambiguous['images'] == first['images']
     _, empty = refresh(other)
-    assert empty['checked'] and not empty['unavailable'] and empty['images'] == []
+    assert empty['checked'] and not empty['unavailable'] and empty['images'] == [
+        {'product': 'backup', 'version': '4.2-1', 'arch': 'amd64', 'sha256': 'b' * 64},
+    ]
     _, refreshed = refresh(available + other)
     assert [image['version'] for image in refreshed['images']] == [
-        '9.3-1', '9.3-1', '9.2-1', '9.1-1', '8.4-1',
+        '9.3-1', '9.3-1', '9.2-1', '9.1-1', '8.4-1', '4.2-1',
     ]
     data, offline = refresh(other, valid=False)
     assert offline['unavailable'] and offline['images'] == refreshed['images']

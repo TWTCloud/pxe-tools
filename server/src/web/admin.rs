@@ -109,6 +109,7 @@ pub(super) enum Action {
     ApiPresets(super::console_api::presets::Route, std::path::PathBuf),
     ApiSettings(super::console_api::settings::Route, super::console_api::settings::Context),
     ApiAnsible(super::console_api::ansible::Route),
+    ApiApplications(super::console_api::applications::Route),
     ApiAccounts(super::console_api::accounts::Route),
     ApiAlpine(super::console_api::alpine::Route, std::path::PathBuf),
     ApiHome(
@@ -130,7 +131,7 @@ impl Action {
     fn changes_rights(&self) -> bool {
         match self {
             Self::Users(form) | Self::Profile(form) => form.is_some(),
-            Self::ApiAccounts(_) => true,
+            Self::ApiAccounts(_) | Self::Settings(super::settings::Route::FactoryReset, _) => true,
             _ => false,
         }
     }
@@ -140,11 +141,18 @@ impl Action {
             self,
             Self::Device(..)
                 | Self::Linux(..)
+                | Self::Register(_)
                 | Self::WindowsTarget(..)
                 | Self::Bulk(..)
+                | Self::ApiDevices(super::console_api::devices::Route::Create(_))
                 | Self::ApiDeviceActions(_)
                 | Self::ApiInstall(..)
                 | Self::ApiAnsible(_)
+                | Self::ApiApplications(_)
+                | Self::ApiPresets(super::console_api::presets::Route::Delete(_), _)
+                | Self::Preset(super::presets::Route::Detail(_), ..)
+                | Self::ApiSettings(super::console_api::settings::Route::ResetInventory(_), _)
+                | Self::Settings(super::settings::Route::ResetDevices, _)
                 | Self::Activity(..)
                 | Self::ApiActivity(..)
                 | Self::Jobs(_)
@@ -176,6 +184,7 @@ impl Action {
             Self::ApiPresets(route, _) => route.permission(),
             Self::ApiSettings(route, _) => route.permission(),
             Self::ApiAnsible(route) => route.permission(),
+            Self::ApiApplications(route) => route.permission(),
             Self::ApiAccounts(route) => return route.permission(),
             Self::ApiAlpine(route, _) => route.permission(),
             Self::Bulk(Bulk::Delete, _) => DevicesDelete,
@@ -851,8 +860,11 @@ impl Console {
                 if let Action::ApiSettings(route, context) = &action {
                     return route.serve(&db, &db_path, &account, &username, context).ok();
                 }
+                if let Action::ApiApplications(route) = &action {
+                    return route.serve(&db, &db_path, &account).ok();
+                }
                 if let Action::ApiAnsible(route) = &action {
-                    return route.serve(&db, &db_path).ok();
+                    return route.serve(&db, &db_path, &account).ok();
                 }
                 if let Action::ApiAccounts(route) = &action {
                     return route

@@ -16,6 +16,9 @@ export type Permission =
   | "ansible.run"
   | "remote_hosts.read"
   | "remote_hosts.write"
+  | "applications.read"
+  | "applications.write"
+  | "applications.access"
   | "activity.read"
   | "activity.close"
   | "jobs.read"
@@ -562,7 +565,7 @@ export interface OperationCreee {
   action_id: string;
 }
 
-export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "alpine";
+export type Famille = "debian" | "ubuntu" | "windows" | "proxmox" | "proxmox-backup" | "fedora" | "almalinux" | "rocky" | "centos" | "rhel" | "oracle" | "opensuse" | "sles" | "xcp-ng" | "alpine";
 
 export interface SystemeResume {
   id: string;
@@ -577,6 +580,7 @@ export interface SystemeResume {
  */
 
 export interface ImageDebian {
+  applications_unavailable?: string | null;
   id: string;
   version: string;
   series: string;
@@ -606,6 +610,9 @@ export interface ModeleDepart extends ModeleDebian {
 }
 
 export interface ImageLinux {
+  supports_ansible?: boolean;
+  single_disk_unavailable?: string | null;
+  applications_unavailable?: string | null;
   id: string;
   family: Famille;
   version: string;
@@ -618,6 +625,14 @@ export interface ModeleLinux {
   /** Vide : toutes les versions. */
   version: string;
   account: string;
+  regional?: ReglagesRegionaux;
+  admin_user_pubkeys?: string;
+}
+
+export interface ReglagesRegionaux {
+  locale?: string;
+  keymap?: string;
+  zone?: string;
 }
 
 export interface ModeleWindows {
@@ -661,6 +676,8 @@ export interface CarteInstallation {
 }
 
 export interface OptionsInstallation {
+  applications?: ApplicationCatalogue[];
+  applications_error?: string;
   debian: {
     images: ImageDebian[];
     models: ModeleDebian[];
@@ -675,7 +692,12 @@ export interface OptionsInstallation {
     cards: CarteInstallation[];
   };
   /** Nul sans démarrage UEFI. */
-  linux: { images: ImageLinux[]; models: ModeleLinux[] } | null;
+  linux: {
+    images: ImageLinux[];
+    models: ModeleLinux[];
+    regional: { locales: Choix[]; keymaps: Choix[] };
+    ansible_ready: boolean;
+  } | null;
   /** Nul hors UEFI amd64 vu sur le réseau PXE. */
   windows: ChoixWindows | null;
   disks: string[];
@@ -689,6 +711,7 @@ export interface OptionsInstallation {
 export type ModeAnsible = "" | "off" | "override";
 
 export interface InstallationDebian {
+  applications?: SaisieApplication[];
   hostname: string;
   disk: string;
   image: string;
@@ -726,6 +749,13 @@ export interface InstallationDebian {
  * Les mêmes champs, confirmés, partent à `POST /admin/api/devices/{id}/install/partition`.
  */
 export interface DemandePartition {
+  applications?: SaisieApplication[];
+  /** Famille Kickstart. Debian laisse ce champ vide. */
+  system?: Famille;
+  login?: string;
+  locale?: string;
+  keymap?: string;
+  zone?: string;
   hostname: string;
   image: string;
   /** Vide : parti de zéro, sans modèle. */
@@ -751,6 +781,8 @@ export interface DemandePartition {
 }
 
 export interface ConfirmationPartition extends DemandePartition {
+  password?: string;
+  password_confirm?: string;
   /** L’empreinte de la vérification confirmée. */
   review: string;
   confirm: boolean;
@@ -808,7 +840,8 @@ export interface NouveauModele {
   admin_user_pubkeys: string;
 }
 
-export interface InstallationLinux {
+export interface InstallationLinux extends ReglagesRegionaux {
+  applications?: SaisieApplication[];
   system?: string;
   preset?: string;
   image: string;
@@ -820,6 +853,10 @@ export interface InstallationLinux {
   password_confirm?: string;
   confirm: boolean;
   replace_image?: boolean;
+  admin_user_pubkeys?: string;
+  ansible_mode?: ModeAnsible;
+  ansible_role?: string;
+  ansible_extra_vars?: string;
 }
 
 export interface InstallationWindows {
@@ -1067,7 +1104,7 @@ export interface Accueil {
 
 
 export type EtatSysteme =
-  "ready" | "pending" | "downloading" | "stalled" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
+  "ready" | "pending" | "downloading" | "stalled" | "finalizing" | "cancelling" | "cancelled" | "disabled" | "missing" | "failed" | "deleting" | "unavailable";
 
 export interface ActionSysteme {
   allowed: boolean;
@@ -1083,6 +1120,7 @@ export interface Systeme {
   arch: string;
   state: EtatSysteme;
   enabled: boolean;
+  can_cancel_download: boolean;
   progress: number | null;
   error: string | null;
   size_bytes: number | null;
@@ -1092,11 +1130,11 @@ export interface Systeme {
   actions: { enable: ActionSysteme; download: ActionSysteme; delete: ActionSysteme } | null;
 }
 
-/** Un média de Proxmox VE, Red Hat ou Windows présent sur le serveur, même incomplet. */
+/** Un média de Proxmox, Red Hat ou Windows présent sur le serveur, même incomplet. */
 export interface MediaImporte {
   /** Reprise telle quelle dans l’adresse de l’API : `proxmox/9.2-1/amd64`. */
   key: string;
-  family: "proxmox" | "rhel" | "windows";
+  family: "proxmox" | "proxmox-backup" | "rhel" | "sles" | "windows";
   title: string;
   version: string | null;
   arch: string;
@@ -1178,6 +1216,8 @@ export interface FamilleCatalogue {
 
 export interface Catalogue {
   families: FamilleCatalogue[];
+  rhel_import: { versions: string[]; arches: string[] };
+  sles_import?: { versions: string[]; arches: string[] };
   refresh: { running: boolean; failed: boolean };
   auto: { enabled: boolean; interval_hours: number };
   proxmox_unavailable: boolean;
@@ -1190,7 +1230,7 @@ export interface Stockage {
   http_root: string;
   default_inbox: string;
   inbox: string;
-  /** ISO gardées pour Ubuntu et Proxmox VE ; nul avec le dossier par défaut. */
+  /** ISO gardées pour Ubuntu et Proxmox ; nul avec le dossier par défaut. */
   isos: string | null;
 }
 
@@ -1231,7 +1271,7 @@ export interface OffresMedias {
 }
 
 export interface ImportMedia {
-  kind: "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
+  kind: "sles" | "rhel9" | "windows-iso" | "windows-wim" | "windows-esd" | "winpe";
   source: string;
   sha256: string;
   profile: string;
@@ -1273,6 +1313,7 @@ export interface FicheModele {
   version: string;
   login: string;
   has_password: boolean;
+  admin_user_pubkeys?: string;
   email: string;
   /** Modèles Windows seulement. */
   edition: { label: string; server: boolean; available: boolean } | null;
@@ -1347,6 +1388,7 @@ export interface SaisieModele {
   email?: string;
   ansible_role?: string;
   ansible_extra_vars?: string;
+  admin_user_pubkeys?: string;
 }
 
 /**
@@ -1525,6 +1567,15 @@ export interface VariablesAApprouver {
   approved: boolean;
 }
 
+/** Bilan en lecture seule des réglages Ansible. */
+export interface EtatVariablesAnsible {
+  approved: number;
+  pending: number;
+  blocked: number;
+}
+
+export type VueAnsible = ReglagesAnsible | { variable_status: EtatVariablesAnsible | null };
+
 export interface SaisieGit {
   sync_presets: boolean;
   repo_url: string;
@@ -1682,3 +1733,68 @@ export interface SaisieGroupe {
   admin: boolean;
   rights: string[];
 }
+
+export type ValeurApplication = string | number | boolean | string[] | null;
+
+type TexteApplication = { fr: string; en: string };
+
+export interface ChampApplication {
+  name: string;
+  group: string | null;
+  type: "string" | "hostname" | "email" | "integer" | "boolean" | "select" | "list";
+  label: TexteApplication;
+  help?: TexteApplication;
+  required: boolean;
+  secret: boolean;
+  default: ValeurApplication;
+  choices?: string[];
+  choice_labels?: Record<string, TexteApplication>;
+  pattern?: string;
+  min?: number;
+  max?: number;
+}
+
+export interface ApplicationCatalogue {
+  id: string;
+  name: string;
+  description: TexteApplication;
+  version: string;
+  recommended: { memory_mib: number; disk_gib: number };
+  field_groups: Record<string, TexteApplication>;
+  fields: ChampApplication[];
+}
+
+export interface SaisieApplication {
+  application: string;
+  settings: Record<string, ValeurApplication>;
+  facade: { mode: "public" | "lan" | "behind"; bind?: string };
+}
+
+export type CommandeApplication = "update" | "backup" | "reset-access" | "restore" | "remove" | "retry";
+
+export interface ApplicationInstallee {
+  id: number;
+  name: string;
+  application: string;
+  address: string | null;
+  version: string;
+  status: "pending" | "running" | "success" | "failed" | "interrupted";
+  operation: "install" | Exclude<CommandeApplication, "retry">;
+  step: string | null;
+  step_status: string | null;
+  reason: string | null;
+  last_backup: string | null;
+  last_backup_at: string | null;
+  initial_access_available?: boolean;
+  console_reset_available?: boolean;
+  access_expires_at?: string | null;
+}
+
+export type CibleApplication = "devices" | "remote-hosts";
+export interface ApplicationsCible {
+  unavailable?: string | null;
+  items: ApplicationInstallee[];
+  ready: boolean;
+}
+export interface AccesApplication { login: string; password: string }
+export interface ServeurExistant { id: number; name: string; address: string; state: string }

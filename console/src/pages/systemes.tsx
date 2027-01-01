@@ -1,3 +1,4 @@
+import { estProxmox } from "../systemes.ts";
 /** Les systèmes gardés sur ce serveur : ce qu’on peut en faire, et leur entretien à côté. */
 import { source } from "@donnees";
 import { Banner, Button, DropdownMenu, LayerCard, LayerDialog, LinkButton, Loader, Meter, Select, Switch, cn } from "@cloudflare/kumo";
@@ -64,6 +65,9 @@ const ETATS_IMAGE: Record<Systeme["state"], { libelle: string; point?: string }>
   unavailable: { libelle: "Indisponible", point: "bg-kumo-fill" },
   pending: { libelle: "En attente" },
   downloading: { libelle: "Téléchargement" },
+  finalizing: { libelle: "Préparation finale" },
+  cancelling: { libelle: "Annulation en cours" },
+  cancelled: { libelle: "Téléchargement annulé", point: "bg-kumo-fill" },
   stalled: { libelle: "Transfert sans progression", point: "bg-kumo-danger" },
   deleting: { libelle: "Suppression en cours" },
 };
@@ -92,7 +96,7 @@ function CarteSysteme({ logo, titre, precision, etat, menu, pied }: {
           {etat}
           {menu}
         </LayerCard.Primary>
-        <LayerCard.Secondary className="flex min-h-[54px] items-center justify-between gap-4 py-3 text-sm font-normal text-kumo-subtle">
+        <LayerCard.Secondary className="flex min-h-[54px] flex-wrap items-center justify-between gap-4 py-3 text-sm font-normal text-kumo-subtle">
           {pied}
         </LayerCard.Secondary>
       </LayerCard>
@@ -118,7 +122,7 @@ const DEMANDES: Record<Demande, { action: "enable" | "download" | "delete"; bout
 
 function CarteImage({ image }: { image: Systeme }) {
   const moi = useMoi();
-  const [fenetre, setFenetre] = useState<Demande | "usages" | null>(null);
+  const [fenetre, setFenetre] = useState<Demande | "usages" | "annuler" | null>(null);
   const [demande, setDemande] = useState<Demande>("supprimer");
   const [relance, setRelance] = useState(false);
   const nom = image.title;
@@ -164,7 +168,20 @@ function CarteImage({ image }: { image: Systeme }) {
             )}
           </Menu>
         )}
-        pied={<PiedImage image={image} relancer={actions && !relance ? relancer : undefined} />}
+        pied={<>
+          <PiedImage image={image} relancer={actions && !relance ? relancer : undefined} />
+          {image.can_cancel_download && <Button size="sm" variant="secondary" onClick={() => setFenetre("annuler")}>Annuler le téléchargement…</Button>}
+        </>}
+      />
+      <Confirmation
+        ouvert={fenetre === "annuler"} fermer={() => setFenetre(null)}
+        titre={`Annuler le téléchargement de ${nom} ?`}
+        texte="Les fichiers temporaires de ce téléchargement seront supprimés."
+        action="Annuler le téléchargement" retour="Fermer"
+        surAction={async () => {
+          await source.annulerTelechargement(image.id);
+          invalider();
+        }}
       />
       <Confirmation
         ouvert={fenetre === demande} fermer={() => setFenetre(null)} danger={demande === "supprimer"} bloque={refus !== null}
@@ -172,7 +189,7 @@ function CarteImage({ image }: { image: Systeme }) {
         action={DEMANDES[demande].bouton}
         texte={refus ?? (demande === "supprimer"
           ? "Les appareils déjà installés ne sont pas touchés. Ses fichiers sont effacés du serveur en quelques instants. Vous pourrez l’ajouter à nouveau."
-          : "Il ne sera plus proposé à l’installation jusqu’à la fin du téléchargement, qui ne s’annule pas.")}
+          : "Il ne sera plus proposé à l’installation pendant le téléchargement.")}
         surAction={faire}
       />
       {fenetre === "usages" && <FenetreUsages source={() => source.usagesSysteme(image.id)} nom={nom} fermer={() => setFenetre(null)} />}
@@ -194,6 +211,8 @@ function PiedImage({ image, relancer }: { image: Systeme; relancer: (() => unkno
       </>
     );
   if (image.state === "pending") return <span>Le téléchargement commencera sous peu.</span>;
+  if (image.state === "finalizing") return <span>Vérification et préparation de l’image.</span>;
+  if (image.state === "cancelling") return <span>Les fichiers temporaires sont en cours de suppression.</span>;
   if (image.state === "deleting") return <span>Ses fichiers sont en cours de suppression.</span>;
   if (image.state !== "ready") return <span>Non proposé à l’installation.</span>;
   return (
@@ -299,7 +318,7 @@ export function RetraitMedia({ media, refus, fermer }: { media: MediaImporte; re
 export const retraitConfirme = (saisie: string, nom: string): boolean => saisie.trim() === nom;
 
 export function consequencesRetrait(media: MediaImporte): string {
-  const fichiers = media.family === "proxmox" ? "Ses fichiers et son ISO sont effacés du serveur."
+  const fichiers = estProxmox(media.family) ? "Ses fichiers et son ISO sont effacés du serveur."
     : media.key.startsWith("winpe/") ? "Ses fichiers sont effacés du serveur, sauf l’image Windows qu’elle utilise, qui se retire à part."
       : "Ses fichiers sont effacés du serveur.";
   return `${fichiers} Les appareils déjà installés ne sont pas touchés. Les modèles qui l’utilisent restent, à compléter avec un autre média. Pour le retrouver, il faudra l’importer de nouveau.`;
@@ -315,7 +334,7 @@ function CartePreparation({ preparation: p }: { preparation: PreparationMedia })
   const moi = useMoi();
   return (
     <CarteSysteme
-      logo={<LogoFamille id={p.title === "Média Red Hat" ? "rhel" : "windows"} taille={26} />}
+      logo={<LogoFamille id={p.title === "Média Red Hat" ? "rhel" : p.title === "Média SUSE Linux Enterprise Server" ? "sles" : "windows"} taille={26} />}
       titre={p.title}
       precision={p.source ?? "Fichier à préparer"}
       etat={<Etat {...ETATS_PREPARATION[p.state]} />}

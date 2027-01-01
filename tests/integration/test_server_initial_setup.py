@@ -2712,7 +2712,7 @@ def verify_worker_download(binary):
         with closing(sqlite3.connect(database)) as db:
             rows = db.execute("SELECT status,size_bytes,error_msg FROM os_images ORDER BY id").fetchall()
             assert rows[0] == ('downloaded',42,None)
-            assert rows[1][0] == 'failed' and rows[1][2] == 'Script exit code 19'
+            assert rows[1][0] == 'failed' and rows[1][2] == 'Le script de téléchargement a échoué (19).'
             assert rows[2][0] == 'failed' and 'publié' in rows[2][2]
             assert rows[3][0] == 'failed' and 'Script introuvable' in rows[3][2]
     print('Rust worker claims a download once and checks that its helper actually published an image', flush=True)
@@ -3057,12 +3057,14 @@ def verify_catalog_refresh(binary):
                                      WHERE distro='ubuntu' AND version_full='24.04.7' AND arch='arm64'""").fetchone()==(
                     'https://cdimage.ubuntu.com/releases/24.04/release/ubuntu-24.04.7-live-server-arm64.iso',
                 )
-                assert db.execute("SELECT COUNT(DISTINCT distro) FROM catalog_entries").fetchone()==(6,)
+                assert {distro for distro, in db.execute('SELECT distro FROM catalog_entries')}=={
+                    'debian', 'ubuntu', 'fedora', 'centos', 'almalinux', 'rocky', 'oracle', 'opensuse', 'xcp-ng',
+                }
                 assert db.execute("SELECT status FROM os_images").fetchone()==('pending',)
                 assert db.execute("SELECT progress_percent FROM init_jobs WHERE id=7").fetchone()==(100,)
         assert (image/'linux').read_bytes()==b'published kernel'
         assert (image/'initrd.gz').read_bytes()==b'outdated initramfs'
-    print('Rust refreshed the six catalogs and queued an authenticated replacement while keeping published files', flush=True)
+    print('Rust refreshed the nine catalogs and queued an authenticated replacement while keeping published files', flush=True)
 
 
 def verify_preset_import(binary):

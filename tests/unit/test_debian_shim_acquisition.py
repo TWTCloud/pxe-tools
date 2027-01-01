@@ -189,23 +189,26 @@ class DebianShimAcquisition(unittest.TestCase):
             for name in ('grubnetx64.efi', 'mmx64.efi'):
                 (dest / name).write_bytes(b'previous-' + name.encode())
             before = {f.name: f.read_bytes() for f in dest.iterdir()}
+            architecture = 'amd64'
             candidate = efi(0x8664) + b'authenticated shim fixture'
-            boot_name = './netboot/debian-installer/amd64/bootnetx64.efi'
+            boot_name = f'./netboot/debian-installer/{architecture}/bootnetx64.efi'
             sums = (hashlib.sha256(candidate).hexdigest() + '  ' + boot_name + '\n').encode()
             relative = 'main/installer-amd64/current/images/SHA256SUMS'
             release = f'SHA256:\n {hashlib.sha256(sums).hexdigest()} {len(sums)} {relative}\n'
             def fetch(url, limit):
                 if url.endswith('/InRelease'): return b'signed release fixture'
                 if url.endswith('/SHA256SUMS'): return sums
-                if url.endswith('/bootnetx64.efi'): return candidate
+                if url.endswith('/' + boot_name.rsplit('/', 1)[1]): return candidate
                 raise AssertionError(url)
             def run(args, cwd=None, env=None, output=False):
                 if args[0] == 'gpgv':
                     Path(args[args.index('--output') + 1]).write_text(release)
                 elif args[0] == 'apt-get' and 'download' in args:
-                    (Path(cwd) / 'shim-signed_fixture_amd64.deb').write_bytes(b'package')
-                    (Path(cwd) / 'shim-helpers-amd64-signed_fixture_amd64.deb').write_bytes(b'package')
+                    for package in args[args.index('download') + 1:]:
+                        (Path(cwd) / f'{package}_fixture_{architecture}.deb').write_bytes(b'package')
                 elif args[0] == 'dpkg-deb':
+                    if args[-1] == 'Version':
+                        return b'2.12-10'
                     return b'shim (= 16.1-2~deb13u1)'
                 return b''
             def expired(args, cwd=None, env=None, output=False):
@@ -246,6 +249,24 @@ class DebianShimAcquisition(unittest.TestCase):
                 shim.acquire(dest, key)
             self.assertEqual((dest / 'grubnetx64.efi').read_bytes(), candidate)
             self.assertEqual((dest / 'mmx64.efi').read_bytes(), efi(0x8664))
+
+            architecture = 'arm64'
+            dest = root / 'arm-stage'
+            dest.mkdir()
+            candidate = efi(0xAA64)
+            boot_name = './netboot/debian-installer/arm64/bootnetaa64.efi'
+            sums = (hashlib.sha256(candidate).hexdigest() + '  ' + boot_name + '\n').encode()
+            relative = 'main/installer-arm64/current/images/SHA256SUMS'
+            release = f'Date: value\nSHA256:\n {hashlib.sha256(sums).hexdigest()} {len(sums)} {relative}\n'
+            with (mock.patch.object(shim, 'fetch', side_effect=fetch),
+                  mock.patch.object(shim, 'run', side_effect=run),
+                  mock.patch.object(shim, 'extract_member', side_effect=[candidate, candidate]),
+                  mock.patch.object(shim, 'matching_grub_version', return_value=False)):
+                with self.assertRaisesRegex(ValueError, 'diffère de la version de GRUB installée') as error:
+                    shim.acquire(dest, key, with_grub=True, architecture=architecture)
+                self.assertIn('sudo apt update && sudo apt install --only-upgrade grub-common grub-efi-arm64-bin',
+                              str(error.exception))
+            self.assertEqual(list(dest.iterdir()), [])
 
 
 if __name__ == '__main__':

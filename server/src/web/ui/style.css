@@ -2091,7 +2091,7 @@ body:has(:is(.account-dialog, .image-delete-dialog, .iso-storage-dialog, .update
   .image-list--library [data-image-actions] { justify-content: flex-start; }
   .image-list--library .image-row-options .image-actions { inset-inline: auto auto; }
 }
-:is(.distro-icon, .image-identity .nav-icon) { flex: none; width: 1.75rem; height: 1.75rem; object-fit: contain; }
+:is(.distro-icon, .image-identity .nav-icon, .system-choices--images .nav-icon) { flex: none; width: 1.75rem; height: 1.75rem; object-fit: contain; }
 .image-card--service .nav-icon { color: var(--accent-ink); }
 .image-actions {
   display: flex;

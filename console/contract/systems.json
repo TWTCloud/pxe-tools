@@ -8,6 +8,7 @@
       "arch": "amd64",
       "state": "ready",
       "enabled": true,
+      "can_cancel_download": false,
       "progress": null,
       "error": null,
       "size_bytes": null,

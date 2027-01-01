@@ -80,11 +80,16 @@ stage_archived_apt_baseline() {
 
 case "$variant" in
     apt)
-        released=0.1.0~beta74
+        earliest=0.1.0~beta74
+        expected_baseline=
+        case "${PXE_TEST_APT_VERSION:?}" in
+            0.1.0~beta75) expected_baseline=$earliest ;;
+            0.1.0~beta76) expected_baseline=0.1.0~beta75 ;;
+        esac
         # Older channel candidates still need a baseline below their version.
         previous=0.1.0~beta70
-        if dpkg --compare-versions "${PXE_TEST_APT_VERSION:?}" gt "$released"; then
-            previous=$released
+        if dpkg --compare-versions "$PXE_TEST_APT_VERSION" gt "$earliest"; then
+            previous=$earliest
             cp packaging/ci/keys/test/archive.gpg "$work/test-archive.gpg"
         else
             arch=$(dpkg-deb -f "${PXE_GUIDED_DEB:?}" Architecture)
@@ -111,7 +116,8 @@ case "$variant" in
             sleep 1
         done
         configure_previous_apt() {
-            docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "$previous" "$PXE_TEST_APT_VERSION" <<'APT_LEGACY'
+            docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- \
+                "$previous" "$PXE_TEST_APT_VERSION" "$expected_baseline" <<'APT_LEGACY'
             set -o pipefail
             fixture=/mnt/pxe-fixture
 
@@ -163,14 +169,18 @@ case "$variant" in
                     update_test_index "$source_list"
                     baseline=
                     versions=$(apt-cache madison twt-deploy | awk '{print $3}')
-                    while read -r version; do
-                        if [[ "$version" =~ ^0\.1\.0~beta[0-9]+$ ]] &&
-                            dpkg --compare-versions "$version" ge "$1" &&
-                            dpkg --compare-versions "$version" lt "$2" &&
-                            dpkg --compare-versions "$version" gt "$baseline"; then
-                            baseline=$version
-                        fi
-                    done <<< "$versions"
+                    if [[ -n "$3" ]]; then
+                        if grep -Fqx -- "$3" <<< "$versions"; then baseline=$3; fi
+                    else
+                        while read -r version; do
+                            if [[ "$version" =~ ^0\.1\.0~beta[0-9]+$ ]] &&
+                                dpkg --compare-versions "$version" ge "$1" &&
+                                dpkg --compare-versions "$version" lt "$2" &&
+                                dpkg --compare-versions "$version" gt "$baseline"; then
+                                baseline=$version
+                            fi
+                        done <<< "$versions"
+                    fi
                     if [[ -z "$baseline" ]]; then
                         printf 'No compatible released version remains in the Test APT index.\n' >&2
                         exit 42
@@ -224,8 +234,9 @@ APT_LEGACY
         status=0
         configure_previous_apt || status=$?
         if [[ "$status" == 42 ]]; then
-            baseline=$released
-            if dpkg --compare-versions "$PXE_TEST_APT_VERSION" gt '0.1.0~beta75'; then
+            baseline=${expected_baseline:-$earliest}
+            if [[ -z "$expected_baseline" ]] &&
+                dpkg --compare-versions "$PXE_TEST_APT_VERSION" gt '0.1.0~beta75'; then
                 baseline=0.1.0~beta75
             fi
             stage_archived_apt_baseline "$baseline"
@@ -303,6 +314,11 @@ fingerprint=$(docker exec "$name" openssl x509 -in "$cert" -noout -fingerprint -
 if [ "$variant" = apt ]; then
     docker exec -i -e DEBIAN_FRONTEND=noninteractive "$name" bash -es -- "${PXE_TEST_APT_VERSION:?}" "$previous" <<'APT_UPGRADE'
         set -o pipefail
+        apps=/usr/share/pxe-tools/applications
+        # Beta 76 adds the catalog to the Ansible package.
+        if dpkg --compare-versions "$2" lt '0.1.0~beta76'; then
+            test ! -e "$apps"
+        fi
         source /etc/os-release
         legacy=pxe-tools-rust-monitor.service
         orphan="/etc/systemd/system/multi-user.target.wants/$legacy"
@@ -331,7 +347,7 @@ if [ "$variant" = apt ]; then
             test "$settled" = 5
             # A reinstallation runs the published preinst and postinst with
             # an already configured instance, reproducing the half-configured state.
-            if [[ "$ID" = ubuntu && "$1" = '0.1.0~beta75' ]]; then
+            if [[ "$ID" = ubuntu && "$2" = '0.1.0~beta74' && "$1" = '0.1.0~beta75' ]]; then
                 # The orphan can let disable succeed even though the unit is gone.
                 rm -- "$orphan"
                 baseline_status=0
@@ -357,9 +373,12 @@ PY
         fi
         apt-get install -y --no-remove --no-install-recommends "${options[@]}" \
             /mnt/pxe-fixture/{keyring,server,server-ansible,core-transition,module-transition}.deb
-        for package in pxe-tools pxe-tools-ansible twt-deploy twt-deploy-ansible; do
+        for package in pxe-tools pxe-tools-ansible twt-deploy twt-deploy-ansible twt-deploy-archive-keyring; do
             test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package")" = "installed $1"
         done
+        test -f "$apps/applications.yml"
+        find "$apps" -type f -print0 | xargs -0 dpkg-query -S |
+            awk '!/^twt-deploy-ansible: / { exit 1 }'
         test -z "$(dpkg --audit)"
         if [[ -n "$backup" ]]; then
             sha256sum -c /var/tmp/snapshot.sha256
@@ -493,7 +512,7 @@ if [[ "$variant" == apt ]]; then
         for package in pxe-tools pxe-tools-ansible twt-deploy twt-deploy-ansible; do
             if dpkg-query -W "$package" >/dev/null 2>&1; then exit 1; fi
         done
-        for path in /etc/pxe-tools /var/lib/pxe-tools /var/lib/pxe-tools-native /opt/pxe-tools; do
+        for path in /etc/pxe-tools /var/lib/pxe-tools /var/lib/pxe-tools-native /opt/pxe-tools /usr/share/pxe-tools/applications; do
             test ! -e "$path"
         done
         test ! -L /etc/systemd/system/pxe-tools-apt-update.service

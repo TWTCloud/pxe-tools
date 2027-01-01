@@ -39,6 +39,7 @@ export interface PourInstaller {
   disques: Reference["disks"];
   departs: { nom: string; recette: Recette }[];
   refus: string[];
+  kickstart?: boolean;
 }
 
 export function EditeurDisques({ recette, changer, reference, choisirReference, pourInstaller }: {
@@ -54,6 +55,8 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
   const refus = recette && !pourInstaller ? refusRecette(recette, connus.map((d) => d.path)) : [];
   const installation = recette && !pourInstaller && refus.length === 0 ? refusInstallation(recette) : [];
   const parts = recette ? partitionsDe(recette) : [];
+  const kickstart = Boolean(pourInstaller?.kickstart);
+  const raid = !kickstart || connus.length >= 2;
   const poses = connus.length > 0 ? exemples(connus.map((d) => d.path), reference?.boot_mode === "BIOS") : [];
   const departs = pourInstaller?.departs ?? (poses.length > 0 ? poses : Object.values(DEPARTS));
   const places = recette ? bilans(recette, Object.fromEntries(connus.filter((d) => d.size_bytes > 0).map((d) => [d.path, Math.floor(d.size_bytes / 1_000_000)]))) : null;
@@ -93,7 +96,7 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
               <Ajout onClick={() => setOuverte({ genre: "partition", disque: n, rang: -1 })}>Ajouter une partition</Ajout>
             </Carte>
           ))}
-          <Button variant="secondary" icon={PlusIcon} className="self-start" onClick={() => setOuverte({ genre: "disque", rang: -1 })}>Ajouter un disque</Button>
+          {(!kickstart || recette.disques.length < Math.min(2, connus.length)) && <Button variant="secondary" icon={PlusIcon} className="self-start" onClick={() => setOuverte({ genre: "disque", rang: -1 })}>Ajouter un disque</Button>}
 
           {recette.groupes.map((g, n) => (
             <Carte key={g.nom} titre={<>Volume réuni « <span className="text-kumo-default">{g.nom}</span> »</>} corps="p-0"
@@ -113,9 +116,9 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
           ))}
           <Repli titre="Réunir des disques" ouvertAuDepart={parts.some((p) => ["lvm-pv", "raid-member"].includes(p.format)) && recette.groupes.length + recette.grappes.length === 0}>
             <Proposition titre="Volume réuni (LVM)" texte="Additionne plusieurs partitions, puis se découpe en volumes que l’on peut agrandir plus tard. Donnez d’abord l’usage « Part d’un volume réuni » à une partition." action="Ajouter un volume réuni" surAction={() => setOuverte({ genre: "groupe", rang: -1 })} />
-            <Proposition titre="Groupe RAID" texte={`Répartit les données sur plusieurs disques, le plus souvent pour survivre à la panne de l’un d’eux. ${RAID_A_INSTALLER}`} action="Ajouter un groupe RAID" surAction={() => setOuverte({ genre: "grappe", rang: -1 })} />
+            {raid && <Proposition titre="Groupe RAID" texte={kickstart ? RAID_KICKSTART : `Répartit les données sur plusieurs disques, le plus souvent pour survivre à la panne de l’un d’eux. ${RAID_A_INSTALLER}`} action="Ajouter un groupe RAID" surAction={() => setOuverte({ genre: "grappe", rang: -1 })} />}
           </Repli>
-          <Fenetres r={recette} ouverte={ouverte} fermer={() => setOuverte(null)} maj={changer} reference={connus} installation={pourInstaller !== undefined} />
+          <Fenetres r={recette} ouverte={ouverte} fermer={() => setOuverte(null)} maj={changer} reference={connus} installation={pourInstaller !== undefined} kickstart={kickstart} raid={raid} />
         </>
       )}
     </div>
@@ -123,6 +126,7 @@ export function EditeurDisques({ recette, changer, reference, choisirReference, 
 }
 
 const RAID_A_INSTALLER = "Chaque disque porte les mêmes partitions : une de démarrage, UEFI ou BIOS, puis les parts RAID.";
+const RAID_KICKSTART = "Le RAID 1 utilise deux disques. Chacun commence par une partition UEFI, suivie des parts RAID.";
 
 /** La place restante. Par défaut sous l’entête d’un disque ou d’un volume réuni. */
 const Place = ({ bilan, classe = "border-b border-kumo-hairline px-4 py-2.5" }: { bilan: Bilan | null | undefined; classe?: string }) =>
@@ -194,7 +198,7 @@ const usage = (v: Volume): string => {
 const remplacer = <T,>(liste: T[], rang: number, x: T): T[] => (rang < 0 ? [...liste, x] : liste.map((y, i) => (i === rang ? x : y)));
 const retirer = <T,>(liste: T[], rang: number): T[] => liste.filter((_, i) => i !== rang);
 
-function Fenetres({ r, ouverte, fermer, maj, reference, installation }: { r: Recette; ouverte: Ouverte | null; fermer: () => void; maj: (r: Recette) => void; reference: Reference["disks"]; installation: boolean }) {
+function Fenetres({ r, ouverte, fermer, maj, reference, installation, kickstart, raid }: { r: Recette; ouverte: Ouverte | null; fermer: () => void; maj: (r: Recette) => void; reference: Reference["disks"]; installation: boolean; kickstart: boolean; raid: boolean }) {
   const finir = (suite: Recette) => { maj(suite); fermer(); };
   const disques = (n: number, d: DisqueRecette) => ({ ...r, disques: remplacer(r.disques, n, d) });
   /** Renommer une partition la renomme aussi là où elle sert ; la retirer l’en enlève. */
@@ -206,13 +210,13 @@ function Fenetres({ r, ouverte, fermer, maj, reference, installation }: { r: Rec
   if (ouverte?.genre === "partition") {
     const d = r.disques[ouverte.disque]!;
     const v = d.partitions[ouverte.rang];
-    contenu = <FenetreVolume v={v} neuf={volume({ id: libre(partitionsDe(r).map((p) => p.id), "part"), montage: "/srv", reste: !d.partitions.some((p) => p.reste) })} partition
+    contenu = <FenetreVolume v={v} neuf={volume({ id: libre(partitionsDe(r).map((p) => p.id), "part"), format: kickstart ? "xfs" : "ext4", montage: "/srv", reste: !d.partitions.some((p) => p.reste) })} partition kickstart={kickstart} raid={raid}
       valider={(x) => finir(suivre(disques(ouverte.disque, { ...d, partitions: remplacer(d.partitions, ouverte.rang, x) }), v?.id, x.id))}
       supprimer={() => finir(suivre(disques(ouverte.disque, { ...d, partitions: retirer(d.partitions, ouverte.rang) }), v?.id, null))} />;
   } else if (ouverte?.genre === "volume") {
     const g = r.groupes[ouverte.groupe]!;
     const avec = (volumes: Volume[]) => ({ ...r, groupes: remplacer(r.groupes, ouverte.groupe, { ...g, volumes }) });
-    contenu = <FenetreVolume v={g.volumes[ouverte.rang]} neuf={volume({ id: libre(g.volumes.map((x) => x.id), "lv"), montage: "/srv", reste: !g.volumes.some((x) => x.reste) })} partition={false}
+    contenu = <FenetreVolume v={g.volumes[ouverte.rang]} neuf={volume({ id: libre(g.volumes.map((x) => x.id), "lv"), format: kickstart ? "xfs" : "ext4", montage: "/srv", reste: !g.volumes.some((x) => x.reste) })} partition={false} kickstart={kickstart} raid={raid}
       valider={(x) => finir(avec(remplacer(g.volumes, ouverte.rang, x)))} supprimer={() => finir(avec(retirer(g.volumes, ouverte.rang)))} />;
   } else if (ouverte?.genre === "disque") {
     const d = r.disques[ouverte.rang];
@@ -229,7 +233,7 @@ function Fenetres({ r, ouverte, fermer, maj, reference, installation }: { r: Rec
       valider={(g) => finir({ ...r, groupes: remplacer(r.groupes, ouverte.rang, g) })} supprimer={() => finir({ ...r, groupes: retirer(r.groupes, ouverte.rang) })} />;
   } else if (ouverte?.genre === "grappe") {
     const g = r.grappes[ouverte.rang];
-    contenu = <FenetreGrappe g={g} neuf={libre(r.grappes.map((x) => x.nom), "md")} possibles={partitionsDe(r).filter((p) => p.format === "raid-member").map((p) => p.id)} ou={(id) => ouEst(r, id)}
+    contenu = <FenetreGrappe g={g} neuf={libre(r.grappes.map((x) => x.nom), "md")} possibles={partitionsDe(r).filter((p) => p.format === "raid-member").map((p) => p.id)} ou={(id) => ouEst(r, id)} kickstart={kickstart}
       valider={(x) => finir(suivre({ ...r, grappes: remplacer(r.grappes, ouverte.rang, x) }, g?.nom, x.lvm ? x.nom : null))} supprimer={() => finir(suivre({ ...r, grappes: retirer(r.grappes, ouverte.rang) }, g?.nom, null))} />;
   }
   return <LayerDialog.Root open={contenu !== null} onOpenChange={(o) => !o && fermer()}>{contenu}</LayerDialog.Root>;
@@ -238,11 +242,13 @@ function Fenetres({ r, ouverte, fermer, maj, reference, installation }: { r: Rec
 const Retirer = ({ existe, surClic, children }: { existe: boolean; surClic: () => void; children: ReactNode }) =>
   existe ? <Button size="sm" variant="secondary-destructive" className="self-start" onClick={surClic}>{children}</Button> : null;
 
-function FenetreVolume({ v: depart, neuf, partition, valider, supprimer }: { v: Volume | undefined; neuf: Volume; partition: boolean; valider: (v: Volume) => void; supprimer: () => void }) {
+function FenetreVolume({ v: depart, neuf, partition, kickstart, raid, valider, supprimer }: { v: Volume | undefined; neuf: Volume; partition: boolean; kickstart: boolean; raid: boolean; valider: (v: Volume) => void; supprimer: () => void }) {
   const [v, setV] = useState(depart ?? neuf);
   const [mo, setMo] = useState(v.taille ? String(v.taille) : "");
   const dossier = avecDossier(v.format);
-  const formats = (Object.keys(FORMATS) as Format[]).filter((f) => partition || !["efi", "biosgrub", "lvm-pv", "raid-member"].includes(f));
+  const formats = (Object.keys(FORMATS) as Format[])
+    .filter((f) => partition || !["efi", "biosgrub", "lvm-pv", "raid-member"].includes(f))
+    .filter((f) => !kickstart || (!["biosgrub", "ext2", "ext3"].includes(f) && (raid || f !== "raid-member")));
   const tailleOk = v.reste || (/^\d+$/.test(mo) && Number(mo) > 0);
   const pret = v.id.trim() !== "" && tailleOk && (!dossier || v.montage.startsWith("/")) && (!v.reserve || (/^\d+$/.test(v.reserve) && Number(v.reserve) <= 50));
   return (
@@ -252,7 +258,7 @@ function FenetreVolume({ v: depart, neuf, partition, valider, supprimer }: { v: 
         <div className="flex flex-col gap-5">
           <Select label="Usage" className="w-full" value={v.format} items={Object.fromEntries(formats.map((f) => [f, FORMATS[f].nom]))} description={FORMATS[v.format].aide}
             onValueChange={(x) => { const f = x as Format; setV({ ...v, format: f, montage: f === "efi" ? "/boot/efi" : avecDossier(f) ? (v.montage === "/boot/efi" ? "/srv" : v.montage) : "", reste: f === "biosgrub" || f === "efi" ? false : v.reste }); if (f === "biosgrub") setMo("1"); if (f === "efi") setMo("512"); }} />
-          {dossier && v.format !== "efi" && <Input label="Dossier" className="font-mono" value={v.montage} onChange={(e) => setV({ ...v, montage: e.target.value.trim() })} spellCheck={false} {...(v.montage.startsWith("/") ? { description: "Où Debian la range : / pour le système, /boot pour son lancement, /srv pour des données." } : { error: "Un dossier commence par /. Exemple : /srv", "aria-invalid": true })} />}
+          {dossier && v.format !== "efi" && <Input label="Dossier" className="font-mono" value={v.montage} onChange={(e) => setV({ ...v, montage: e.target.value.trim() })} spellCheck={false} {...(v.montage.startsWith("/") ? { description: "/ pour le système, /boot pour son lancement, /srv pour des données." } : { error: "Un dossier commence par /. Exemple : /srv", "aria-invalid": true })} />}
           <Radio.Group legend="Taille" value={v.reste ? "reste" : "fixe"} onValueChange={(x) => setV({ ...v, reste: x === "reste" })}>
             <Radio.Item value="fixe" label="Une taille fixe" />
             <Radio.Item value="reste" label="Tout l’espace restant" disabled={v.format === "efi" || v.format === "biosgrub"} />
@@ -260,8 +266,8 @@ function FenetreVolume({ v: depart, neuf, partition, valider, supprimer }: { v: 
           {!v.reste && <Input label="Taille en Mo" inputMode="numeric" value={mo} onChange={(e) => setMo(e.target.value.trim())} {...(mo && !tailleOk ? { error: "Un nombre entier, plus grand que zéro.", "aria-invalid": true } : { description: tailleOk ? `Soit ${taille({ taille: Number(mo), reste: false })}.` : "1 Go fait 1 000 Mo." })} />}
           <Repli titre="Avancé">
             <Input label={partition ? "Identifiant" : "Nom du volume"} className="font-mono" value={v.id} onChange={(e) => setV({ ...v, id: e.target.value.trim() })} spellCheck={false} description={partition ? "Sert à la désigner dans un volume réuni ou un groupe RAID." : "Lettres sans accent, chiffres et tirets."} />
-            {dossier && ["ext2", "ext3", "ext4"].includes(v.format) && <Input label="Espace réservé au système, en % (facultatif)" inputMode="numeric" value={v.reserve} onChange={(e) => setV({ ...v, reserve: e.target.value.trim() })} description="De 0 à 50. Évite un blocage quand le disque est plein." />}
-            {dossier && <Input label="Options de montage (facultatif)" className="font-mono" placeholder="noatime nodev" value={v.options} onChange={(e) => setV({ ...v, options: e.target.value })} spellCheck={false} description="Séparées par des espaces." />}
+            {!kickstart && dossier && ["ext2", "ext3", "ext4"].includes(v.format) && <Input label="Espace réservé au système, en % (facultatif)" inputMode="numeric" value={v.reserve} onChange={(e) => setV({ ...v, reserve: e.target.value.trim() })} description="De 0 à 50. Évite un blocage quand le disque est plein." />}
+            {dossier && !(kickstart && v.format === "efi") && <Input label="Options de montage (facultatif)" className="font-mono" placeholder="noatime nodev" value={v.options} onChange={(e) => setV({ ...v, options: e.target.value })} spellCheck={false} description="Séparées par des espaces." />}
           </Repli>
           <Retirer existe={depart !== undefined} surClic={supprimer}>{partition ? "Retirer cette partition" : "Retirer ce volume"}</Retirer>
         </div>
@@ -320,20 +326,20 @@ function FenetreGroupe({ g, neuf, possibles, ou, valider, supprimer }: { g: Grou
   );
 }
 
-function FenetreGrappe({ g, neuf, possibles, ou, valider, supprimer }: { g: Grappe | undefined; neuf: string; possibles: string[]; ou: (id: string) => string; valider: (g: Grappe) => void; supprimer: () => void }) {
+function FenetreGrappe({ g, neuf, possibles, ou, kickstart, valider, supprimer }: { g: Grappe | undefined; neuf: string; possibles: string[]; ou: (id: string) => string; kickstart: boolean; valider: (g: Grappe) => void; supprimer: () => void }) {
   const [v, setV] = useState<Grappe>(g ?? { nom: neuf, niveau: 1, membres: possibles, secours: [], lvm: true });
   return (
     <LayerDialog.Content closeLabel="Fermer">
       <LayerDialog.Title>{g ? `Groupe RAID « ${g.nom} »` : "Ajouter un groupe RAID"}</LayerDialog.Title>
-      <LayerDialog.Description>{RAID_A_INSTALLER}</LayerDialog.Description>
+      <LayerDialog.Description>{kickstart ? RAID_KICKSTART : RAID_A_INSTALLER}</LayerDialog.Description>
       <LayerDialog.Body>
         <div className="flex flex-col gap-5">
           <Input label="Nom" className="font-mono" value={v.nom} onChange={(e) => setV({ ...v, nom: e.target.value.trim() })} spellCheck={false} />
-          <Select label="Protection" className="w-full" value={String(v.niveau)} onValueChange={(x) => setV({ ...v, niveau: Number(x), ...(x === "0" ? { secours: [] } : {}) })} items={NIVEAUX} />
+          {!kickstart && <Select label="Protection" className="w-full" value={String(v.niveau)} onValueChange={(x) => setV({ ...v, niveau: Number(x), ...(x === "0" ? { secours: [] } : {}) })} items={NIVEAUX} />}
           {possibles.length > 0 ? (
             <>
               <CasesParts legende="Partitions du groupe" valeurs={v.membres} possibles={possibles} ou={ou} changer={(membres) => setV({ ...v, membres, secours: v.secours.filter((s) => !membres.includes(s)) })} />
-              {v.niveau !== 0 && possibles.some((p) => !v.membres.includes(p)) && <CasesParts legende="En réserve, si un disque tombe en panne" valeurs={v.secours} possibles={possibles.filter((p) => !v.membres.includes(p))} ou={ou} changer={(secours) => setV({ ...v, secours })} />}
+              {!kickstart && v.niveau !== 0 && possibles.some((p) => !v.membres.includes(p)) && <CasesParts legende="En réserve, si un disque tombe en panne" valeurs={v.secours} possibles={possibles.filter((p) => !v.membres.includes(p))} ou={ou} changer={(secours) => setV({ ...v, secours })} />}
             </>
           ) : <Banner size="sm" title="Aucune partition libre. Donnez d’abord l’usage « Part d’un groupe RAID » à des partitions." />}
           <Checkbox label="S’en servir dans un volume réuni" checked={v.lvm} onCheckedChange={(x) => setV({ ...v, lvm: Boolean(x) })} />

@@ -31,6 +31,7 @@ export const sommeFacultative = (saisie: SaisieMedia): boolean => saisie.kind ==
 
 export function mediaPret(saisie: SaisieMedia): boolean {
   const { kind, origine, fichier, nom, lien, sha256, profile, dvds, jeton, versions, langue } = saisie;
+  if (kind === "sles" && (origine !== "serveur" || !somme(sha256) || !saisie.confirme)) return false;
   if (origine === "editeur") return kind === "rhel9" ? dvds.length > 0 && jeton.trim() !== "" : versions.length > 0 && langue !== "";
   if (kind === "winpe" && !/^[a-z0-9-]{1,40}$/.test(profile)) return false;
   if (sha256 ? !somme(sha256) : !sommeFacultative(saisie)) return false;

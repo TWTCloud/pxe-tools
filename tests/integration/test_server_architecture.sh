@@ -107,6 +107,11 @@ else
     # Time zones are only accepted when this list names them.
     docker run --rm --network none --entrypoint awk "$image" \
         -F '\t' '$3 == "Europe/Paris" { found = 1 } END { exit !found }' /usr/share/zoneinfo/zone.tab
+    docker run --rm --network none --entrypoint sh "$image" -ec '
+        cd /usr/share/pxe-tools/applications
+        sha256sum --strict -c files.sha256
+        test -z "$(find . -perm /222 -print -quit)"
+    '
     PXE_RUST_GUIDED_DOCKER_IMAGE="$image" bash tests/integration/test_server_fresh_distribution.sh docker
     docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Size}} bytes {{.Id}}' "$image"
     docker run -d --name "$name" "$image" >/dev/null

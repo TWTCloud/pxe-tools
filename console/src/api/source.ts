@@ -12,9 +12,10 @@ import type {
   ListeActivite, ListeTaches, RequeteActivite, RequeteTaches, SuiviAction, Catalogue, ImportMedia, Systemes, SystemeService, UsagesSysteme,
   ChoixModeles, FicheModele, ReglagesDebian, SaisieModele,
   CertificatConsole, EtatMisesAJour, PortConsole, ReglagesGeneraux, ReseauPxe, SaisieAcme, SaisieReseau, ServicesServeur, TachesLancees,
-  ReglagesAnsible, SaisieGit, SaisieModule, SecretWebhook, TacheAnsible,
+  SaisieGit, SaisieModule, SecretWebhook, TacheAnsible, VueAnsible,
   ChangementCompte, Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SaisieCompte, SaisieGroupe, SaisieJeton, SecretJeton,
   Stockage, Dossiers, DossierDemande, OffresMedias,
+  AccesApplication, ApplicationCatalogue, ApplicationsCible, CibleApplication, CommandeApplication, SaisieApplication, ServeurExistant,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -48,6 +49,12 @@ export interface Source {
   annulerTest(id: string): Promise<void>;
   effacerDisques(id: string, effacement: Effacement): Promise<OperationCreee>;
   /** Les images, modèles et disques proposés à cet appareil. */
+  catalogueApplications(): Promise<{ items: ApplicationCatalogue[]; unavailable?: string }>;
+  applications(cible: CibleApplication, id: string): Promise<ApplicationsCible>;
+  installerApplication(cible: CibleApplication, id: string, saisie: SaisieApplication): Promise<unknown>;
+  commanderApplication(id: number, commande: CommandeApplication, confirm?: string): Promise<unknown>;
+  accesApplication(id: number): Promise<AccesApplication>;
+  serveursExistants(): Promise<{ items: ServeurExistant[] }>;
   optionsInstallation(id: string): Promise<OptionsInstallation>;
   /** Programme seulement : rien ne redémarre sans `start_now`. */
   installer(id: string, demande: DemandeInstallation): Promise<void>;
@@ -78,6 +85,7 @@ export interface Source {
   usagesSysteme(id: string): Promise<UsagesSysteme>;
   activerSysteme(id: string, enabled: boolean): Promise<void>;
   telechargerSysteme(id: string): Promise<void>;
+  annulerTelechargement(id: string): Promise<void>;
   supprimerSysteme(id: string): Promise<void>;
   usagesMedia(cle: string): Promise<UsagesSysteme>;
   retirerMedia(cle: string): Promise<void>;
@@ -149,12 +157,13 @@ export interface Source {
   effacerInventaire(confirmation: string): Promise<TachesLancees>;
   /** La session est fermée par le serveur : l’écran passe ensuite à l’assistant d’installation. */
   reinitialiser(confirmation: string): Promise<unknown>;
-  ansible(): Promise<ReglagesAnsible>;
+  ansible(): Promise<VueAnsible>;
   reglerGit(saisie: SaisieGit): Promise<unknown>;
   reglerModuleAnsible(saisie: SaisieModule): Promise<unknown>;
   /** Le secret n’est rendu qu’ici. */
   nouveauSecretWebhook(): Promise<SecretWebhook>;
   approuverSources(playbook: string, digest: string): Promise<unknown>;
+  approuverVariables(digest: string): Promise<unknown>;
   /** Sert une fois, à la prochaine exécution ; il ne se relit pas. */
   deverrouillerCoffre(password: string): Promise<unknown>;
   installerModuleAnsible(): Promise<unknown>;

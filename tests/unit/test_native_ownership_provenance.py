@@ -501,6 +501,21 @@ class OwnershipFixture(unittest.TestCase):
         self.assertFalse(store.recover_initialization())
         self.assertEqual(store.read()['base_phase'], 'complete')
 
+    def test_recovery_accepts_strong_proofs_after_device_renumbering(self):
+        spec = importlib.util.spec_from_file_location('renumbered_runtime', ROOT/'packaging/native/configure-secure-tftp.py')
+        runtime = importlib.util.module_from_spec(spec); spec.loader.exec_module(runtime)
+        store = self.store()
+        runtime.prepare(base=self.root/'var/lib', root=self.root, owner=os.geteuid(), journal=store)
+        store.create_base(require_runtime=True)
+        with store._locked() as fd:
+            record = store._read(fd)
+            for proof in record['directories'].values():
+                proof['dev'] += 1
+            store._write(fd, record)
+        self.assertTrue(store.recover_initialization())
+        store.finish_base()
+        self.assertEqual(store.read(), dict(record, base_phase='complete'))
+
     def test_recovery_refuses_replaced_prepared_base(self):
         spec = importlib.util.spec_from_file_location('prepared_runtime_recovery', ROOT/'packaging/native/configure-secure-tftp.py')
         runtime = importlib.util.module_from_spec(spec); spec.loader.exec_module(runtime)
@@ -768,7 +783,10 @@ class BuilderHooksTests(unittest.TestCase):
             with self.subTest(builder=name), tempfile.TemporaryDirectory(prefix='pxe-pkg-fixture-') as tmp:
                 builder = self.builder(name)
                 captured = {}
+                run = subprocess.run
                 def fake_dpkg(command, **kwargs):
+                    if command[0] != 'dpkg-deb':
+                        return run(command, **kwargs)
                     staged = Path(command[-2])
                     helper = ('usr/lib/pxe-tools/native/ownership-provenance.py' if name == 'build-local-package.py'
                               else 'usr/lib/pxe-tools-ansible/ownership-provenance.py')
@@ -777,9 +795,7 @@ class BuilderHooksTests(unittest.TestCase):
                         captured['uninstall'] = (staged / 'usr/lib/pxe-tools/native/uninstall-apt.py').read_bytes()
                     captured['postinst'] = (staged / 'DEBIAN/postinst').read_text()
                     Path(command[-1]).write_bytes(b'deb fixture')
-                with patch.object(builder.source_inventory, 'tracked_files', return_value=set()), \
-                     patch.object(builder.source_inventory, 'checked_file', side_effect=lambda root, path, tracked: path), \
-                     patch.object(builder.subprocess, 'run', side_effect=fake_dpkg):
+                with patch.object(builder.subprocess, 'run', side_effect=fake_dpkg):
                     builder.build(Path(tmp) / 'fixture.deb', '0.1.0~fixture')
                 self.assertEqual(captured['helper'], expected_helper)
                 if name == 'build-local-package.py':
@@ -1083,6 +1099,83 @@ class AccountCreationTests(unittest.TestCase):
         self.assertEqual(store.read(), original)
         self.assertEqual(len(accounts.calls), 1)
         self.assertTrue((self.root / 'var/lib/pxe-tools-ansible').is_dir())
+
+    def test_beta71_workspace_survives_device_renumbering_but_requires_its_marker(self):
+        accounts = FakeAccounts()
+        store = self.store()
+        kwargs = dict(accounts=accounts, groups=accounts, group_list=accounts.getgrouplist,
+                      runner=accounts.run, chown=accounts.chown)
+        store.configure_ansible(**kwargs)
+        path = '/var/lib/pxe-tools-ansible'
+        base = self.root / path.lstrip('/')
+        witness = base / 'workspace/data'
+        witness.write_text('keep')
+        info = base.stat()
+        with store._locked() as fd:
+            record = store._read(fd)
+            record['directories'][path]['dev'] += 1
+            store._write(fd, record)
+        store.configure_ansible(**kwargs)
+
+        # A different mounted volume can report the same inode and birthtime.
+        self.generation.xattrs[(info.st_dev, info.st_ino, ownership.XATTR_NAME)] = b'\x00' * 32
+        with self.assertRaisesRegex(ValueError, 'generation'):
+            store.configure_ansible(**kwargs)
+        self.assertEqual(store.read(), record)
+        self.assertEqual(witness.read_text(), 'keep')
+        self.assertEqual(len(accounts.calls), 1)
+
+    def test_replaced_or_missing_workspace_is_not_adopted(self):
+        accounts = FakeAccounts()
+        store = self.store()
+        kwargs = dict(accounts=accounts, groups=accounts, group_list=accounts.getgrouplist,
+                      runner=accounts.run, chown=accounts.chown)
+        store.configure_ansible(**kwargs)
+        base = self.root / 'var/lib/pxe-tools-ansible'
+        original = base.with_name('original-ansible')
+        (base / 'workspace/data').write_text('keep')
+        record = store.read()
+        base.rename(original)
+        with self.assertRaises((ValueError, FileNotFoundError)):
+            store.configure_ansible(**kwargs)
+        self.assertFalse(base.exists())
+
+        base.mkdir(mode=0o700)
+        os.chown(base, accounts.uid, accounts.gid)
+        (base / 'other-data').write_text('keep too')
+        with self.assertRaisesRegex(ValueError, 'generation'):
+            store.configure_ansible(**kwargs)
+        self.assertEqual(store.read(), record)
+        self.assertEqual((original / 'workspace/data').read_text(), 'keep')
+        self.assertEqual((base / 'other-data').read_text(), 'keep too')
+        self.assertEqual(set(os.listdir(base)), {'other-data'})
+
+    def test_workspace_without_marker_needs_the_same_device_and_inode(self):
+        accounts = FakeAccounts()
+        store = self.store()
+        kwargs = dict(accounts=accounts, groups=accounts, group_list=accounts.getgrouplist,
+                      runner=accounts.run, chown=accounts.chown)
+        store.configure_ansible(**kwargs)
+        path = '/var/lib/pxe-tools-ansible'
+        proof = store.read()['directories'][path]
+        witness = self.root / path.lstrip('/') / 'workspace/data'
+        witness.write_text('keep')
+        no_marker = {'btime_sec': None, 'btime_nsec': None, 'nonce': None}
+        for fmt, extra in ((1, {}), (2, no_marker)):
+            for renumbered in (False, True):
+                weak = {'dev': proof['dev'] + renumbered, 'ino': proof['ino'], **extra}
+                record = {'format': fmt, 'directories': {path: weak}}
+                with store._locked() as fd:
+                    store._write(fd, record)
+                with self.subTest(format=fmt, renumbered=renumbered):
+                    if renumbered:
+                        with self.assertRaisesRegex(ValueError, 'generation'):
+                            store.configure_ansible(**kwargs)
+                    else:
+                        store.configure_ansible(**kwargs)
+                    self.assertEqual(store.read()['directories'][path], weak)
+                    self.assertEqual(witness.read_text(), 'keep')
+        self.assertEqual(len(accounts.calls), 1)
 
     def test_same_workspace_inode_with_changed_birthtime_refuses_reconfigure(self):
         accounts = FakeAccounts()

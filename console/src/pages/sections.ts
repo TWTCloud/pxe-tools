@@ -1,5 +1,6 @@
 /** Sections de la page Réglages, partagées avec la recherche rapide. */
-import type { Section } from "../api/types.ts";
+import { peut, voit } from "../droits.ts";
+import type { Moi, Permission, Section } from "../api/types.ts";
 
 export interface SectionReglage {
   id: string;
@@ -8,6 +9,7 @@ export interface SectionReglage {
   mots: string;
   /** Rubriques du serveur : l’une d’elles suffit pour que la section soit montrée. */
   rubriques: Section[];
+  droit?: Permission;
 }
 
 export const SECTIONS: SectionReglage[] = [
@@ -19,5 +21,8 @@ export const SECTIONS: SectionReglage[] = [
   { id: "menu-demarrage", titre: "Menu et Secure Boot", groupe: "Avancé", mots: "ipxe cle signature", rubriques: ["ipxe"] },
   { id: "partage-iso", titre: "Partage des ISO", groupe: "Avancé", mots: "nfs proxmox hyperviseur empreinte conservation debian", rubriques: ["console"] },
   { id: "ansible", titre: "Ansible", groupe: "Avancé", mots: "automatisation playbook module", rubriques: ["ansible"] },
+  { id: "serveurs-existants", titre: "Serveurs existants", groupe: "Avancé", mots: "ssh applications distants", rubriques: [], droit: "remote_hosts.read" },
   { id: "danger", titre: "Zone de danger", groupe: "Avancé", mots: "effacer reinitialiser inventaire", rubriques: ["console"] },
 ];
+
+export const sectionsPermises = (moi: Moi | undefined) => SECTIONS.filter((s) => s.droit ? peut(moi, s.droit) : voit(moi, ...s.rubriques));

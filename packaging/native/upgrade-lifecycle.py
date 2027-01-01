@@ -376,7 +376,9 @@ class Lifecycle:
         if not tables:
             return []  # Deliberately unconfigured empty SQLite fixture.
         result = []
-        for table, predicate in BUSY:
+        # Older installations acquire this table during the next schema migration.
+        optional = (('application_installs', "status='running'"),) if 'application_installs' in tables else ()
+        for table, predicate in (*BUSY, *optional):
             # Existing supported schemas have these tables/columns. An unknown
             # schema is not silently interpreted as an idle instance.
             if table not in tables:

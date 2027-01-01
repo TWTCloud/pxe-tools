@@ -40,6 +40,7 @@ import time
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager, nullcontext, suppress
+from pathlib import Path
 from typing import Callable
 from database_selection import select_database
 from image_delete import (cleanup_committed, components as image_delete_components,
@@ -1964,8 +1965,10 @@ def run_ansible_retry_job(job: dict) -> None:
 
 PLAYBOOK_TIMEOUT_S = 30 * 60  # for every playbook, whatever asked for it
 PLAYBOOK_STOP_GRACE_S = 10
-PLAYBOOK_TIMED_OUT = (f"le serveur a arrêté le playbook après {PLAYBOOK_TIMEOUT_S // 60} minutes ; "
-                      "une commande déjà lancée sur la machine peut encore s’y terminer")
+PLAYBOOK_TIMED_OUT = (f"le serveur TWT Deploy a arrêté le playbook après {PLAYBOOK_TIMEOUT_S // 60} minutes. "
+                      "Une commande déjà lancée sur « {hostname} » peut encore être en cours. "
+                      "Laissez toute mise à jour en cours se terminer. "
+                      "Consultez le journal Ansible et vérifiez sur cette machine que la tâche est terminée avant de relancer.")
 
 
 def run_ansible_redeploy_job(job: dict) -> None:
@@ -2033,17 +2036,39 @@ def run_ansible_redeploy_job(job: dict) -> None:
                            "Redéploiement Ansible refusé : aucun rôle configuré pour cette machine.")
         return
 
-    run_standalone_playbook(
-        job_id, hostname, role, cfg.get("ansible_extra_vars"), title="Redéploiement Ansible",
-        record=lambda level, message: _log_machine_event(machine_id, None, level, message))
+    try:
+        session = nullcontext()
+        if isinstance(cfg.get("linux_deployment"), dict):
+            with db_connect() as db:
+                action = db.execute(
+                    "SELECT max(id) FROM actions WHERE machine_id=? "
+                    "AND type IN ('install_only','reinstall') AND status<>'cancelled'",
+                    (machine_id,)).fetchone()[0]
+            session = machine_session(machine_id, action, hostname=hostname)
+        with session as opened:
+            run_standalone_playbook(
+                job_id, hostname, role, cfg.get("ansible_extra_vars"), title="Redéploiement Ansible",
+                record=lambda level, message: _log_machine_event(machine_id, None, level, message),
+                remote=opened)
+    except (RemoteRefused, remote_hosts.HostKeyChanged, remote_hosts.Unreachable, OSError, subprocess.SubprocessError) as error:
+        update_init_job(job_id, status="failed", message=str(error), ended_at=now(), updated_at=now())
+
+
+def remote_identity():
+    uid, gid, options = ansible_execution_identity(remote_hosts.ACCOUNT)
+    for name in ("ansible", "pxe-tools-ansible"):
+        with suppress(KeyError):
+            ordinary = pwd.getpwnam(name)
+            if uid == ordinary.pw_uid or gid == ordinary.pw_gid:
+                raise RemoteRefused("Le compte SSH des serveurs distants doit avoir son propre UID et son propre groupe.")
+    return uid, gid, options
 
 
 @contextmanager
-def remote_session(job: dict):
+def remote_session(host_id: int, fingerprint: str | None = None):
     """The server of a remote job, reached once its host key is the retained one.
 
     Another key blocks the server here, before any connection is opened."""
-    host_id = int(job["job_type"].rsplit(":", 1)[-1])
     with db_connect() as db:
         row = db.execute("SELECT * FROM remote_hosts WHERE id=?", (host_id,)).fetchone()
     if row is None:
@@ -2051,12 +2076,9 @@ def remote_session(job: dict):
     host = dict(row)
     if host["state"] == "blocked":
         raise RemoteRefused("Serveur bloqué : son empreinte a changé et attend la décision d’un administrateur.")
-    uid, gid, options = ansible_execution_identity(remote_hosts.ACCOUNT)
-    for name in ("ansible", "pxe-tools-ansible"):
-        with suppress(KeyError):
-            ordinary = pwd.getpwnam(name)
-            if uid == ordinary.pw_uid or gid == ordinary.pw_gid:
-                raise RemoteRefused("Le compte SSH des serveurs distants doit avoir son propre UID et son propre groupe.")
+    if fingerprint is not None and (host["state"] != "ready" or fingerprint != host["fingerprint"]):
+        raise RemoteRefused("Vérifiez l’identité du serveur qui a reçu cette demande.")
+    uid, gid, options = remote_identity()
     try:
         accepted, host_key = remote_hosts.accepted_key(host, options)
     except remote_hosts.HostKeyChanged as error:
@@ -2089,7 +2111,7 @@ def run_remote_verify_job(job: dict) -> None:
     job_id = job["id"]
     update_init_job(job_id, status="running", started_at=now(), updated_at=now())
     try:
-        with remote_session(job) as opened:
+        with remote_session(int(job["job_type"].rsplit(":", 1)[-1])) as opened:
             host = opened.host
             checks = remote_hosts.probe(opened)
         problem = remote_hosts.missing(checks)
@@ -2121,7 +2143,7 @@ def run_remote_provision_job(job: dict) -> None:
     job_id = job["id"]
     update_init_job(job_id, status="running", started_at=now(), updated_at=now())
     try:
-        with remote_session(job) as opened:
+        with remote_session(int(job["job_type"].rsplit(":", 1)[-1])) as opened:
             host = opened.host
             if host["state"] != "ready":
                 raise RemoteRefused("Le serveur n’est pas vérifié : lancez d’abord sa vérification.")
@@ -2133,6 +2155,256 @@ def run_remote_provision_job(job: dict) -> None:
         logging.exception("Remote provisioning failed")
         update_init_job(job_id, status="failed", message=f"Provisionnement interrompu : {type(error).__name__}",
                         ended_at=now(), updated_at=now())
+
+
+@contextmanager
+def machine_session(machine, action, *, hostname=None, installing=False):
+    with db_connect() as db:
+        installation = db.execute(
+            "SELECT i.install_status,i.ansible_status,a.status FROM actions a "
+            "JOIN installations i ON i.action_id=a.id AND i.machine_id=a.machine_id "
+            "WHERE a.id=? AND a.machine_id=? AND a.id=(SELECT max(id) FROM actions WHERE machine_id=? "
+            "AND type IN ('install_only','reinstall') AND status<>'cancelled') "
+            "ORDER BY i.id DESC LIMIT 1", (action, machine, machine)).fetchone()
+        boot = db.execute(
+            "SELECT message FROM machine_events WHERE action_id=? AND machine_id=? "
+            "AND checkpoint='os_first_boot' ORDER BY id LIMIT 1", (action, machine)).fetchone()
+        identity = db.execute(
+            "SELECT message FROM machine_events WHERE action_id=? AND machine_id=? "
+            "AND (checkpoint='install_ssh_identity' OR message GLOB 'Empreinte SSH déclarée par Debian Installer : *') "
+            "ORDER BY id DESC LIMIT 1", (action, machine)).fetchone()
+        config = db.execute("SELECT install_config_json FROM machines WHERE id=?", (machine,)).fetchone()
+        contested = db.execute(
+            "SELECT 1 FROM machine_events WHERE action_id=? AND machine_id=? "
+            "AND checkpoint='install_identity_contested' LIMIT 1", (action, machine)).fetchone()
+    if contested:
+        raise RemoteRefused("Vérifiez la machine, puis relancez l’installation.")
+    if installing:
+        expected = (("success", "running", "running"),)
+    else:
+        expected = (("success", "success", "success"), ("success", "no_role", "success"))
+        if hostname:
+            expected += (("success", "failed", "failed"), ("success", "aborted", "failed"))
+    if installation is None or tuple(installation) not in expected:
+        raise RemoteRefused("Terminez l’installation du système et sa configuration Ansible avant l’application.")
+    address = _json_dict(boot[0].removeprefix("checkpoint:os_first_boot ")) if boot else {}
+    ip = ipaddress.ip_address(address.get("_observed_remote_ip", "0.0.0.0"))
+    fingerprint = identity[0].rsplit(" : ", 1)[-1] if identity else ""
+    plan = _json_dict(config[0]).get("linux_deployment") if config else None
+    if isinstance(plan, dict):
+        access = plan.get("ansible") or {}
+        account = access.get("user")
+    else:
+        account = ansible_target_user()
+    if not (account and re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint)
+            and not (ip.is_loopback or ip.is_unspecified or ip.is_multicast)):
+        raise RemoteRefused("L’adresse du premier démarrage ou l’empreinte SSH de la machine manque.")
+    target = {"id": f"machine-{machine}", "name": hostname or f"machine-{machine}", "account": account,
+              "address": str(ip), "port": 22, "fingerprint": fingerprint, "host_group": None}
+    uid, gid, options = ansible_execution_identity()
+    _, host_key = remote_hosts.accepted_key(target, options)
+    key_path = os.path.join(ansible_home(), ".ssh", "ansible_automation")
+    key = subprocess.run(["/usr/bin/head", "-c", "16385", key_path], stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, check=True, text=True, timeout=10, **options).stdout
+    if not key or len(key) > 16384:
+        raise RemoteRefused("La clé du compte Ansible de la machine est indisponible.")
+    with remote_hosts.session(target, host_key, key, uid, gid, options) as opened:
+        yield opened
+
+
+def application_machine_session(job: dict):
+    return machine_session(job["machine_id"], job["machine_action_id"])
+
+
+APPLICATION_STEPS = {"machine", "base", "application", "certificat", "controle"}
+APPLICATION_STEP_STATES = {"en_cours", "ok", "echec", "delegue", "sauvegardee", "retiree"}
+APPLICATION_STEP = re.compile(
+    r'^\s*"msg": "PXE_APPLICATION_STEP ([a-z]+) ([a-z_]+)"\s*,?\s*$')
+APPLICATION_JOURNAL = re.compile(
+    r'^\s*"msg": "(/tmp/pxe-tools-applications-[a-zA-Z0-9_]+/progress\.jsonl)"\s*,?\s*$')
+APPLICATION_FAILURE_JOURNAL = re.compile(
+    r'^\s*"msg": ".*\\nJournal technique sur la cible : '
+    r'(/var/lib/pxe-tools-applications/[a-z][a-z0-9-]{0,30}\.failure\.log)"\s*,?\s*$')
+
+
+def application_progress(journal: str):
+    for line in reversed(journal.splitlines()):
+        try:
+            event = json.loads(line)
+            step, state = event["etape"], event["etat"]
+            if step in APPLICATION_STEPS and state in APPLICATION_STEP_STATES:
+                return step, state
+        except (ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
+def run_application(id: int, bundle: list) -> None:
+    from crypto import decrypt, encrypt
+
+    def record(step, state):
+        with db_connect() as db:
+            db.execute("UPDATE application_installs SET step=?,step_status=?,updated_at=CURRENT_TIMESTAMP "
+                       "WHERE id=? AND operation_id IS ? AND status='running' "
+                       "AND (step IS NOT ? OR step_status IS NOT ?)",
+                       (step, state, id, job["operation_id"], step, state))
+
+    with db_connect() as db:
+        job = db.execute("SELECT * FROM application_installs WHERE id=? AND status='running'", (id,)).fetchone()
+    if job is None:
+        return
+    try:
+        if not is_ansible_enabled() or os.environ.get("PXE_ANSIBLE_MODE") != "system":
+            raise RemoteRefused("Activez le module Ansible système pour exécuter une opération sur une application.")
+        uid, gid, _ = remote_identity()
+        operation = job["operation"]
+        request = {"action": operation, "application": job["application"]}
+        address, version = job["address"], job["version"]
+        if operation == "install":
+            settings = json.loads(job["settings_json"])
+            if job["settings_cipher"]:
+                settings.update(json.loads(decrypt(job["settings_cipher"])))
+            address = "https://" + settings["hostname"].lower()
+            request.update(version=version, facade=json.loads(job["facade_json"]), settings=settings)
+        elif operation == "update":
+            version = request["version"] = job["update_version"]
+        elif operation == "backup":
+            request["backup"] = f'/var/lib/pxe-tools-applications/backups/api-{id}-{job["operation_id"]}.tar'
+        elif operation == "restore":
+            request["backup"] = job["last_backup"]
+        session = (remote_session(job["remote_host_id"], job["remote_fingerprint"])
+                   if job["remote_host_id"] is not None else application_machine_session(job))
+        with session as opened:
+            opened.prepare_ansible(gid)
+            source = Path(opened.directory) / "bundle"
+            work = Path(opened.directory) / "work"
+            for name, contents in bundle:
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents, encoding="utf-8")
+                path.chmod(0o644)
+            config = source / "ansible.cfg"
+            config.write_text("[defaults]\n", encoding="utf-8")
+            config.chmod(0o644)
+            for directory in (source, *(path for path in source.rglob("*") if path.is_dir())):
+                os.chown(directory, 0, gid)
+                directory.chmod(0o750)
+            work.mkdir(mode=0o700)
+            os.chown(work, uid, gid)
+            executable, _, _, options = resolve_ansible_runtime(remote_hosts.ACCOUNT, home=str(work))
+            request_path, result_path = work / "request.json", work / "result.json"
+            remote_hosts._write(request_path, json.dumps(request), gid, uid=uid, mode=0o600)
+            command, _ = playbook_command(executable, str(source / "applications.yml"),
+                                          opened.host["name"], opened.host["account"], None, remote=True)
+            command += ["-e", json.dumps({**opened.ansible_ssh, "applications_request": str(request_path),
+                                         "applications_result": str(result_path)})]
+            env = {"HOME": str(work), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+                   "PYTHONNOUSERSITE": "1", "ANSIBLE_CONFIG": str(config),
+                   "ANSIBLE_HOST_KEY_CHECKING": "True", "ANSIBLE_INVENTORY": opened.inventory,
+                   "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"}
+            stop = threading.Event()
+            observer = None
+            final_event = None
+            failure_journal = None
+
+            def observe(path):
+                ssh, *arguments = opened.ssh_command()
+                command = [ssh, "-S", opened.control, *arguments, "sudo", "-n", "head", "-c", "65536", "--", path]
+                while not stop.is_set():
+                    try:
+                        journal = subprocess.run(
+                            command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5,
+                            env=remote_hosts.SSH_ENV, **opened.process_options,
+                        )
+                        if journal.returncode == 0 and (event := application_progress(journal.stdout)):
+                            record(*event)
+                    except (OSError, sqlite3.Error, subprocess.TimeoutExpired):
+                        pass
+                    stop.wait(2)
+
+            def output(line):
+                nonlocal observer, final_event, failure_journal
+                if observer is None and (match := APPLICATION_JOURNAL.fullmatch(line)):
+                    observer = threading.Thread(target=observe, args=(match[1],), daemon=True)
+                    observer.start()
+                if match := APPLICATION_STEP.fullmatch(line):
+                    step, state = match.groups()
+                    if step in APPLICATION_STEPS and state in APPLICATION_STEP_STATES:
+                        if observer is None:
+                            record(step, state)
+                        else:
+                            final_event = step, state
+                if match := APPLICATION_FAILURE_JOURNAL.fullmatch(line):
+                    failure_journal = match[1]
+
+            try:
+                with opened.transport(gid):
+                    code = run_limited_playbook(command, output, cwd=source, env=env, **options)
+            finally:
+                stop.set()
+                if observer is not None:
+                    observer.join()
+                if final_event is not None:
+                    record(*final_event)
+            if code is None:
+                raise RemoteRefused(PLAYBOOK_TIMED_OUT.format(hostname=opened.host["name"]))
+            if code:
+                reason = "Vérifiez la machine avant de relancer."
+                if failure_journal:
+                    reason += f"\nJournal technique sur la machine : {failure_journal}"
+                raise RemoteRefused(reason)
+            fd = os.open(result_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as result_file:
+                info = os.fstat(result_file.fileno())
+                if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
+                        or info.st_uid != uid or info.st_size > 16384):
+                    raise RemoteRefused("Résultat privé de l’application invalide.")
+                result = json.loads(result_file.read(16385))
+        if operation == "remove":
+            address = None
+            version = result["version"] or version
+        elif operation == "restore":
+            address = "https://" + json.loads(job["settings_json"])["hostname"].lower()
+            version = result["version"]
+            if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version):
+                raise RemoteRefused("La version restaurée est invalide.")
+        if (operation != "remove" and result["version"] != version) or result["address"] != address:
+            raise RemoteRefused("L’adresse ou la version retournée diffère de la demande.")
+        if operation == "backup" and result.get("backup") != request["backup"]:
+            raise RemoteRefused("Le chemin de la sauvegarde retournée diffère de la demande.")
+        access = result.get("access")
+        cipher = None
+        if operation == "reset-access" or (operation == "install" and access is not None):
+            if not isinstance(access, dict) or not all(
+                    isinstance(access.get(key), str) and access[key] for key in ("login", "password")):
+                raise RemoteRefused("Le résultat contient un accès invalide.")
+            cipher = encrypt(json.dumps({key: access[key] for key in ("login", "password")}))
+        final_step = "application" if operation in ("reset-access", "remove") else "controle"
+        final_state = "retiree" if operation == "remove" else "ok"
+        with db_connect() as db:
+            if db.execute(
+                "UPDATE application_installs SET status='success',address=:address,version=:version,"
+                "last_backup=COALESCE(:backup,last_backup),"
+                "last_backup_at=CASE WHEN :backup IS NOT NULL THEN CURRENT_TIMESTAMP ELSE last_backup_at END,"
+                "access_cipher=COALESCE(:cipher,access_cipher),"
+                "access_expires_at=CASE WHEN :cipher IS NOT NULL THEN unixepoch()+86400 ELSE access_expires_at END,"
+                "access_request_id=CASE WHEN :cipher IS NOT NULL THEN :access_request ELSE access_request_id END,"
+                "ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=:id AND status='running' "
+                "AND operation_id IS :operation_id AND step=:step AND step_status=:state",
+                {"address": address, "version": version, "backup": result.get("backup") if operation == "backup" else None, "cipher": cipher,
+                 "access_request": job["operation_id"] if operation == "reset-access" else None,
+                 "id": id, "operation_id": job["operation_id"], "step": final_step, "state": final_state},
+            ).rowcount != 1:
+                raise RemoteRefused("Le contrôle de l’application n’a pas été confirmé par le playbook.")
+        return
+    except (RemoteRefused, remote_hosts.HostKeyChanged, remote_hosts.Unreachable) as error:
+        reason = str(error)
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        reason = "Impossible de préparer l’exécution ou de lire le résultat privé de l’application."
+    with db_connect() as db:
+        db.execute("UPDATE application_installs SET status='failed',reason=?,ended_at=CURRENT_TIMESTAMP,"
+                   "updated_at=CURRENT_TIMESTAMP WHERE id=? AND operation_id IS ? AND status='running'",
+                   (reason, id, job["operation_id"]))
 
 
 def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: str | None, *, title: str,
@@ -2277,10 +2549,11 @@ def run_standalone_playbook(job_id: int, hostname: str, role: str, extra_vars: s
         record("warning", f"{title} : exception {e}")
         return
     if returncode is None:
-        _log(f"\n[worker] Échec : {PLAYBOOK_TIMED_OUT}.\n")
-        update_init_job(job_id, status="failed", message=f"{title} ({hostname}/{role}) : {PLAYBOOK_TIMED_OUT}",
+        problem = PLAYBOOK_TIMED_OUT.format(hostname=hostname)
+        _log(f"\n[worker] Échec : {problem}\n")
+        update_init_job(job_id, status="failed", message=f"{title} ({hostname}/{role}) : {problem}",
                         log="".join(log_buffer), ended_at=now(), updated_at=now())
-        record("warning", f"{title} en échec (playbook {role}.yml) : {PLAYBOOK_TIMED_OUT}")
+        record("warning", f"{title} en échec (playbook {role}.yml) : {problem}")
         return
     _log(f"\n[worker] ansible-playbook exit code = {returncode}\n")
 
@@ -2623,13 +2896,13 @@ def ansible_execution_identity(name: str | None = None) -> tuple[int, int, dict]
     return account.pw_uid, account.pw_gid, options
 
 
-def resolve_ansible_runtime() -> tuple[str, int, int, dict]:
+def resolve_ansible_runtime(account: str | None = None, *, home: str | None = None) -> tuple[str, int, int, dict]:
     """Validate the selected optional environment as its owner, never as root."""
     mode = os.environ.get('PXE_ANSIBLE_MODE', 'volume')
     if mode == 'system':
         if os.environ.get('PXE_ANSIBLE_RUNTIME', ''):
             raise RuntimeError('Configuration Ansible ambiguë : choisir un seul runtime')
-        uid, gid, options = ansible_execution_identity()
+        uid, gid, options = ansible_execution_identity(account)
         executable = '/usr/bin/ansible-playbook'
         try:
             for path in ('/usr', '/usr/bin', executable):
@@ -2661,7 +2934,8 @@ def resolve_ansible_runtime() -> tuple[str, int, int, dict]:
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, check=True, timeout=10, **options)
             subprocess.run([executable, '--version'], cwd='/',
-                           env={'HOME':ansible_home(), 'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8',
+                           env={'HOME':home or ansible_home(),
+                                'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8',
                                 'PYTHONNOUSERSITE':'1'},
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, check=True, timeout=15, **options)
@@ -3714,6 +3988,7 @@ def run_playbook(job: dict) -> None:
 
     config = _json_dict(job.get("install_config_json"))
     windows = config.get("target_os") == "windows"
+    linux = isinstance(config.get("linux_deployment"), dict)
     if role == "proxmox_ve" or config.get("variant") == "proxmox-ve":
         append_install_log(install_id, "[worker] Cette configuration n'est pas disponible dans cette édition.\n")
         update_install(install_id, ansible_status="failed")
@@ -3821,7 +4096,7 @@ def run_playbook(job: dict) -> None:
         # An extra var would also reach localhost tasks; only the inventory scopes it to this host.
         append_install_log(install_id, "[worker] PowerShell est le shell SSH de Windows : l’inventaire doit déclarer "
                                        f"ansible_shell_type: powershell pour {hostname}.\n")
-    elif action_id and action_token and mac:
+    elif not linux and action_id and action_token and mac:
         append_install_log(
             install_id,
             f"[worker] Attente signal os_first_boot (postboot.sh) — timeout {_OS_FIRST_BOOT_TIMEOUT_S}s...\n",
@@ -3846,14 +4121,15 @@ def run_playbook(job: dict) -> None:
                 "Checkpoint synthétique os_first_boot_assumed posé — lancement ansible (verdict SSH côté ansible).\n",
             )
             send_checkpoint(str(action_token), str(mac), _OS_FIRST_BOOT_ASSUMED_CP)
-    else:
+    elif not linux:
         # Action sans token : Ansible valide la disponibilité via SSH.
         append_install_log(
             install_id,
             "[worker] Skip attente checkpoints post-install (action legacy sans token) — ansible direct.\n",
         )
 
-    target_user = ansible_target_user()
+    target_user = ((config["linux_deployment"].get("ansible") or {}).get("user")
+                   if linux else ansible_target_user())
     if target_user is None:
         append_install_log(install_id, "[worker] Nom du compte technique invalide dans les paramètres Ansible.\n")
         update_install(install_id, ansible_status="failed")
@@ -3862,7 +4138,6 @@ def run_playbook(job: dict) -> None:
     extra_vars = job.get("ansible_extra_vars")
     if approved is not None:
         extra_vars = executed_variables(extra_vars)
-    cmd, display_cmd = playbook_command(ansible_executable, playbook, hostname, target_user, extra_vars)
     # La préparation des variables fait partie de la configuration. Émettre
     # ce jalon avant les contrôles Proxmox permet de rattacher leur erreur à
     # une tentative démarrée, sans cocher une étape jamais lancée.
@@ -3879,7 +4154,7 @@ def run_playbook(job: dict) -> None:
     # création de l'action (preseed/late_command wget /postboot/{action_id}/).
     # On re-render en best-effort pour couvrir le cas où l'install a été créée
     # avant le déploiement de Worker_CTRL ou si le rendu initial a échoué.
-    if action_id and action_token and mac and not windows:
+    if action_id and action_token and mac and not (windows or linux):
         pxe_ip_setting = db_setting("pxe_ip", "")
         if pxe_ip_setting:
             render_postboot_for_action(int(action_id), str(action_token), str(mac), pxe_ip_setting)
@@ -3901,25 +4176,40 @@ def run_playbook(job: dict) -> None:
     try:
         workspace = (materialize(approved, ansible_uid, ansible_gid) if approved is not None
                      else nullcontext((WORKDIR, playbook)))
-        with workspace as (execution_dir, selected_playbook), \
+        session = machine_session(job["machine_id"], action_id, hostname=hostname, installing=True) if linux else nullcontext()
+        with workspace as (execution_dir, selected_playbook), session as opened, \
                 ansible_vault_password_fd(ansible_uid, ansible_gid) as (vault_path, vault_fd), \
                 target_receipt() as receipt:
             execution_env = ansible_subprocess_env(vault_path)
             if approved is not None:
                 execution_env = approved_environment(execution_env, execution_dir)
-            require_single_target(hostname, ansible_executable, execution_dir, execution_env,
-                                  ansible_options, vault_fd)
+            if opened:
+                opened.prepare_ansible(ansible_gid)
+                execution_env["ANSIBLE_INVENTORY"] = ",".join([
+                    *configured_inventories(ansible_executable, execution_dir, execution_env, ansible_options),
+                    opened.inventory])
+                if (extra_vars or "").strip():
+                    extra_vars = "@" + opened.variables_file(extra_vars, ansible_gid)
+            hostvars = require_single_target(
+                hostname, ansible_executable, execution_dir, execution_env, ansible_options, vault_fd,
+                os.path.dirname(os.path.join(execution_dir, selected_playbook)) if opened else None)
+            if opened and (diverted := opened.diverted(hostvars)):
+                raise TargetRefused(f"L’inventaire redéfinit {', '.join(diverted)} pour {hostname}.")
+            cmd, display_cmd = playbook_command(ansible_executable, selected_playbook, hostname,
+                                                target_user, extra_vars, remote=bool(opened))
+            if opened:
+                cmd += ["-e", json.dumps({**opened.connection, **opened.ansible_ssh})]
             append_install_log(install_id, f"[worker] $ {' '.join(display_cmd)}\n[worker] cwd={execution_dir}\n\n")
-            cmd[1] = selected_playbook
-            rc = run_limited_playbook(
-                cmd,
-                lambda line: append_install_log(install_id, line),
-                cwd=execution_dir,
-                env=target_receipt_env(execution_env, hostname, receipt,
-                                       ansible_executable, execution_dir, ansible_options),
-                pass_fds=(vault_fd, receipt),
-                **ansible_options,
-            )
+            with opened.transport(ansible_gid) if opened else nullcontext():
+                rc = run_limited_playbook(
+                    cmd,
+                    lambda line: append_install_log(install_id, line),
+                    cwd=execution_dir,
+                    env=target_receipt_env(execution_env, hostname, receipt,
+                                           ansible_executable, execution_dir, ansible_options),
+                    pass_fds=(vault_fd, receipt),
+                    **ansible_options,
+                )
             untouched = target_untouched(hostname, receipt) if rc == 0 else None
     except VaultLocked:
         append_install_log(install_id, "[worker] Mot de passe Vault absent : exécution reportée.\n")
@@ -3937,10 +4227,11 @@ def run_playbook(job: dict) -> None:
     succeeded = rc == 0 and untouched is None
     final = "success" if succeeded else "failed"
     machine_final = "provisioned" if succeeded else "failed"
+    problem = PLAYBOOK_TIMED_OUT.format(hostname=hostname) if rc is None else untouched
     if rc is None:
-        append_install_log(install_id, f"\n[worker] Échec : {PLAYBOOK_TIMED_OUT}.\n")
+        append_install_log(install_id, f"\n[worker] Échec : {problem}\n")
         _log_machine_event(job["machine_id"], action_id, "warning",
-                           f"Configuration Ansible en échec : {PLAYBOOK_TIMED_OUT}.")
+                           f"Configuration Ansible en échec : {problem}")
     else:
         append_install_log(install_id, f"\n[worker] ansible-playbook exit code = {rc}\n")
     if untouched:
@@ -3953,7 +4244,6 @@ def run_playbook(job: dict) -> None:
     # reste pending gris au lieu de failed rouge. Payload returncode distingue
     # succès/échec, level=error en cas d'échec.
     finished = {"returncode": -1 if rc is None else rc}
-    problem = PLAYBOOK_TIMED_OUT if rc is None else untouched
     if problem:
         finished["error"] = problem
     send_install_checkpoint(job, "ansible_finished", finished, level=None if succeeded else "error")
@@ -4368,6 +4658,8 @@ def rust_worker_step(step: str, config: str, database: str = "", identifier: str
         job = fetch_pending_ansible(int(identifier))
         if job is not None and unlock_pending():
             run_playbook(job)
+    elif step == "application":
+        run_application(int(identifier), json.load(sys.stdin))
     else:
         raise RuntimeError("Sous-commande du worker inconnue")
 

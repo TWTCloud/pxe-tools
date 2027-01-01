@@ -9,15 +9,16 @@ import { invalider } from "../api/signal.ts";
 import { messageDEchec } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { aller } from "../route.ts";
+import { famille } from "../systemes.ts";
 import { ChoixEvaluation, ChoixRedHat } from "./editeur.tsx";
 
-export type Editeur = "windows" | "rhel";
+export type Editeur = "windows" | "rhel" | "sles";
 
 const TYPES = { "windows-iso": "Fichier ISO (conseillé)", "windows-wim": "Image install.wim", "windows-esd": "Image install.esd", winpe: "Archive WinPE" };
 
 const vide = (editeur: Editeur): SaisieMedia => ({
-  kind: editeur === "rhel" ? "rhel9" : "windows-iso",
-  origine: editeur === "rhel" ? "editeur" : "envoi",
+  kind: editeur === "rhel" ? "rhel9" : editeur === "sles" ? "sles" : "windows-iso",
+  origine: editeur === "rhel" ? "editeur" : editeur === "sles" ? "serveur" : "envoi",
   fichier: false, nom: "", lien: "", sha256: "", profile: "", confirme: false,
   dvds: [], jeton: "", versions: [], langue: "fr-fr",
 });
@@ -64,7 +65,7 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
     );
   };
 
-  const nomEditeur = editeur === "rhel" ? "Red Hat Enterprise Linux" : "Windows";
+  const nomEditeur = famille(editeur).nom;
   return (
     <LayerDialog.Root open onOpenChange={(o) => !o && !etat.envoi && fermer()}>
       <LayerDialog.Content closeLabel="Fermer">
@@ -76,7 +77,9 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
               ? editeur === "rhel"
                 ? "TWT Deploy télécharge le DVD chez Red Hat avec votre jeton, le vérifie et prépare le démarrage réseau."
                 : "TWT Deploy télécharge les ISO officielles de l’Evaluation Center et calcule leurs empreintes."
-              : `${editeur === "rhel" ? "Red Hat" : "Microsoft"} demande de récupérer le fichier sur son site. Donnez-le ensuite à TWT Deploy.`}
+              : editeur === "sles"
+                ? "Téléchargez l’ISO Full 16.0 (amd64 ou arm64) et relevez son SHA-256 sur le portail SUSE. Placez l’ISO dans le dossier d’import du serveur. L’installation depuis l’ISO Full ne demande pas de clé d’enregistrement."
+                : `${editeur === "rhel" ? "Red Hat" : "Microsoft"} demande de récupérer le fichier sur son site. Donnez-le ensuite à TWT Deploy.`}
         </LayerDialog.Description>
         <LayerDialog.Body>
           {transfert ? (
@@ -86,13 +89,13 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
             </>
           ) : (
             <div className="flex flex-col gap-5">
-              <Radio.Group legend="Où est le fichier ?" value={saisie.origine} onValueChange={(v) => { fichier.current = null; changer({ origine: v as SaisieMedia["origine"], fichier: false, nom: "", lien: "" }); }}>
+              {editeur !== "sles" && <Radio.Group legend="Où est le fichier ?" value={saisie.origine} onValueChange={(v) => { fichier.current = null; changer({ origine: v as SaisieMedia["origine"], fichier: false, nom: "", lien: "" }); }}>
                 <Radio.Item value="editeur" label={editeur === "rhel" ? "Chez Red Hat, avec mon jeton" : "Évaluation de Windows Server, chez Microsoft"} />
                 {/* Le serveur ne reçoit d’un navigateur que les médias Windows. */}
                 {editeur === "windows" && <Radio.Item value="envoi" label="Sur cet ordinateur" />}
                 <Radio.Item value="lien" label="Derrière un lien autorisé sur ce serveur" />
                 <Radio.Item value="serveur" label="Déjà dans le dossier d’import du serveur" />
-              </Radio.Group>
+              </Radio.Group>}
               {saisie.origine === "envoi" && (
                 <label className="flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-kumo-line px-4 text-base text-kumo-subtle focus-within:ring-2 focus-within:ring-kumo-brand hover:bg-kumo-tint">
                   <span className="font-medium break-all text-kumo-default">{saisie.nom || "Choisir le fichier"}</span>
@@ -120,6 +123,9 @@ export function FenetreMedia({ editeur, fermer }: { editeur: Editeur; fermer: ()
               )}
               {!chezEditeur && editeur === "rhel" && saisie.sha256 && (
                 <Checkbox label="Cette empreinte vient du site de Red Hat. TWT Deploy signera ce DVD avec la clé Secure Boot du serveur." checked={saisie.confirme} onCheckedChange={(v) => changer({ confirme: Boolean(v) })} />
+              )}
+              {editeur === "sles" && saisie.sha256 && (
+                <Checkbox label="Cette empreinte vient du portail SUSE." checked={saisie.confirme} onCheckedChange={(v) => changer({ confirme: Boolean(v) })} />
               )}
               {!chezEditeur && editeur === "windows" && (
                 <Select label="Type de fichier" className="w-full" value={saisie.kind} onValueChange={(v) => changer({ kind: v as SaisieMedia["kind"] })} items={TYPES} />

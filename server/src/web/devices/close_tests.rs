@@ -60,9 +60,19 @@ fn correct(file: &DatabaseFile, status: &str) {
 }
 
 fn end(file: &DatabaseFile, token: &str, status: &str) -> u16 {
-    install::end(&mut file.open(), true, MAC, token, status, true, None)
-        .unwrap()
-        .0
+    install::end(
+        &mut file.open(),
+        true,
+        MAC,
+        token,
+        install::EndReport {
+            status,
+            expect_first_boot: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .0
 }
 
 type States = (String, String, bool, String, Option<String>);
@@ -113,7 +123,7 @@ fn fin_acceptee_apres_cloture() {
                 level: "",
                 acknowledge: true,
                 request_id: None,
-                ip: Ipv4Addr::LOCALHOST.into(),
+                ip: Ipv4Addr::new(192, 0, 2, 10).into(),
                 proxy_headers_seen: false,
                 body: b"",
             },

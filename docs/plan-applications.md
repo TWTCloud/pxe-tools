@@ -1,6 +1,6 @@
 # Plan : installer une application avec le système
 
-Date : 27 décembre 2026. État du code lu : `main` au commit `eac6c849`. Rien n'est encore codé.
+Date : 27 décembre 2026. État du code lu au départ : `main` au commit `eac6c849`.
 
 ## Le besoin
 
@@ -28,16 +28,18 @@ Ces installations sont fournies avec TWT Deploy.
 
 ## Ce que voit l'utilisateur
 
-1. **Choisir.** Dans l'assistant d'installation, une étape **Applications**, facultative, avec la mémoire et le
-   disque conseillés pour chacune.
-2. **Régler.** Pour chaque application cochée, un formulaire court : son adresse (`fichiers.exemple.fr`), le nom et
-   l'e-mail de la première personne, la langue, puis quelques réglages propres à l'application.
+1. **Choisir.** L’étape **Applications** de l’assistant est facultative. Chaque application indique à quoi elle sert,
+   les ressources conseillées en Go et les ressources insuffisantes connues grâce à l’inventaire.
+2. **Régler.** Saisissez l’**Adresse de l’application** (`fichiers.exemple.fr`) et les informations du premier compte.
+   Choisissez le mode d’accès. Les réglages propres à l’application et l’**Envoi des e-mails** sont dans des volets
+   repliés qui s’ouvrent si un champ contient une erreur.
 3. **Attendre.** Une barre avance selon les étapes réelles : machine, base de données, application, certificat,
-   contrôle. Elle ne simule rien.
-4. **Ouvrir.** « Tout est prêt » : l'adresse, et trois boutons, **Copier l'identifiant**, **Copier le mot de passe**,
-   **Ouvrir l'application**.
-5. **Suivre.** La fiche de la machine liste ses applications : version, état, dernière sauvegarde, boutons
-   **Mettre à jour**, **Sauvegarder** et **Réinitialiser l'accès**.
+   contrôle. Elle reste visible pendant une opération ou après une interruption.
+4. **Ouvrir.** Suivez le lien de l’adresse, copiez-le ou utilisez **Ouvrir l’application**. L’encadré « Tout est prêt »
+   indique quand le premier accès expire. **Afficher l’accès** permet de copier l’identifiant et le mot de passe.
+5. **Suivre.** La fiche indique la version, l’état **En service** après une installation réussie et la dernière
+   sauvegarde. Le menu **Actions** permet de mettre à jour, sauvegarder, réinitialiser l’accès, restaurer ou retirer
+   une application selon les droits et l’état.
 
 Une application s'ajoute aussi plus tard, sur une machine déjà installée ou sur un serveur existant.
 
@@ -49,8 +51,9 @@ Une application s'ajoute aussi plus tard, sur une machine déjà installée ou s
 | Dolibarr | Nom et pays de l'entreprise, modules à activer (clients, devis, factures, stock) |
 | DocuSeal | Nom de l'entreprise, fuseau horaire, envoi des e-mails |
 
-Chaque application **décrit ses champs dans un fichier** : nom, type, obligatoire ou non, secret ou non, valeur par
-défaut. La console et l'API lisent cette description. Une nouvelle application, ou un nouveau champ comme une clé d'API
+Chaque application **décrit ses champs dans un fichier** avec leur nom, leur type, leur valeur par défaut et le volet
+auquel ils appartiennent. Le fichier indique aussi s’ils sont obligatoires ou secrets. La console et l’API lisent
+cette description. Une nouvelle application, ou un nouveau champ comme une clé d'API
 ou un robot Telegram, n'oblige donc pas à refaire un écran. Une valeur secrète s'écrit, mais ne se relit jamais.
 
 Tout le reste se règle ensuite dans l'application elle-même.
@@ -60,8 +63,8 @@ Tout le reste se règle ensuite dans l'application elle-même.
 **Un mot de passe différent à chaque installation, tiré au hasard et montré à la fin.** Jamais de mot de passe par
 défaut, jamais d'envoi par e-mail.
 
-- Il se copie depuis l'écran « Tout est prêt », pendant **24 heures au plus**. Il est chiffré en attendant, puis
-  supprimé de TWT Deploy.
+- Il se copie après **Afficher l’accès**, dans l’encadré « Tout est prêt », pendant **24 heures au plus**. Il est chiffré
+  en attendant, puis supprimé de TWT Deploy. L’encadré disparaît après la lecture ou à l’expiration.
 - Ensuite, **Réinitialiser l'accès** en crée un nouveau, montré une seule fois. Les données ne changent pas.
 - L'écran conseille de le changer à la première connexion.
 - Il n'apparaît dans aucun journal, ni dans la ligne de commande d'un programme.
@@ -80,6 +83,9 @@ l'application le permet.
 
 ## Installation sur la machine
 
+- **Docker et Compose des dépôts de la distribution.** Debian 13 utilise `docker-compose`.
+  Ubuntu 24.04 et 26.04 ainsi que Fedora 43 à 45 utilisent `docker compose`.
+  Sur Fedora, les paquets `moby-engine`, `docker-cli` et `docker-compose` viennent des dépôts Fedora.
 - **Images officielles** de chaque projet, à version fixée et vérifiée par empreinte. Pas de version `latest`.
 - **Un dossier et une base de données par application.** Retirer l'une ne touche pas les autres.
 - **Un seul serveur web en façade**, qui reçoit les adresses et gère les certificats. Trois cas : certificat public
@@ -96,12 +102,12 @@ DocuSeal garde sa mention d'origine à l'écran : sa licence l'exige.
 
 ### Où vit le code
 
-Dans ce dépôt, sous `modules/applications/`, livré par un paquet facultatif `pxe-tools-applications` qui dépend de
-`twt-deploy-ansible`. L’utilisateur n'a aucun dépôt Git à créer.
+Dans ce dépôt, sous `modules/applications/`. Le paquet facultatif `twt-deploy-ansible` et l’image Docker
+installent ces fichiers dans `/usr/share/pxe-tools/applications`. L’utilisateur n’a aucun dépôt Git à créer.
 
-Ces fichiers sont signés avec le reste du logiciel. Ils n'ont donc pas à passer par l'approbation des sources, qui
-reste entière pour les playbooks de l'utilisateur. Un playbook personnel et des applications fournies peuvent se
-suivre sur la même machine : le playbook personnel passe en premier.
+Le serveur vérifie ces fichiers avec les empreintes intégrées au binaire. Ils sont dispensés d’approbation des
+sources. Un playbook personnel reste soumis à cette approbation et passe en premier lorsque les deux sont prévus
+sur la même machine.
 
 ## Par l'API
 
@@ -135,16 +141,16 @@ L'API reprend les contrôles de la console, comme décidé dans [plan-api.md](pl
 
 ## Lots
 
-| Lot | Contenu | Dépend de |
-|---|---|---|
-| 1. Installations | Les trois applications et leur façade web, avec sauvegarde, restauration et mise à jour, essayées dans la CI. Sans paquet ni écran. | la nouvelle console |
-| 2. Moteur | Plusieurs applications par machine, inventaire créé par TWT Deploy, description des réglages, suivi par étapes, paquet facultatif | 1 |
-| 3. API | Les routes ci-dessus, sur une machine installée ou un serveur existant | 2, et le lot 4 de [plan-api.md](plan-api.md) |
-| 4. Console | Étape « Applications » de l'assistant, liste sur la fiche de la machine | 2 |
-| 5. Autres systèmes | Ansible après Ubuntu, puis après les systèmes RPM | 2 |
-| 6. Machine créée sur demande | Copie d'un modèle de machine virtuelle, puis installation de l'application | 3, et le raccordement à un hyperviseur |
+| Lot | Contenu | Dépend de | État |
+|---|---|---|---|
+| 1. Installations | Les trois applications et leur façade web, avec sauvegarde, restauration et mise à jour. Sans paquet ni écran. | aucune | Codé, à essayer |
+| 2. Moteur | Plusieurs applications par machine, inventaire créé par TWT Deploy, description des réglages, suivi par étapes, paquet facultatif | 1 | Codé, à essayer |
+| 3. API | Les routes ci-dessus, sur une machine installée ou un serveur existant | 2, et le lot 4 de [plan-api.md](plan-api.md) | Codé, à essayer |
+| 4. Console | Étape « Applications », suivi, remise d’accès et maintenance sur les fiches | 2, 3 | Codé, à essayer |
+| 5. Autres systèmes | Ansible après Ubuntu et les systèmes RPM, applications sur Ubuntu 24.04 et 26.04 et Fedora 43 à 45 | 2 | Codé, à essayer |
+| 6. Machine créée sur demande | Copie d'un modèle de machine virtuelle, puis installation de l'application | 3, et le raccordement à un hyperviseur | À faire |
 
-**Rien ne commence avant la fin de la nouvelle console** (décidé le 27 décembre 2026).
+**Le lot 1 peut commencer avant la fin de la nouvelle console.**
 
 ## Hors périmètre
 

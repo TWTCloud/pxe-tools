@@ -1,14 +1,14 @@
 /** Ce que chaque famille de modèle demande, et ce qui part au serveur. */
 import { familleImage } from "../api/systemes-prets.ts";
 import type { FicheModele, SaisieModele } from "../api/types.ts";
-import { famille } from "../systemes.ts";
+import { estProxmox, famille, utiliseKickstart } from "../systemes.ts";
 import type { Famille } from "../api/types.ts";
 
 export const familleModele = (id: string): Famille => (id === "windows" ? "windows" : familleImage(id));
 export const nomFamille = (id: string): string => famille(familleModele(id)).nom;
 
-/** Les neuf familles qu’un modèle peut porter, dans l’ordre du menu. */
-export const FAMILLES_MODELE = ["debian", "ubuntu", "windows", "proxmox", "fedora", "almalinux", "rocky", "centos", "rhel"] as const;
+/** Les familles qu’un modèle peut porter, dans l’ordre du menu. */
+export const FAMILLES_MODELE = ["debian", "ubuntu", "windows", "proxmox", "proxmox-backup", "fedora", "almalinux", "rocky", "centos", "rhel", "oracle", "opensuse", "sles"] as const;
 
 export interface Saisie {
   nom: string;
@@ -22,9 +22,10 @@ export interface Saisie {
   mdp2: string;
   playbook: string;
   variables: string;
+  cles: string;
 }
 
-export const SAISIE_VIDE: Saisie = { nom: "", description: "", famille: "debian", version: "", compte: "", courriel: "", mdp: "", mdp2: "", playbook: "", variables: "" };
+export const SAISIE_VIDE: Saisie = { nom: "", description: "", famille: "debian", version: "", compte: "", courriel: "", mdp: "", mdp2: "", playbook: "", variables: "", cles: "" };
 
 export const saisieDe = (f: FicheModele): Saisie => ({
   ...SAISIE_VIDE,
@@ -36,6 +37,7 @@ export const saisieDe = (f: FicheModele): Saisie => ({
   courriel: f.email,
   playbook: f.ansible?.role ?? "",
   variables: f.ansible?.vars ?? "",
+  cles: f.admin_user_pubkeys ?? "",
 });
 
 export const debian = (f: Pick<FicheModele, "method">): boolean => f.method !== "winpe" && f.method !== "automatic";
@@ -44,7 +46,7 @@ export function creation(s: Saisie): SaisieModele {
   const base = { family: s.famille, name: s.nom.trim() };
   if (s.famille === "debian") return { ...base, codename: s.version, login: s.compte.trim(), password: s.mdp };
   if (s.famille === "windows") return { ...base, version: s.version };
-  if (s.famille === "proxmox") return { ...base, version: s.version.trim(), email: s.courriel.trim(), password: s.mdp };
+  if (estProxmox(s.famille)) return { ...base, version: s.version.trim(), email: s.courriel.trim(), password: s.mdp };
   return { ...base, version: s.version.trim(), login: s.compte.trim(), password: s.mdp };
 }
 
@@ -58,8 +60,9 @@ export function modification(s: Saisie, f: FicheModele, editionServeur: boolean)
     const playbook = f.ansible && (editionServeur || f.ansible.role || f.ansible.vars);
     return { name, version: s.version, ...(playbook ? (editionServeur ? ansible : { ansible_role: "", ansible_extra_vars: "" }) : {}) };
   }
-  if (f.family === "proxmox") return { name, version: s.version.trim(), email: s.courriel.trim(), ...motDePasse };
-  return { name, version: s.version.trim(), login: s.compte.trim(), ...motDePasse };
+  if (estProxmox(f.family)) return { name, version: s.version.trim(), email: s.courriel.trim(), ...motDePasse };
+  return { name, version: s.version.trim(), login: s.compte.trim(), ...motDePasse,
+    ...(utiliseKickstart(f.family) ? { admin_user_pubkeys: s.cles, ...ansible } : {}) };
 }
 
 /** Ce que l’écran refuse avant l’envoi ; le reste vient du serveur, avec son champ. */

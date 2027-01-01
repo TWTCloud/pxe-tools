@@ -159,7 +159,9 @@ def remove_tree(root, name, *, mounts, owner=0, dry_run=False, expected=None, op
             return
         if not stat.S_ISDIR(target.st_mode):
             raise ValueError('removal root is not a directory; preserved')
-        if expected is not None and (target.st_dev, target.st_ino) != (expected['dev'], expected['ino']):
+        # A creation marker can corroborate the inode after device renumbering.
+        if expected is not None and (target.st_ino != expected['ino'] or
+                (target.st_dev != expected['dev'] and (not expected.get('nonce') or generation_matches is None))):
             raise ValueError('recorded directory identity changed; preserved')
         target_fd = opener(parent, parts[-1])
         try:
@@ -1710,7 +1712,7 @@ def recorded_generation_matches(fd, proof):
     try:
         info = os.fstat(fd)
         if (not isinstance(proof, dict) or set(proof) != {'dev', 'ino', 'btime_sec', 'btime_nsec', 'nonce'}
-                or (info.st_dev, info.st_ino) != (proof['dev'], proof['ino'])
+                or info.st_ino != proof['ino']
                 or not isinstance(proof['nonce'], str) or not re.fullmatch('[0-9a-f]{64}', proof['nonce'])):
             return False
         libc = ctypes.CDLL(None, use_errno=True)
@@ -1726,8 +1728,8 @@ def recorded_generation_matches(fd, proof):
         sec, nsec = struct.unpack_from('=qI', data, 80)
         major, minor = struct.unpack_from('=II', data, 136)
         return (mask & (0x100 | 0x800) == (0x100 | 0x800)
-                and (os.makedev(major, minor), ino, sec, nsec) ==
-                    (proof['dev'], proof['ino'], proof['btime_sec'], proof['btime_nsec'])
+                and (os.makedev(major, minor), ino) == (info.st_dev, info.st_ino)
+                and (sec, nsec) == (proof['btime_sec'], proof['btime_nsec'])
                 and os.getxattr(fd, 'trusted.pxe-tools-ownership') == bytes.fromhex(proof['nonce']))
     except (AttributeError, OSError, ValueError, TypeError, KeyError, struct.error):
         return False

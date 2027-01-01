@@ -4,11 +4,12 @@
 //! que les pages, avec une phrase là où la page montre ses blocages.
 
 use super::{
-    active_disk_diagnostic, advanced, install_blockers, inventory, manual, model, network,
-    overrides, plan_installation, Device, ErrorBox, Refusal, Saved, DEBIAN_IMAGES,
+    active_disk_diagnostic, advanced, debian_application_refusal, install_blockers, inventory,
+    manual, model, network, overrides, plan_installation, Device, ErrorBox, Refusal, Saved,
+    DEBIAN_IMAGES,
 };
 use crate::{connect, dhcp_server, setting, web::presets::GUIDED};
-use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -18,6 +19,8 @@ pub(in crate::web) fn debian(
     form: &[u8],
     username: &str,
     can_ansible: bool,
+    applications: bool,
+    attach: impl FnOnce(&Transaction<'_>, i64) -> Result<Option<Refusal>, ErrorBox>,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
     let mut db = connect(
         path,
@@ -27,8 +30,11 @@ pub(in crate::web) fn debian(
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(Err(Refusal::missing()));
     };
-    match plan_installation(&tx, id, &device, form, username, can_ansible)? {
+    match plan_installation(&tx, id, &device, form, username, can_ansible, applications)? {
         Ok(action) => {
+            if let Some(refusal) = attach(&tx, action)? {
+                return Ok(Err(refusal));
+            }
             tx.commit()?;
             Ok(Ok(action))
         }
@@ -114,6 +120,8 @@ pub(in crate::web) fn partition(
     form: &[u8],
     username: &str,
     can_ansible: bool,
+    applications: bool,
+    attach: impl FnOnce(&Transaction<'_>, i64) -> Result<Option<Refusal>, ErrorBox>,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
     let mut db = connect(
         path,
@@ -137,8 +145,16 @@ pub(in crate::web) fn partition(
     if let Some(refusal) = examined.stale() {
         return Ok(Err(refusal));
     }
+    if applications {
+        if let Some(refusal) = debian_application_refusal(&tx, &examined.version)? {
+            return Ok(Err(refusal));
+        }
+    }
     let outcome = advanced::record(&tx, id, &device, username, &examined)?;
-    if outcome.is_ok() {
+    if let Ok(action) = outcome {
+        if let Some(refusal) = attach(&tx, action)? {
+            return Ok(Err(refusal));
+        }
         tx.commit()?;
     }
     Ok(outcome)
@@ -262,10 +278,12 @@ pub(in crate::web) fn options(db: &Connection, id: i64, device: &Device) -> Resu
     while let Some(row) = rows.next()? {
         let image: i64 = row.get(0)?;
         if crate::images::downloaded_assets_ready(db, image)? {
+            let version: String = row.get(1)?;
             images.push(json!({
                 "id": image.to_string(),
-                "version": row.get::<_, String>(1)?,
+                "version": version,
                 "series": row.get::<_, String>(2)?,
+                "applications_unavailable": crate::applications::unavailable("debian", &version),
             }));
         }
     }

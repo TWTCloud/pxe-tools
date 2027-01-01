@@ -394,6 +394,7 @@ fn system(config: &Value, installed_at: Option<String>) -> Option<Value> {
     } else {
         match config["distro"].as_str().map(str::trim).unwrap_or_default() {
             "" => "debian",
+            crate::catalog::xcp_ng::FAMILY => crate::catalog::xcp_ng::FAMILY,
             distro => deployment_model::system(distro)
                 .or_else(|| grub::codename(distro).map(|_| "debian"))?,
         }

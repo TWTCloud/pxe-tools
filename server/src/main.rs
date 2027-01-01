@@ -2,6 +2,7 @@
 
 mod alpine;
 mod ansible_hosts;
+mod applications;
 mod apt_updates;
 mod bios;
 mod boot_networks;
@@ -519,9 +520,13 @@ fn handle(
                         allowed,
                         mac,
                         bearer(request),
-                        value("status"),
-                        arg(&form, "first_boot") == Some("1"),
-                        arg(&form, "ssh_host_fingerprint"),
+                        install::EndReport {
+                            status: value("status"),
+                            source: ip,
+                            expect_first_boot: arg(&form, "first_boot") == Some("1"),
+                            ssh_fingerprint: arg(&form, "ssh_host_fingerprint"),
+                            anaconda_log: arg(&form, "anaconda_log"),
+                        },
                     )
                 }
                 "/api/machine-ready" => install::machine_ready(&mut db, mac),

@@ -78,6 +78,37 @@ async fn le_suivi_explique_l_echec() {
 }
 
 #[tokio::test]
+async fn le_journal_anaconda_arrive_dans_le_suivi_et_le_telechargement_existants() {
+    let bench = bench(HISTORY);
+    let token = "b".repeat(64);
+    let mut db = bench.database.open();
+    db.execute_batch(r#"
+        UPDATE machines SET status='installing',install_config_json='{"linux_deployment":{"source":{"Rpm":{"distro":"rocky","version":"9"}}}}' WHERE id=7;
+        UPDATE installations SET install_log=NULL,install_status='in_progress' WHERE id=5;
+        UPDATE actions SET status='running' WHERE id=3;"#).unwrap();
+    db.execute("UPDATE actions SET token=? WHERE id=3", [&token])
+        .unwrap();
+    let mac: String = db
+        .query_row("SELECT mac FROM machines WHERE id=7", [], |row| row.get(0))
+        .unwrap();
+    let (status, _) = crate::install::end(&mut db, true, &mac, &token, crate::install::EndReport {
+        status: "failed",
+        anaconda_log: Some("[anaconda.log]\nERROR Dépôt indisponible\x1b\npassword: exemple\n$6$essai$empreinte"),
+        ..Default::default()
+    }).unwrap();
+    assert_eq!(status, 200);
+    crate::install::recompute(&db, 3).unwrap();
+    let action = get(&bench, ROOT, "/admin/api/actions/3").await;
+    assert_eq!(action["outcome"], "failed");
+    assert_eq!(action["downloads"], json!(["install"]));
+    let journal = bench
+        .send("GET", "/actions/3/log/install", &bench.cookie(ROOT), "")
+        .await;
+    assert_eq!(journal.status, 200);
+    assert_eq!(journal.body, "[anaconda.log]\nERROR Dépôt indisponible");
+}
+
+#[tokio::test]
 async fn un_jalon_se_lit_par_son_seul_motif() {
     let bench = bench(HISTORY);
     for (message, motif) in [

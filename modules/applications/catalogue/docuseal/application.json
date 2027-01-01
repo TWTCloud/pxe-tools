@@ -1,0 +1,191 @@
+{
+  "id": "docuseal",
+  "name": "DocuSeal",
+  "description": {
+    "fr": "Faire signer des documents",
+    "en": "Get documents signed"
+  },
+  "version": "3.4.5",
+  "previous_version": "3.4.4",
+  "images": {
+    "web": {
+      "3.4.5": "docuseal/docuseal:3.4.5@sha256:6656895f8a5cb2c260844a823b7ed6159fc8e641eaf72f81a518d89f8d636de2",
+      "3.4.4": "docuseal/docuseal:3.4.4@sha256:50775ac082f1abcea36460c52a88a7bf7fab3624c47cf74acb9754699f65c0dd"
+    },
+    "db": "postgres:18.7-trixie@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc",
+    "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7",
+    "cache": "valkey/valkey:9.2.2-trixie@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d"
+  },
+  "recommended": {
+    "memory_mib": 2048,
+    "disk_gib": 10
+  },
+  "field_groups": {
+    "settings": {
+      "fr": "Réglages de DocuSeal",
+      "en": "DocuSeal settings"
+    },
+    "email": {
+      "fr": "Envoi des e-mails",
+      "en": "Sending emails"
+    }
+  },
+  "fields": [
+    {
+      "name": "hostname",
+      "group": null,
+      "type": "hostname",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse de l’application",
+        "en": "Application address"
+      },
+      "help": {
+        "fr": "Cette adresse doit mener à la machine avant l’installation.",
+        "en": "This address must point to the machine before installation."
+      }
+    },
+    {
+      "name": "admin_name",
+      "group": null,
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Nom de la première personne",
+        "en": "First administrator’s name"
+      }
+    },
+    {
+      "name": "admin_email",
+      "group": null,
+      "type": "email",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse e-mail de la première personne",
+        "en": "First administrator’s email"
+      }
+    },
+    {
+      "name": "language",
+      "group": "settings",
+      "type": "select",
+      "required": false,
+      "secret": false,
+      "default": "fr",
+      "label": {
+        "fr": "Langue",
+        "en": "Language"
+      },
+      "choices": [
+        "fr",
+        "en"
+      ],
+      "choice_labels": {
+        "fr": {
+          "fr": "Français",
+          "en": "French"
+        },
+        "en": {
+          "fr": "Anglais",
+          "en": "English"
+        }
+      }
+    },
+    {
+      "name": "company",
+      "group": "settings",
+      "type": "string",
+      "required": true,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Nom de l’entreprise",
+        "en": "Company name"
+      }
+    },
+    {
+      "name": "timezone",
+      "group": "settings",
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "default": "UTC",
+      "label": {
+        "fr": "Fuseau horaire",
+        "en": "Time zone (IANA)"
+      },
+      "help": {
+        "fr": "Par exemple Europe/Paris.",
+        "en": "For example, Europe/Paris."
+      }
+    },
+    {
+      "name": "smtp_host",
+      "group": "email",
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Serveur de messagerie",
+        "en": "SMTP server"
+      }
+    },
+    {
+      "name": "smtp_port",
+      "group": "email",
+      "type": "integer",
+      "required": false,
+      "secret": false,
+      "default": 587,
+      "label": {
+        "fr": "Port du serveur de messagerie",
+        "en": "SMTP port"
+      },
+      "min": 1,
+      "max": 65535
+    },
+    {
+      "name": "smtp_user",
+      "group": "email",
+      "type": "string",
+      "required": false,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Identifiant de messagerie",
+        "en": "SMTP username"
+      }
+    },
+    {
+      "name": "smtp_password",
+      "group": "email",
+      "type": "string",
+      "required": false,
+      "secret": true,
+      "default": null,
+      "label": {
+        "fr": "Mot de passe de messagerie",
+        "en": "SMTP password"
+      }
+    },
+    {
+      "name": "smtp_from",
+      "group": "email",
+      "type": "email",
+      "required": false,
+      "secret": false,
+      "default": null,
+      "label": {
+        "fr": "Adresse d’expédition",
+        "en": "Sender address"
+      }
+    }
+  ]
+}

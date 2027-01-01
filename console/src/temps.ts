@@ -4,12 +4,14 @@ const heure = (date: Date) => date.toLocaleTimeString("fr-FR", { hour: "2-digit"
 
 const jour = (date: Date, annee: boolean) => date.toLocaleDateString("fr-FR", { day: "numeric", month: "long", ...(annee ? { year: "numeric" } : {}) });
 
-/** « aujourd’hui » ou « hier », sinon rien. */
-function proche(date: Date): "aujourd’hui" | "hier" | undefined {
-  const reference = new Date();
-  if (date.toDateString() === reference.toDateString()) return "aujourd’hui";
-  reference.setDate(reference.getDate() - 1);
-  return date.toDateString() === reference.toDateString() ? "hier" : undefined;
+/** « hier », « aujourd’hui » ou « demain », sinon rien. */
+function proche(date: Date): "hier" | "aujourd’hui" | "demain" | undefined {
+  const ecart = (jours: number) => {
+    const reference = new Date();
+    reference.setDate(reference.getDate() + jours);
+    return date.toDateString() === reference.toDateString();
+  };
+  return ecart(0) ? "aujourd’hui" : ecart(-1) ? "hier" : ecart(1) ? "demain" : undefined;
 }
 
 /** « 14:05 », pour une date du contrat. */

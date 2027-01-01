@@ -21,6 +21,22 @@ test("un_transfert_muet_est_signale_et_peut_se_relancer", () => {
   expect(page).toContain("Relancer le téléchargement");
 });
 
+test("l’annulation se propose avant la préparation finale", () => {
+  const liste = contrat as Systemes;
+  const vue = (state: Systemes["images"][number]["state"], can_cancel_download: boolean) => renderToStaticMarkup(
+    <VueSystemes donnees={{
+      ...liste,
+      images: [{ ...liste.images[0]!, state, can_cancel_download, actions: null }],
+    }} />,
+  );
+  expect(vue("downloading", true)).toContain("Annuler le téléchargement…");
+  expect(vue("downloading", false)).not.toContain("Annuler le téléchargement…");
+  expect(vue("finalizing", false)).toContain("Préparation finale");
+  expect(vue("finalizing", false)).not.toContain("Annuler le téléchargement…");
+  expect(vue("cancelling", false)).toContain("Annulation en cours");
+  expect(vue("cancelled", false)).toContain("Téléchargement annulé");
+});
+
 const proxmox = (contrat as Systemes).media[0]!;
 const seule: MediaImporte = { ...proxmox, key: `windows-image/${"c".repeat(64)}`, family: "windows", title: "Image Windows cccccccc", version: null };
 

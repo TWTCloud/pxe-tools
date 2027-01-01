@@ -17,6 +17,7 @@ import { disqueSysteme, lignesPartitions, memoire, santeDisque, taille, testsDe,
 import { aller, lien, useRoute } from "../route.ts";
 import { dateAjout, dateListe, depuis, quandExact } from "../temps.ts";
 import { FenetreAction, disquesVisables, type DemandeAction, type NomAction } from "./actions.tsx";
+import { ApplicationsCible } from "./applications.tsx";
 import { estInstallable, nomSysteme, presenceDe, suiviDe } from "./appareils.tsx";
 import { Introuvable } from "./introuvable.tsx";
 import { BoutonEnvoi, EMPILEE } from "./pieces-fiche.tsx";
@@ -313,6 +314,9 @@ function VueEnsemble({ a, moi }: { a: FicheAppareil; moi: Moi | undefined }) {
   return (
     <>
       <Schema a={a} moi={moi} />
+      {peut(moi, "applications.read") && <div className="mt-5">
+        <ApplicationsCible cible="devices" id={a.id} inventaire={a.inventory} />
+      </div>}
       <div className={cn("mt-5 grid items-start gap-5", activite ? "lg:grid-cols-3" : "lg:grid-cols-2")}>
         {activite && (
           <Carte className="lg:col-span-2" titre="Dernière opération" corps="p-0" commande={<LinkButton href={lien(`/appareils/${a.id}/activite`)} variant="ghost" size="xs">Tout voir</LinkButton>}>

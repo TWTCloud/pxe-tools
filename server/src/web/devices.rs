@@ -1046,7 +1046,7 @@ fn schedule(path: &Path, id: i64, form: &[u8], username: &str, can_ansible: bool
     let Some(device) = Device::get(&tx, id)? else {
         return Ok(plain(StatusCode::NOT_FOUND, "Appareil introuvable\n"));
     };
-    match plan_installation(&tx, id, &device, form, username, can_ansible)? {
+    match plan_installation(&tx, id, &device, form, username, can_ansible, false)? {
         Ok(action) => {
             tx.commit()?;
             Ok(redirect(StatusCode::SEE_OTHER, format!("/tasks/{action}")))
@@ -1083,6 +1083,24 @@ fn unreadable(form: &[u8]) -> Refusal {
 const CONSENT: &str = "Cochez la case pour confirmer l’effacement des données.";
 const HOSTNAME_RULE: &str = "Utilisez uniquement des lettres sans accent, des chiffres et des tirets, 63 caractères au plus. Le nom ne peut pas commencer ni finir par un tiret.";
 
+fn debian_application_refusal(db: &Connection, version: &str) -> Result<Option<Refusal>, ErrorBox> {
+    if let Some(reason) = crate::applications::unavailable("debian", version) {
+        return Ok(Some(Refusal::invalid("applications", reason)));
+    }
+    // L’enregistrement de l’application signalera le module désactivé.
+    if setting(db, "ansible_enabled")? != "on" {
+        return Ok(None);
+    }
+    match preseed::AnsibleAccess::read(db) {
+        Ok(Some(_)) => Ok(None),
+        Ok(None) | Err(preseed::ProfileError::Invalid(_)) => Ok(Some(Refusal::invalid(
+            "applications",
+            "Dans les réglages Ansible, renseignez la clé publique SSH qui correspond à la clé privée du service et vérifiez le compte technique.",
+        ))),
+        Err(preseed::ProfileError::Db(error)) => Err(error.into()),
+    }
+}
+
 fn plan_installation(
     tx: &Transaction<'_>,
     id: i64,
@@ -1090,6 +1108,7 @@ fn plan_installation(
     form: &[u8],
     username: &str,
     can_ansible: bool,
+    applications: bool,
 ) -> Result<Result<i64, Refusal>, ErrorBox> {
     let Some(selection) = selection(form) else {
         return Ok(Err(unreadable(form)));
@@ -1134,6 +1153,11 @@ fn plan_installation(
     let Some((series, version)) = image_version(tx, selection.image, arch)? else {
         return Ok(Err(Refusal::conflict("image", "Cette image n’est plus disponible pour cet appareil. Choisissez une autre image.")));
     };
+    if applications {
+        if let Some(refusal) = debian_application_refusal(tx, &version)? {
+            return Ok(Err(refusal));
+        }
+    }
     let replace = selection.replace_image == "yes";
     let saved = if selection.preset == saved::CHOICE {
         let Some(saved) = Saved::get(tx, id)?.filter(Saved::guided) else {

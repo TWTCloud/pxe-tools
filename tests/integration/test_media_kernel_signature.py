@@ -154,7 +154,7 @@ class MediaKernelSignature(unittest.TestCase):
         self.assertEqual(kernel.stat().st_mode & 0o777, 0o444)
         self.assertEqual(list(kernel.parent.glob('.sign.*')), [])
 
-    def rhel_dvd(self, kernel, name='dvd'):
+    def rhel_dvd(self, kernel, name='dvd', version='9.9', arch='x86_64'):
         dvd = self.root / name
         files = {'images/install.img': b'stage2', 'images/pxeboot/vmlinuz': kernel,
                  'images/pxeboot/initrd.img': b'initrd', 'BaseOS/repodata/repomd.xml': b'baseos',
@@ -163,7 +163,7 @@ class MediaKernelSignature(unittest.TestCase):
             directory(dvd, Path(name).parent)
             (dvd / name).write_bytes(content)
         (dvd / '.treeinfo').write_text(
-            '[general]\narch = x86_64\nfamily = Red Hat Enterprise Linux\nversion = 9.9\n[checksums]\n'
+            f'[general]\narch = {arch}\nfamily = Red Hat Enterprise Linux\nversion = {version}\n[checksums]\n'
             + ''.join(f'{name} = sha256:{hashlib.sha256(files[name]).hexdigest()}\n'
                       for name in MEDIA.RHEL_BOOT), encoding='ascii')
         return dvd
@@ -199,9 +199,9 @@ class MediaKernelSignature(unittest.TestCase):
         with patch.object(MEDIA, 'directory', directory):
             return MEDIA.prepare(request, self.http, lambda percent: None)
 
-    def rhel_iso(self):
+    def rhel_iso(self, version='9.9', arch='x86_64'):
         iso = directory(self.http, 'media/inbox') / 'rhel.iso'
-        iso.write_text(str(self.rhel_dvd(UPSTREAM)), encoding='utf-8')
+        iso.write_text(str(self.rhel_dvd(UPSTREAM, name=f'dvd-{arch}', version=version, arch=arch)), encoding='utf-8')
         iso.chmod(0o644)
         return hashlib.sha256(iso.read_bytes()).hexdigest()
 
@@ -259,10 +259,30 @@ class MediaKernelSignature(unittest.TestCase):
         self.assertIn('RHEL 9.9 amd64', self.import_rhel(digest))
         self.assert_signed(self.http / 'media/rhel9' / digest / 'images/pxeboot/vmlinuz')
 
+    def test_rhel_10_requires_the_checksum_and_prepares_both_architectures(self):
+        self.redhat_answers(REDHAT_PAGE)
+        for arch, prepared_arch in [('x86_64', 'amd64'), ('aarch64', 'arm64')]:
+            with (self.subTest(arch=arch),
+                  patch.object(MEDIA, 'local_file', lambda inbox, name, stage: inbox / name),
+                  patch.object(MEDIA, 'sign_kernel') as sign):
+                digest = self.rhel_iso('10.3', arch)
+                location = self.http / 'media/rhel9' / digest
+                with patch.object(MEDIA, 'prepare_rhel', wraps=MEDIA.prepare_rhel) as prepare:
+                    with self.assertRaisesRegex(MEDIA.MediaError, 'recommencez l’import en saisissant'):
+                        self.import_rhel()
+                    with self.assertRaisesRegex(MEDIA.MediaError, 'ne correspond pas au média fourni'):
+                        self.import_rhel('0' * 64)
+                    prepare.assert_not_called()
+                self.assertFalse(location.exists())
+                self.assertIn(f'RHEL 10.3 {prepared_arch}', self.import_rhel(digest))
+                sign.assert_called_once()
+                self.assertEqual(json.loads((location / '.pxe-media.json').read_text()),
+                                 {'version': '10.3', 'arch': prepared_arch})
+
     def prepare_proxmox(self, kernel, iso_storage=None):
         self.kernel.write_bytes(kernel)
         digest = hashlib.sha256(kernel).hexdigest()
-        request = {'source': 'arm64', 'proxmox_version': '9.2-1', 'sha256': digest,
+        request = {'kind': 'proxmox', 'source': 'arm64', 'proxmox_version': '9.2-1', 'sha256': digest,
                    'profile': f"192.0.2.1:443:{'c' * 64}", 'remote': False}
 
         def download(url, target, hosts, progress=None):

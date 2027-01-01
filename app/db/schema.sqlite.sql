@@ -128,6 +128,49 @@ CREATE TABLE IF NOT EXISTS installations (
     created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS application_installs (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    machine_id          INTEGER REFERENCES machines(id) ON DELETE CASCADE,
+    machine_action_id   INTEGER REFERENCES actions(id) ON DELETE CASCADE,
+    remote_host_id      INTEGER REFERENCES remote_hosts(id) ON DELETE CASCADE,
+    remote_fingerprint  TEXT,
+    application         TEXT NOT NULL,
+    version             TEXT NOT NULL,
+    address             TEXT,
+    settings_json       TEXT NOT NULL,
+    settings_cipher     TEXT,
+    facade_json         TEXT NOT NULL,
+    step                TEXT,
+    step_status         TEXT,
+    status              TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending','running','success','failed','interrupted')),
+    reason              TEXT,
+    access_cipher       TEXT,
+    access_expires_at   INTEGER,
+    access_request_id   INTEGER,
+    operation           TEXT NOT NULL DEFAULT 'install',
+    operation_id        INTEGER,
+    update_version      TEXT,
+    last_backup         TEXT,
+    last_backup_at      DATETIME,
+    created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    started_at          DATETIME,
+    updated_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    ended_at            DATETIME,
+    CHECK((machine_id IS NOT NULL AND machine_action_id IS NOT NULL
+           AND remote_host_id IS NULL AND remote_fingerprint IS NULL)
+       OR (machine_id IS NULL AND machine_action_id IS NULL
+           AND remote_host_id IS NOT NULL AND remote_fingerprint IS NOT NULL)),
+    CHECK((access_cipher IS NULL) = (access_expires_at IS NULL)),
+    UNIQUE(machine_id, machine_action_id, application),
+    UNIQUE(remote_host_id, application)
+);
+-- The existing worker owns a single Ansible execution slot. Claim it atomically.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_application_running ON application_installs(status)
+    WHERE status='running';
+CREATE INDEX IF NOT EXISTS idx_application_pending ON application_installs(id)
+    WHERE status='pending';
+
 CREATE TABLE IF NOT EXISTS wipes (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     machine_id      INTEGER NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
@@ -279,6 +322,15 @@ CREATE TABLE IF NOT EXISTS api_runs (
     job_id       INTEGER NOT NULL REFERENCES init_jobs(id) ON DELETE CASCADE,
     created_at   INTEGER NOT NULL DEFAULT (unixepoch()),
     PRIMARY KEY (user_id, request_key)
+);
+
+CREATE TABLE IF NOT EXISTS api_application_requests (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    request_key   TEXT NOT NULL,
+    fingerprint   TEXT NOT NULL,
+    install_id    INTEGER NOT NULL REFERENCES application_installs(id) ON DELETE CASCADE,
+    UNIQUE(user_id, request_key)
 );
 
 -- Identités OpenID Connect liées à un compte local. Le compte est retrouvé

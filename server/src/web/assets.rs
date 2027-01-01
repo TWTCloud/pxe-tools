@@ -69,9 +69,12 @@ pub(super) fn is_boot_path(path: &str) -> bool {
     let first = segments.next().unwrap_or_default();
     match percent_decode_str(first).decode_utf8().as_deref() {
         Ok("netboot" | "static-bin") => true,
-        Ok("pxe") => segments
-            .next()
-            .is_some_and(|part| percent_decode_str(part).decode_utf8().as_deref() == Ok("windows")),
+        Ok("pxe") => segments.next().is_some_and(|part| {
+            matches!(
+                percent_decode_str(part).decode_utf8().as_deref(),
+                Ok("windows" | "sles")
+            )
+        }),
         Ok(name) => segments.next().is_none() && (name == "MOK.der" || script_mime(name).is_some()),
         Err(_) => false,
     }
@@ -127,15 +130,7 @@ impl Assets {
                 | "images/efiboot.img"
                 | "images/pxeboot/vmlinuz"
                 | "images/pxeboot/initrd.img"
-        ) || (matches!(path.split('/').next(), Some("BaseOS" | "AppStream"))
-            && path.contains('/')
-            && path.split('/').all(|part| {
-                !part.is_empty()
-                    && !part.starts_with('.')
-                    && part
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"._+~^-".contains(&byte))
-            }));
+        ) || rpm_packages(path, &["BaseOS", "AppStream"]);
         if !allowed {
             return None;
         }
@@ -150,6 +145,91 @@ impl Assets {
         self.serve_file(
             &base,
             Path::new(path),
+            "application/octet-stream",
+            headers,
+            head,
+        )
+        .await
+    }
+
+    pub(super) async fn serve_oracle(
+        &self,
+        route: &str,
+        headers: &HeaderMap,
+        head: bool,
+    ) -> Option<Reply> {
+        let route = route.strip_prefix(crate::catalog::oracle::PREFIX)?;
+        let (version, route) = route.split_once('/')?;
+        let (arch, file) = route.split_once('/')?;
+        crate::catalog::oracle::media(version, arch)?;
+        let file = percent_decode_str(file).decode_utf8().ok()?;
+        let file = file.as_ref();
+        if !matches!(
+            file,
+            "linux"
+                | "initrd.gz"
+                | "boot/.treeinfo"
+                | "boot/images/install.img"
+                | "repo/.treeinfo"
+                | "repo/.discinfo"
+                | "repo/media.repo"
+                | "repo/images/install.img"
+                | "repo/RPM-GPG-KEY-oracle"
+                | "repo/RPM-GPG-KEY-oracle-ol9"
+                | "repo/RPM-GPG-KEY-oracle-ol10"
+        ) && !file.strip_prefix("repo/").is_some_and(|path| {
+            rpm_packages(path, &["BaseOS", "AppStream", "UEK", "UEKR7", "UEKR8"])
+        }) {
+            return None;
+        }
+        let base = self
+            .root
+            .join("netboot/oracle")
+            .join(version)
+            .join(arch)
+            .join(crate::catalog::oracle::TREE);
+        self.serve_file(
+            &base,
+            Path::new(file),
+            "application/octet-stream",
+            headers,
+            head,
+        )
+        .await
+    }
+
+    pub(super) async fn serve_xcp_ng(
+        &self,
+        route: &str,
+        headers: &HeaderMap,
+        head: bool,
+    ) -> Option<Reply> {
+        use crate::catalog::xcp_ng;
+        let file = percent_decode_str(route.strip_prefix(xcp_ng::PREFIX)?)
+            .decode_utf8()
+            .ok()?;
+        let file = file.as_ref();
+        if !xcp_ng::FILES.contains(&file)
+            && (!(file.starts_with("repodata/")
+                || file.starts_with("RPM-GPG-KEY-")
+                || file.ends_with(".rpm"))
+                || !file.split('/').all(|part| {
+                    !part.is_empty()
+                        && !part.starts_with('.')
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._+~^-".contains(&b))
+                }))
+        {
+            return None;
+        }
+        let base = self.root.join(xcp_ng::DIRECTORY).join(xcp_ng::TREE);
+        if fs::canonicalize(&base).await.ok()? != base {
+            return None;
+        }
+        self.serve_file(
+            &base,
+            Path::new(file),
             "application/octet-stream",
             headers,
             head,
@@ -210,6 +290,21 @@ impl Assets {
                     "application/octet-stream",
                 )
             }
+            ["pxe", "sles", digest, name]
+                if path.starts_with(crate::catalog::suse::SLES_PREFIX)
+                    && crate::media::digest(digest)
+                    && crate::catalog::suse::FILES.contains(name) =>
+            {
+                (
+                    self.root.join("media/sles").join(digest),
+                    PathBuf::from(name),
+                    if *name == "source.iso" {
+                        "application/x-iso9660-image"
+                    } else {
+                        "application/octet-stream"
+                    },
+                )
+            }
             ["netboot", "alpine-service", version, arch, name @ ("modloop" | "service.apkovl.tar.gz")]
                 if crate::alpine::servable(version) && matches!(*arch, "amd64" | "arm64") =>
             {
@@ -261,7 +356,7 @@ impl Assets {
         headers: &HeaderMap,
         head: bool,
     ) -> Option<Reply> {
-        let result = if mime == "application/x-iso9660-image" {
+        let result = if mime == "application/x-iso9660-image" && base == self.root.join("netboot") {
             let root = self.root.clone();
             let image = base.join(path).parent()?.to_owned();
             match on_iso_thread(move || crate::iso_storage::open_retained(&root, &image)).await {
@@ -332,6 +427,20 @@ impl Assets {
         };
         Some(reply.body(body).expect("valid asset response"))
     }
+}
+
+fn rpm_packages(path: &str, repos: &[&str]) -> bool {
+    let Some((repo, _)) = path.split_once('/') else {
+        return false;
+    };
+    repos.contains(&repo)
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._+~^-".contains(&byte))
+        })
 }
 
 /// A block that was changed on the volume ends the answer before any of it is sent.

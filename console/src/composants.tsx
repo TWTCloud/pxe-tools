@@ -1,5 +1,5 @@
 import { Badge, Button, Input, LayerCard, LayerDialog, Loader, Table, Text, Tooltip, cn } from "@cloudflare/kumo";
-import { CheckIcon, CopySimpleIcon, DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, type Icon } from "@phosphor-icons/react";
+import { CheckIcon, CopySimpleIcon, DesktopTowerIcon, HardDrivesIcon, LaptopIcon, QuestionIcon, TerminalWindowIcon, type Icon } from "@phosphor-icons/react";
 import { useRef, useState, type ComponentProps, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { SessionTerminee } from "./api/client.ts";
 import type { AppareilResume, EtatAppareil, Famille, GenreOperation, Issue } from "./api/types.ts";
@@ -121,7 +121,9 @@ function useCopie(texte: string, retour?: RefObject<HTMLElement | null>) {
 }
 
 /** Donnée technique à recopier : jamais coupée, copiable d’un clic. `encadre` : en champ, marque toujours visible. */
-export function Copiable({ valeur, nom = `Copier ${valeur}`, encadre = false }: { valeur: string; nom?: string; encadre?: boolean }) {
+export function Copiable({ valeur, nom = `Copier ${valeur}`, encadre = false, iconeSeule = false }: {
+  valeur: string; nom?: string; encadre?: boolean; iconeSeule?: boolean;
+}) {
   const { copie, bouton } = useCopie(valeur);
   const Marque = copie ? CheckIcon : CopySimpleIcon;
   return (
@@ -133,16 +135,17 @@ export function Copiable({ valeur, nom = `Copier ${valeur}`, encadre = false }: 
         className={cn(
           "donnee group/copie flex min-w-0 max-w-full cursor-pointer select-none items-center gap-1 focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none",
           encadre ? "justify-between rounded-lg border border-kumo-line bg-kumo-base px-4 py-2" : "rounded-xs border-0 bg-transparent p-0",
+          iconeSeule && "size-6 shrink-0 justify-center",
         )}
       >
         <Text variant="mono" as="span" truncate>
           {/* `select-all` : Chrome ne démarre pas toujours une sélection dans un bouton. */}
-          <span data-valeur className="select-all">{valeur}</span>
+          <span data-valeur className={iconeSeule ? "sr-only" : "select-all"}>{valeur}</span>
         </Text>
         <Marque
           aria-hidden="true"
           size={14}
-          className={cn("shrink-0", !encadre && !copie && "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 group-hover/copie:opacity-100 group-focus-visible/copie:opacity-100 motion-reduce:transition-none")}
+          className={cn("shrink-0", !encadre && !iconeSeule && !copie && "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 group-hover/copie:opacity-100 group-focus-visible/copie:opacity-100 motion-reduce:transition-none")}
         />
       </button>
       {/* Hors du bouton : `select-all` emporterait « Copié » avec la valeur. */}
@@ -181,7 +184,9 @@ export function LogoFamille({ id, taille = 20, className }: { id: Famille; taill
   const sombre = id === "fedora" || id === "centos" || id === "alpine";
   return (
     <span className={cn("inline-flex shrink-0 items-center justify-center overflow-hidden", className)} style={{ width: taille, height: taille }}>
-      {windows ? (
+      {!logo ? (
+        <TerminalWindowIcon size={taille} aria-hidden />
+      ) : windows ? (
         // Le fichier contient le symbole et le nom : on ne montre que le symbole (135 px sur 1000).
         <span className="size-full" style={{ backgroundImage: `url(${logo})`, backgroundSize: `${taille * 0.86 * (1000 / 137)}px auto`, backgroundPosition: `${-(133 / 1000) * taille * 0.86 * (1000 / 137) + taille * 0.07}px ${-(133 / 1000) * taille * 0.86 * (1000 / 137) + taille * 0.07}px` }} />
       ) : (
@@ -272,11 +277,11 @@ export const GENRES: Record<GenreOperation, string> = {
 /** « de Debian », « d’Ubuntu ». */
 export const de = (nom: string): string => (/^[AEIOUYÉÈ]/i.test(nom) ? `d’${nom}` : `de ${nom}`);
 
-export function BadgeIssue({ issue }: { issue: Issue }) {
+export function BadgeIssue({ issue, libelle }: { issue: Issue; libelle?: string }) {
   const e = ISSUES[issue];
   return (
     <Pastille ton={e.ton} actif={e.actif}>
-      {e.libelle}
+      {libelle ?? e.libelle}
     </Pastille>
   );
 }

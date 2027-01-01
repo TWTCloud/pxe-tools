@@ -4,6 +4,7 @@ pub(super) mod accounts;
 pub(super) mod activity;
 pub(super) mod alpine;
 pub(super) mod ansible;
+pub(super) mod applications;
 pub(super) mod device_actions;
 pub(super) mod devices;
 pub(super) mod home;
@@ -137,6 +138,11 @@ async fn find(
     }
     if let Some(action) = device_actions::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiDeviceActions(action));
+    }
+    if let Some(action) = applications::Route::find(route, method, data.as_ref()).map_err(|status| {
+        if status == StatusCode::NOT_FOUND { not_found() } else { method_not_allowed() }
+    })? {
+        return Ok(Action::ApiApplications(action));
     }
     if let Some(action) = install::Route::find(route, method, data.as_ref())? {
         return Ok(Action::ApiInstall(
@@ -293,6 +299,13 @@ pub(super) fn me(
         .flat_map(|methods| &methods.issuers)
         .map(|issuer| sign_in.label_for(issuer))
         .collect();
+    let mut sections: Vec<_> = ui::visible_sections(account).collect();
+    if !account.admin
+        && account.allows(super::access::Permission::SettingsRead)
+        && ansible::approval_required(db)?
+    {
+        sections.push(ui::ConsoleSection::Ansible);
+    }
     json_reply(
         StatusCode::OK,
         json!({
@@ -306,7 +319,7 @@ pub(super) fn me(
                 "break_glass": methods.as_ref().is_some_and(|methods| methods.break_glass),
                 "providers": providers,
             },
-            "sections": ui::visible_sections(account).collect::<Vec<_>>(),
+            "sections": sections,
             "version": updates::console_version(db),
             "source": updates::source(),
         }),
@@ -620,7 +633,7 @@ mod tests {
         );
         let root = bench.me("racine").await;
         assert_eq!(root["admin"], true);
-        assert_eq!(root["permissions"].as_array().unwrap().len(), 20);
+        assert_eq!(root["permissions"].as_array().unwrap().len(), 23);
         assert_eq!(root["sign_in"]["break_glass"], true);
         assert!(root["sections"].as_array().unwrap().contains(&json!("accounts")));
     }

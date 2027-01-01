@@ -33,7 +33,7 @@ export function optionsDemo(a: FicheAppareil): OptionsInstallation {
   const uefi = a.inventory?.firmware.boot_mode === "UEFI";
   return {
     debian: {
-      images: [{ id: "debian-13", version: "13.8", series: "trixie" }],
+      images: [{ id: "debian-13", version: "13.8", series: "trixie", applications_unavailable: null }],
       models: MODELES,
       starting_models: MODELES_DE_DEPART,
       // Un appareil déjà installé se réinstalle comme la dernière fois.
@@ -45,7 +45,25 @@ export function optionsDemo(a: FicheAppareil): OptionsInstallation {
       cards: (a.inventory?.interfaces ?? []).flatMap((n, rang) =>
         n.mac && n.type !== "wifi" ? [{ mac: n.mac, name: n.name ?? n.mac, speed_mbps: n.speed_mbps, boot: rang === 0 }] : []),
     },
-    linux: uefi ? { images: [{ id: "ubuntu-24.04", family: "ubuntu", version: "24.04" }, { id: "proxmox-9", family: "proxmox", version: "9.0" }], models: [] } : null,
+    linux: uefi ? {
+      images: [
+        { id: "ubuntu-24.04", family: "ubuntu", version: "24.04", applications_unavailable: null, supports_ansible: true },
+        { id: "proxmox-9", family: "proxmox", version: "9.0", single_disk_unavailable: "Proxmox VE demande un disque avec un numéro de série ou un WWID." },
+        { id: "almalinux-10", family: "almalinux", version: "10", supports_ansible: true },
+        { id: "rocky-10", family: "rocky", version: "10", supports_ansible: true },
+        ...["43", "44", "45"].map((version) => ({ id: `fedora-${version}`, family: "fedora" as const, version, applications_unavailable: null, supports_ansible: true })),
+        { id: "centos-10", family: "centos", version: "10", supports_ansible: true },
+        { id: "oracle-10.3", family: "oracle", version: "10.3", supports_ansible: true },
+        { id: "rhel-10.1", family: "rhel", version: "10.1", supports_ansible: true, single_disk_unavailable: "Red Hat Enterprise Linux 10 demande un disque avec un numéro de série ou un WWID." },
+      ],
+      models: [{ id: "alma", name: "Serveur AlmaLinux", family: "almalinux", version: "10", account: "admin",
+        regional: { locale: "fr_FR.UTF-8", keymap: "fr(latin9)", zone: "Europe/Paris" }, admin_user_pubkeys: "ssh-ed25519 AAAA exemple" }],
+      regional: {
+        locales: [{ value: "fr_FR.UTF-8", label: "Français (France)" }, { value: "en_US.UTF-8", label: "Anglais (États-Unis)" }, { value: "de_DE.UTF-8", label: "Allemand (Allemagne)" }],
+        keymaps: [{ value: "fr(latin9)", label: "Français (latin9)" }, { value: "us", label: "Américain" }, { value: "de", label: "Allemand" }],
+      },
+      ansible_ready: true,
+    } : null,
     windows: uefi
       ? {
           models: [{ id: "poste", name: "Poste de bureau", label: "Windows 11 Professionnel", server: false, evaluation: false, iso: true }],
@@ -56,7 +74,7 @@ export function optionsDemo(a: FicheAppareil): OptionsInstallation {
     disks: disques(a),
     tested_disks: a.display_state === "diagnostic" ? disques(a) : null,
     network: { reservations: true, reserved_ip: a.reservation?.address ?? null, dns: ["192.0.2.1"] },
-    ansible: null,
+    ansible: { mode: "profile", playbooks: ["serveur"] },
   };
 }
 
@@ -71,27 +89,29 @@ export function partitionDemo(a: FicheAppareil, demande: DemandePartition): Veri
     return [{ path: path!, serial: serial!, mode: mode as "partial" | "full" }];
   });
   const touches = [...recette.disques.map((d) => d.chemin), ...erase.map((e) => e.path)];
+  const image = optionsDemo(a).linux?.images.find((i) => i.id === demande.image);
   return {
     fingerprint: `${a.id}-${demande.partition_recipe.length}`,
-    version: "13.8",
-    series: "trixie",
+    version: image?.version ?? "13.8",
+    series: image?.family ?? "trixie",
     architecture: "amd64",
     hostname: demande.hostname,
-    account: demande.admin_user_login || MODELES.find((m) => m.id === demande.preset)?.account || "admin",
+    account: demande.login || demande.admin_user_login || MODELES.find((m) => m.id === demande.preset)?.account || "admin",
     partitions: [
       ...recette.disques.flatMap((d) => d.partitions.map((p) => ligne(d.chemin, p))),
+      ...recette.grappes.map((g) => `${g.nom} · RAID ${g.niveau} · ${g.membres.join(", ")}`),
       ...recette.groupes.flatMap((g) => g.volumes.map((v) => ligne(`${g.nom}/${v.id}`, v))),
     ],
     targets: recette.disques.map((d) => {
       const releve = releves.find((x) => x.path === d.chemin);
-      return { path: d.chemin, serial: releve?.serial ?? "", size_mb: Math.round((releve?.size_bytes ?? 0) / 1e6) };
+      return { path: d.chemin, serial: releve?.identity.value ?? "", size_mb: Math.round((releve?.size_bytes ?? 0) / 1e6) };
     }),
     preserved: releves.map((d) => d.path).filter((p) => !touches.includes(p)),
     bootloader: recette.disques[0]?.chemin ?? null,
     erase,
     network: demande.network_scope ? ["Réglé carte par carte"] : ["Automatique (DHCP)"],
     network_notes: demande.network_scope ? ["Les cartes qui n’y figurent pas ne sont pas configurées."] : [],
-    password_required: false,
+    password_required: Boolean(image && !demande.preset),
     root_password_required: demande.root_login_mode === "enabled",
     playbook: null,
     ansible_source: null,

@@ -473,7 +473,10 @@ pub(crate) fn transfer_stalled(db: &Connection, id: i64) -> rusqlite::Result<boo
 }
 
 fn transferring(image: &Image) -> bool {
-    image.status == "downloading" || (image.status == "pending" && image.enabled)
+    matches!(
+        image.status.as_str(),
+        "downloading" | "finalizing" | "cancelling"
+    ) || (image.status == "pending" && image.enabled)
 }
 
 fn last_rescue_image(db: &Connection, image: &Image, http: &Path) -> Result<bool, ErrorBox> {
@@ -657,7 +660,26 @@ impl ImageKey {
 
     fn available(&self, root: &Path) -> Result<bool, ErrorBox> {
         let path = self.path(root)?;
-        Ok(["linux", "initrd.gz"].iter().all(|name| {
+        if self.distro == crate::catalog::xcp_ng::FAMILY {
+            return Ok(path == root.join(crate::catalog::xcp_ng::DIRECTORY)
+                && root
+                    .canonicalize()
+                    .is_ok_and(|root| crate::catalog::xcp_ng::ready(&root)));
+        }
+        if self.distro == "oracle" {
+            return Ok(self.version_full.as_deref().is_some_and(|version| {
+                crate::catalog::oracle::media(version, &self.arch).is_some()
+                    && root
+                        .canonicalize()
+                        .is_ok_and(|root| crate::catalog::oracle::ready(&root, &path))
+            }));
+        }
+        let required = if self.distro == "opensuse" {
+            crate::catalog::suse::FILES
+        } else {
+            &["linux", "initrd.gz"]
+        };
+        Ok(required.iter().all(|name| {
             OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NONBLOCK)
