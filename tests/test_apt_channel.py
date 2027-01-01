@@ -288,7 +288,7 @@ class SnapshotRecovery(unittest.TestCase):
     def test_outgoing_signature_is_only_allowed_when_rereading_its_channel(self):
         primary, signing, outgoing, old_signing, foreign = (digit * 40 for digit in '12345')
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             active = root / 'stable/archive.gpg'
             previous = root / 'stable/previous'
             previous.mkdir(parents=True)
