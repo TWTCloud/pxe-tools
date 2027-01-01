@@ -25,7 +25,9 @@ TEST_ARCHIVE = re.compile(
     r'(?P<previous>[0-9a-f]{64}|initial)-(?P<signed>[0-9a-f]{64})-'
     r'(?P<operation>build-[1-9][0-9]*|renew)\.tar\.gz'
 )
-ARCHIVE_LIMIT = 1024**3
+TEST_ARCHIVE_LIMIT = 1024**3
+# Leave room below GitHub's 2 GiB per-asset ceiling. Stable retains its pool.
+STABLE_ARCHIVE_LIMIT = 1900 * 1024**2
 MAX_FILES = 20_000
 NATIVE = Path('packaging/native')
 
@@ -67,7 +69,7 @@ def validate_tree(root, suite, *, allow_expired=False, previous=False):
               suite=suite, allow_expired=allow_expired, previous=previous)
 
 
-def unpack_snapshot(archive, destination):
+def unpack_snapshot(archive, destination, *, limit=STABLE_ARCHIVE_LIMIT):
     with tarfile.open(archive, 'r:gz') as bundle:
         members, names, size = [], set(), 0
         for member in bundle:
@@ -79,16 +81,16 @@ def unpack_snapshot(archive, destination):
             names.add(path)
             members.append(member)
             size += member.size
-            if len(members) > MAX_FILES or size > ARCHIVE_LIMIT:
+            if len(members) > MAX_FILES or size > limit:
                 raise ValueError('APT snapshot archive exceeds the staging budget')
         destination.mkdir()
         bundle.extractall(destination, members=members, filter='data')
     return destination / 'snapshot'
 
 
-def download_snapshot(asset, destination):
+def download_snapshot(asset, destination, *, limit=STABLE_ARCHIVE_LIMIT):
     if (not channel.integer(asset.get('id')) or asset.get('state') != 'uploaded'
-            or not channel.integer(asset.get('size')) or asset['size'] > ARCHIVE_LIMIT
+            or not channel.integer(asset.get('size')) or asset['size'] > limit
             or not channel.matches('sha256:' + channel.DIGEST, asset.get('digest'))):
         raise ValueError('invalid GitHub snapshot archive metadata')
     with tempfile.TemporaryDirectory(prefix='pxe-test-archive-') as temporary:
@@ -100,7 +102,7 @@ def download_snapshot(asset, destination):
         if (archive.stat().st_size != asset['size']
                 or f'sha256:{channel.file_hash(archive)}' != asset['digest']):
             raise ValueError('snapshot archive differs from its stored digest')
-        return unpack_snapshot(archive, destination)
+        return unpack_snapshot(archive, destination, limit=limit)
 
 
 def test_archives():
@@ -117,7 +119,7 @@ def recover_test(destination, operation=None):
             raise ValueError('public Test exists without its persistent snapshot')
         return None, False
     latest = archives[0]
-    snapshot = download_snapshot(latest, destination)
+    snapshot = download_snapshot(latest, destination, limit=TEST_ARCHIVE_LIMIT)
     receipt = TEST_ARCHIVE.fullmatch(latest['name'])
     signed = signature_path(snapshot, 'test').read_bytes()
     if hashlib.sha256(signed).hexdigest() != receipt['signed']:
@@ -153,7 +155,7 @@ def check_renewal():
         raise ValueError('Stable renewal archive is missing')
     _, latest = max(stable_assets, key=lambda record: record[0])
     if (latest.get('state') != 'uploaded' or not channel.integer(latest.get('size'))
-            or latest['size'] > ARCHIVE_LIMIT
+            or latest['size'] > STABLE_ARCHIVE_LIMIT
             or not channel.matches('sha256:' + channel.DIGEST, latest.get('digest'))):
         raise ValueError('Stable renewal archive is unavailable or exceeds its budget')
     print('Public Stable signature, validity and persistent renewal archive verified.')
@@ -223,7 +225,7 @@ def archive_test(snapshot, previous, operation):
         archive = Path(temporary) / name
         with tarfile.open(archive, 'w:gz') as bundle:
             bundle.add(snapshot, 'snapshot')
-        if archive.stat().st_size > ARCHIVE_LIMIT:
+        if archive.stat().st_size > TEST_ARCHIVE_LIMIT:
             raise ValueError('compressed Test snapshot exceeds its budget')
         subprocess.run(['gh', 'release', 'upload', snapshot_tag(), str(archive),
                         '--repo', channel.REPOSITORY], check=True)

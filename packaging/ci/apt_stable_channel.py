@@ -202,18 +202,22 @@ def archive(snapshot, previous):
         raise ValueError('invalid or exhausted Stable snapshot archive destination')
     if run <= int(STABLE_ARCHIVE.fullmatch(latest[0]['name'])[1]):
         raise ValueError('promotion run predates the latest stored Stable snapshot')
-    paths = list(snapshot.rglob('*'))
-    if (len(paths) + 1 > publication.MAX_FILES
-            or sum(path.stat().st_size for path in paths if path.is_file()) > publication.ARCHIVE_LIMIT):
-        raise ValueError('Stable snapshot exceeds its uncompressed archive budget')
     with tempfile.TemporaryDirectory(prefix='pxe-stable-persist-') as temporary:
         bundle = Path(temporary) / name
-        with tarfile.open(bundle, 'w:gz') as output:
-            output.add(snapshot, 'snapshot')
-        if bundle.stat().st_size > publication.ARCHIVE_LIMIT:
-            raise ValueError('Stable snapshot exceeds its compressed archive budget')
+        pack_snapshot(snapshot, bundle)
         subprocess.run(['gh', 'release', 'upload', publication.snapshot_tag(), str(bundle),
                         '--repo', channel.REPOSITORY], check=True)
+
+
+def pack_snapshot(snapshot, bundle):
+    paths = list(snapshot.rglob('*'))
+    if (len(paths) + 1 > publication.MAX_FILES
+            or sum(path.stat().st_size for path in paths if path.is_file()) > publication.STABLE_ARCHIVE_LIMIT):
+        raise ValueError('Stable snapshot exceeds its uncompressed archive budget')
+    with tarfile.open(bundle, 'x:gz') as output:
+        output.add(snapshot, 'snapshot')
+    if bundle.stat().st_size > publication.STABLE_ARCHIVE_LIMIT:
+        raise ValueError('Stable snapshot exceeds its compressed archive budget')
 
 
 def check_before_publish(stable, test):
@@ -243,6 +247,9 @@ def main():
     archive_parser = commands.add_parser('archive')
     archive_parser.add_argument('snapshot', type=Path)
     archive_parser.add_argument('previous', type=Path)
+    pack_parser = commands.add_parser('pack')
+    pack_parser.add_argument('snapshot', type=Path)
+    pack_parser.add_argument('bundle', type=Path)
     check_parser = commands.add_parser('check-before-publish')
     check_parser.add_argument('stable', type=Path)
     check_parser.add_argument('test', type=Path)
@@ -264,6 +271,8 @@ def main():
         sign(args.work, args.previous, args.destination, unsigned=args.unsigned)
     elif args.operation == 'archive':
         archive(args.snapshot, args.previous)
+    elif args.operation == 'pack':
+        pack_snapshot(args.snapshot, args.bundle)
     elif args.operation == 'check-before-publish':
         check_before_publish(args.stable, args.test)
     elif args.operation == 'renew-inputs':

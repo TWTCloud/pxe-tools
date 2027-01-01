@@ -3,7 +3,7 @@
 """Recover the exact deployed snapshot from persistent GitHub release assets."""
 from __future__ import annotations
 import argparse
-import io
+import hashlib
 import importlib.util
 import json
 import os
@@ -12,8 +12,11 @@ import re
 import runpy
 import subprocess
 import tarfile
+import tempfile
 import urllib.error
 import urllib.request
+
+from apt_channel_publish import MAX_FILES, STABLE_ARCHIVE_LIMIT
 
 spec_http = importlib.util.spec_from_file_location('pxe_public_http', Path(__file__).with_name('public-http.py'))
 if spec_http is None or spec_http.loader is None:
@@ -25,11 +28,10 @@ TAG = Path('packaging/ci/snapshot-release-tag.txt').read_text().strip()
 if not re.fullmatch(r'apt-snapshots(?:-[a-z0-9]+)*', TAG):
     raise ValueError('invalid persistent snapshot release tag')
 RELEASE_URL = 'https://packages.pxetools.com/apt/dists/stable/InRelease'
-MAX_SNAPSHOT = 1024 * 1024 * 1024
 
 
-def gh(*args: str) -> bytes:
-    return subprocess.run(['gh', *args], check=True, stdout=subprocess.PIPE).stdout
+def gh(*args: str, stdout=subprocess.PIPE) -> bytes | None:
+    return subprocess.run(['gh', *args], check=True, stdout=stdout, timeout=300).stdout
 
 
 def live_release() -> bytes | None:
@@ -95,37 +97,41 @@ def recover(destination: Path, bootstrap: bool, *, read_only: bool = False) -> N
             raise ValueError('publication run is older than the latest stored snapshot')
     for asset in assets[:1]:
         size = asset.get('size', 0)
-        if not isinstance(size, int) or size <= 0 or size > MAX_SNAPSHOT:
+        if not isinstance(size, int) or size <= 0 or size > STABLE_ARCHIVE_LIMIT:
             raise ValueError('snapshot asset size is invalid')
-        data = gh('api', '-H', 'Accept: application/octet-stream',
-                  f'repos/{repository}/releases/assets/{asset["id"]}')
-        if len(data) != size:
-            raise ValueError('snapshot download size mismatch')
-        import hashlib
-        if asset.get('digest') != 'sha256:' + hashlib.sha256(data).hexdigest():
-            raise ValueError('snapshot release digest mismatch')
-        with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
-            members = archive.getmembers()
-            if len(members) > 20000 or sum(x.size for x in members) > MAX_SNAPSHOT:
-                raise ValueError('snapshot archive is too large')
-            for member in members:
-                path = Path(member.name)
-                if (path.is_absolute() or '..' in path.parts or not path.parts
-                        or path.parts[0] != 'snapshot' or not (member.isfile() or member.isdir())):
-                    raise ValueError('unsafe snapshot archive')
-            try:
-                signed = archive.extractfile('snapshot/dists/stable/InRelease')
-            except KeyError:
-                continue
-            if signed is None or signed.read(1024 * 1024 + 1) != live:
-                continue
-            if destination.exists():
-                raise ValueError('snapshot destination already exists')
-            destination.mkdir(parents=True)
-            archive.extractall(destination, filter='data')
-            validate_recovered(destination / 'snapshot')
-            print('Recovered the snapshot matching the live signed metadata.')
-            return
+        with tempfile.TemporaryFile() as data:
+            gh('api', '-H', 'Accept: application/octet-stream',
+               f'repos/{repository}/releases/assets/{asset["id"]}', stdout=data)
+            if data.seek(0, os.SEEK_END) != size:
+                raise ValueError('snapshot download size mismatch')
+            data.seek(0)
+            if asset.get('digest') != 'sha256:' + hashlib.file_digest(data, 'sha256').hexdigest():
+                raise ValueError('snapshot release digest mismatch')
+            data.seek(0)
+            with tarfile.open(fileobj=data, mode='r:gz') as archive:
+                members, total = [], 0
+                for member in archive:
+                    members.append(member)
+                    total += member.size
+                    if len(members) > MAX_FILES or total > STABLE_ARCHIVE_LIMIT:
+                        raise ValueError('snapshot archive is too large')
+                    path = Path(member.name)
+                    if (path.is_absolute() or '..' in path.parts or not path.parts
+                            or path.parts[0] != 'snapshot' or not (member.isfile() or member.isdir())):
+                        raise ValueError('unsafe snapshot archive')
+                try:
+                    signed = archive.extractfile('snapshot/dists/stable/InRelease')
+                except KeyError:
+                    continue
+                if signed is None or signed.read(1024 * 1024 + 1) != live:
+                    continue
+                if destination.exists():
+                    raise ValueError('snapshot destination already exists')
+                destination.mkdir(parents=True)
+                archive.extractall(destination, members=members, filter='data')
+                validate_recovered(destination / 'snapshot')
+                print('Recovered the snapshot matching the live signed metadata.')
+                return
     raise ValueError('no persistent snapshot matches the live InRelease')
 
 
