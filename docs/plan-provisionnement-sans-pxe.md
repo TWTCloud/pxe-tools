@@ -10,6 +10,36 @@
 > décidée le 26 décembre 2026, prévaut sur ce plan (mot de passe saisi une fois, première empreinte acceptée
 > sur demande explicite).
 
+## Recettes de la limite Ansible
+
+La limite actuelle arrête le playbook et ses processus sur le serveur TWT Deploy au bout de 30 minutes.
+Une commande déjà lancée sur la cible peut se poursuivre. Le suivi de son arrêt est dans [#475](https://github.com/TWTCloud/twt-deploy/issues/475).
+
+- Sur Debian 13.7 ARM64, avec les paquets Test de `ed81e2b9`, la coupure de la seule connexion SSH de la
+  première cible fait terminer son playbook avec `UNREACHABLE` (code 4). Le même worker prend ensuite la
+  cible suivante et termine son playbook avec succès. Les états de fin d’installation ont été préparés
+  pour cette recette, avec des sondes SSH courtes pour borner le délai.
+- Sur AlmaLinux 10.3 ARM64 avec SELinux `Enforcing`, un playbook lancé par SSH a démarré une unité systemd
+  transitoire limitée à huit secondes. L’expiration arrête son processus et son enfant dans une autre
+  session qui appartient au même cgroup. Un témoin et une unité DNF dans leurs propres cgroups restent
+  actifs. DNF installe ensuite un paquet signé avec succès.
+- Sur AlmaLinux 10.3 et Debian 13.8 ARM64, les scripts d’installation de paquets locaux de recette
+  sont restés actifs pendant l’expiration d’une unité systemd distincte. DNF et APT ont terminé avec
+  le code 0, puis `rpm -V` et `dpkg --verify` ont réussi. Les mesures couvrent une transaction en cours
+  et un témoin dans leurs propres unités systemd.
+- Sur Windows Server 2025 AMD64 avec OpenSSH et PowerShell, deux essais Ansible depuis macOS, sans
+  pseudo-terminal ni multiplexage, ont arrêté respectivement le client SSH et les processus locaux
+  du playbook. La commande PowerShell distante est restée active et a atteint sa fin normale environ
+  71 secondes après chaque coupure. Un descendant a continué à écrire pendant l’exécution du parent
+  et un témoin indépendant sous SYSTEM a continué au-delà.
+- Sur Debian 13.8 ARM64, le worker du paquet Test de `ed81e2b9` a arrêté un playbook à la limite
+  produit de trente minutes. Les jalons du job sont espacés de 1 800 secondes. Le même worker a pris
+  la tâche suivante une seconde après et l’a terminée avec succès. Une sonde SSH a constaté que
+  la commande distante du premier playbook ne tournait plus à la fin de cet essai. La fréquence
+  de prise de file du banc était d’une seconde et le délai produit était intact.
+
+L’activation d’une limite distante et le périmètre des rôles concernés restent à décider.
+
 ## Le besoin
 
 Aujourd'hui, TWT Deploy installe une machine puis lui applique un playbook Ansible. On veut aussi appliquer un

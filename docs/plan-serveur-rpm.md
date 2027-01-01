@@ -157,7 +157,44 @@ Le serveur n'utilise `wimlib` que pour une commande : `wimlib-imagex info
 --extract-xml`, qui donne la liste des éditions. Ce bloc XML n'est pas compressé et
 son emplacement figure dans l'en-tête du fichier. `windows-netboot.py` le lit
 lui-même quand `wimlib-imagex` est absent ; Debian garde `wimlib`. La CI compare les
-deux lectures sur un WIM et un ESD ; une vraie ISO Windows reste à essayer.
+deux lectures sur un WIM et un ESD.
+
+Sur AlmaLinux 10.3 x86_64 sous Hyper-V, SELinux `enforcing` et sans
+`wimlib-imagex`, `windows-netboot.py` du
+[RPM `ci2` de `2d8bed26`](https://github.com/TWTCloud/twt-deploy/actions/runs/52483905648)
+a lu `sources/install.wim` sur une ISO d’évaluation Windows Server 2025 x64
+en-US montée en lecture seule. La commande `editions` a rendu les index 1
+Standard Core, 2 Standard Desktop Experience, 3 Datacenter Core et 4 Datacenter
+Desktop Experience. Le script est identique à celui du
+[RPM de `c8ff7369`](https://github.com/TWTCloud/twt-deploy/actions/runs/52617436148).
+
+Le 31 décembre 2026, le RPM AMD64 `ci2` de `5374d0a7` sur AlmaLinux 10.3 avec
+SELinux `Enforcing` a importé le média et installé Windows Server 2025 Standard
+Evaluation par PXE. Dans le réseau privé du banc, WinPE a initialement attendu
+un accès à la liste de confiance Windows, avant l’envoi de sa requête HTTPS au
+serveur. Le rejeu a abouti après autorisation de cette seule destination pour
+le client de recette. WinPE a appliqué le WIM après permutation des deux
+VHDX. TWT Deploy a reçu le premier démarrage. PowerShell a confirmé Windows
+Server 2025 x64 build 26100 et `C:` sur le disque GPT de 64 Gio choisi par WWID.
+Le client Hyper-V Gen2 avait Secure Boot désactivé. En lecture seule, le disque
+témoin était RAW et sans partition. Quatre octets étaient non nuls à
+l’emplacement de la signature disque MBR.
+[RPM de la recette](https://github.com/TWTCloud/twt-deploy/actions/runs/52980930371) ·
+[Listes de confiance Windows](https://learn.microsoft.com/en-gb/windows-server/identity/ad-cs/certificate-trust#automatic-certificate-trust-list-updates) ·
+[Média officiel](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025) ·
+[Format du premier secteur](https://uefi.org/sites/default/files/resources/UEFI_Spec_2_10_A_July_16.pdf#page=196)
+
+Le contrôle sur une autre VM Hyper-V Gen2, isolée du réseau, a reproduit le
+motif. À froid, la permutation des ports SCSI a gardé les 18 Gio du témoin à
+zéro. Après démarrage sur le DVD Microsoft et arrêt de WinPE depuis la première
+page de choix de langue, avant choix d’un disque, la lecture intégrale relève
+quatre octets non nuls aux offsets 440 à 443. Le témoin reste RAW et sans
+partition. Dans le même banc, Windows Server 2025 Standard Core a ensuite
+été installé sur le seul disque système. Un second témoin vierge de 18 Gio a
+été raccordé après l’arrêt. Après un démarrage depuis le disque GPT et un
+nouvel arrêt, la lecture intégrale retrouve la même empreinte sectorielle et
+tous les octets à zéro. La recette vérifie séparément l’absence de partition
+et le contenu des secteurs.
 
 ### Construction
 
@@ -165,7 +202,10 @@ deux lectures sur un WIM et un ESD ; une vraie ISO Windows reste à essayer.
   arm64. Un binaire construit sur Debian 13 demanderait une glibc plus récente que
   celle d'EL10.
 - Le binaire ne dépend que de la glibc (rustls, SQLite embarqué).
-- Fedora 45 apporte Python 3.15 : les scripts sont à essayer avec cette version.
+- Les recettes natives de Fedora 45 ont exécuté les scripts du RPM sous Python
+  3.15 et vérifié la mise à niveau et le service PXE en AMD64 et ARM64. Le
+  serveur AMD64 a aussi installé des clients Debian en BIOS et en UEFI avec
+  Secure Boot. [Réception sur Fedora](#lot-5)
 
 ## Coût
 
@@ -269,13 +309,18 @@ Reporté au lot 2 : masquer l'entrée iPXE du menu BIOS quand `ipxe.lkrn` manque
 - [x] Le même essai en x86_64 sous Hyper-V. Il a révélé le chargeur ARM64 publié avec
   `mv`, qui gardait l'étiquette de son dossier de travail : un fichier servi par
   TFTP se copie, il ne se déplace pas.
+- [x] AlmaLinux 10.3 x86_64 sous Hyper-V : la recette étendue au proxy DHCP et
+  à son serveur de baux indépendant passe avec les
+  [RPM de `2d8bed26`](https://github.com/TWTCloud/twt-deploy/actions/runs/52483905648).
+  Les deux chargeurs UEFI sont reçus et le suivi lit le journal de `dnsmasq`.
 - [x] Client BIOS, Debian 13 installé depuis la console, jusqu'à la connexion.
 - [x] Client UEFI Secure Boot, clé de l'instance inscrite avec MokManager, Debian 13
   installé jusqu'à la connexion.
 
-Ces deux clients sont des VM Hyper-V, avec TWT Deploy comme serveur DHCP. Restent à
-essayer : une machine physique, un client derrière le DHCP d'un routeur (mode proxy)
-et la lecture des éditions sur une vraie ISO Windows.
+Ces deux clients sont des VM Hyper-V, avec TWT Deploy comme serveur DHCP. La
+recette SELinux vérifie aussi le mode proxy avec un DHCP indépendant sur le
+réseau isolé du banc. L’amorçage d’une machine physique derrière le DHCP d’un
+routeur reste à essayer.
 
 ### Lot 4
 
@@ -295,7 +340,7 @@ celles de Fedora (2.43 et 2.44). Une construction par version de Fedora n'apport
 rien et serait à refaire tous les six mois. Chemins, `gnupg2-verify` compris, relevés
 le 25 décembre 2026 dans les métadonnées des paquets.
 
-Écrit, sans aucun essai :
+Intégration :
 
 - [x] `host-base.sh` reconnaît `rpm:fedora44` et `rpm:fedora45`. Les autres versions et
   les dérivées restent inconnues.
@@ -310,17 +355,29 @@ le 25 décembre 2026 dans les métadonnées des paquets.
 - [x] CI des PR : chaîne de chargeurs, installation, mise à niveau et suppression du RPM
   EL10 dans Fedora 44 et 45, x86_64 et arm64. La publication DNF n'en dépend pas.
 
-À essayer :
+Réception sur Fedora :
 
-- [ ] Cette CI Fedora.
-- [ ] RPM 6 et DNF 5 : scriptlets, `sysusers.d`, installation d'un fichier non signé.
-- [ ] Module SELinux avec la politique de Fedora, en `enforcing`, `firewalld` actif
-  (`tests/integration/test_el10_selinux.sh`, ARM64 et x86_64).
-- [ ] Scripts sous Python 3.15 et certificats créés avec OpenSSL 4.0 (Fedora 45).
-- [ ] Téléchargement d'une image par `wget2`, avec sa progression.
-- [ ] Journal de `dnsmasq` 2.92 et 2.93 lu par le suivi.
-- [ ] Clients BIOS et UEFI Secure Boot installés jusqu'à la connexion.
-- [ ] Mise à niveau du système de Fedora 44 vers 45 avec TWT Deploy installé.
+- [x] [CI Fedora 44 et 45](https://github.com/TWTCloud/twt-deploy/actions/runs/51780970095)
+  en conteneur sur les deux architectures.
+- [x] [Fedora 44 et 45 AMD64 sur Hyper-V](https://github.com/TWTCloud/twt-deploy/pull/463#issuecomment-8065927941) :
+  RPM 6, DNF 5, SELinux `enforcing`, `firewalld`, passage de Fedora 44 à 45
+  avec le RPM installé. Sur Fedora 45, Python 3.15, OpenSSL 4.0 et `wget2`,
+  image Debian 13 vérifiée et deux clients installés, BIOS et UEFI Secure Boot.
+- [x] Fedora 45 ARM64 sur Mac mini (Apple Virtualization, noyau invité) : installation
+  des [RPM de recette `ci1` puis `ci2`](https://github.com/TWTCloud/twt-deploy/actions/runs/52483905648)
+  du commit `2d8bed26`, sous RPM 6.1, DNF 5.4, Python 3.15 et OpenSSL 4.0.
+  Pare-feu fermé puis ouvert, DHCP intégré, proxy DHCP avec serveur de baux
+  indépendant, annonces et transferts TFTP UEFI x64 et ARM64, suivi des annonces
+  `dnsmasq` 2.93 dans la base et menu HTTP. La mise à niveau reprend les services
+  configurés. Aucun refus SELinux avec `enforcing`.
+- [x] Le [RPM de `c8ff7369`](https://github.com/TWTCloud/twt-deploy/actions/runs/52617436148)
+  sur le même serveur Fedora ARM64 a servi un vrai client x86_64 Hyper-V Gen2.
+  Un relais Ethernet entre les invités reliait les deux hôtes par SSH et
+  limitait DHCP au switch privé du banc. Le client a obtenu son bail, chargé le
+  shim et GRUB par TFTP et démarré Alpine 3.24.4 depuis le menu HTTP. Son
+  inventaire a été reçu avec un VHDX de 16 Gio et 2 Gio de mémoire, Secure Boot
+  désactivé. À 768 Mio, le même client chargeait Alpine mais envoyait un
+  inventaire vide, refusé avec HTTP 422.
 
 Reste à décider avant une publication : l'adresse du dépôt pour Fedora. Le fichier
 `.repo` actuel se nomme « Enterprise Linux 10 », mais ses paquets conviennent.
@@ -378,15 +435,27 @@ Jamais d'émulation.
 | --- | --- |
 | CI en conteneur | Construction, installation, services, dépôt signé. Ni SELinux ni démarrage PXE |
 | VM AMD64 sous Hyper-V | SELinux et `firewalld` actifs, proxy DHCP et TFTP, clients BIOS et UEFI Secure Boot jusqu'à la connexion |
-| VM ARM64 en virtualisation native sur Apple silicon | Installation, services, SELinux, construction des chargeurs |
+| VM ARM64 en virtualisation native sur Apple silicon | Installation, services, SELinux, construction et transfert des chargeurs BIOS et UEFI |
 
-La VM ARM64 doit avoir son propre noyau : une machine légère qui partage le noyau
-de son hôte ne valide pas SELinux. Le démarrage d'un client x86 depuis un serveur
-RPM ARM64 reste un essai réel à faire.
+Sur une VM neuve avec SELinux `enforcing`, `firewalld` et `auditd` actifs, copier
+les deux RPM de l’artefact CI de la bonne architecture et lancer la
+[recette](../tests/integration/test_el10_selinux.sh) avec la
+[sonde DHCP](../tests/integration/fixtures/dhcp_client.py) :
+
+```bash
+sudo bash test_el10_selinux.sh 'twt-deploy-0.0.1~ci1.aarch64.rpm' dhcp_client.py 'twt-deploy-0.0.1~ci2.aarch64.rpm'
+```
+
+La sonde vérifie que le bail vient du DHCP indépendant et que le proxy ne
+propose pas d’adresse. Une requête PXE sur UDP 4011 donne le chargeur attendu
+pour chaque architecture, puis TFTP le livre. Le journal de `dnsmasq` doit faire
+apparaître le client comme détecté par DHCP proxy dans la base. Pour le client
+x86 démarré depuis un serveur RPM ARM64, les prochains essais couvrent Secure
+Boot et le premier démarrage sur le disque installé.
 
 ## Reprise
 
-Lots 1 à 3 fusionnés dans `main` le 25 décembre 2026 (PR 439, 441 et 445). Lot 4 codé
-et essayé avec une clé jetable. Lot 5 (Fedora) écrit, sans essai. Aucun RPM n'est publié
-et aucune prise en charge n'est annoncée. Ensuite : les essais du lot 5, et l'activation
-ci-dessus sur accord explicite.
+Lots 1 à 3 fusionnés dans `main` le 25 décembre 2026 (PR 439, 441 et 445). Lot 4
+essayé avec une clé jetable. Lot 5 fusionné dans la PR 463 et reçu en VM Fedora.
+L’activation DNF attend un accord explicite. Pour les systèmes installés sur les
+appareils, voir les [preuves de réception par système](recette-systemes-serveurs.md).

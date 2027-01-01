@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 mod answer;
+pub(super) mod script_signature;
 mod stock;
 
 pub(in crate::web) use answer::{Unattended, LOCALES};
@@ -327,6 +328,17 @@ impl Editions {
         peer: IpAddr,
         head: bool,
     ) -> Result<Option<BootEdition>, ErrorBox> {
+        self.select(config, mac, peer, head, None)
+    }
+
+    fn select(
+        &self,
+        config: &Path,
+        mac: Option<&str>,
+        peer: IpAddr,
+        head: bool,
+        nonce: Option<&str>,
+    ) -> Result<Option<BootEdition>, ErrorBox> {
         let Some(database) = configured_database(config) else {
             return Ok(None);
         };
@@ -353,6 +365,11 @@ impl Editions {
             self.contains(&edition)
                 .then_some(BootEdition::Imported(edition))
         };
+        if nonce.is_some_and(|nonce| {
+            !matches!(&selected, Some(BootEdition::Stock { key, .. }) if script_signature::nonce(key) == nonce)
+        }) {
+            return Ok(None);
+        }
         tx.commit()?;
         Ok(selected)
     }
@@ -530,6 +547,8 @@ pub(super) const LAUNCHER: &str = "/pxe/windows/start/";
 /// Démarrage par le chargeur de Microsoft : WinPE demande lui-même son script.
 pub(super) const NATIVE: &str = "/pxe/windows/native/";
 const NATIVE_SCRIPT: &str = "pxe-install.cmd";
+const NATIVE_SIGNED_SCRIPT: &str = "pxe-install.signed";
+pub(super) const NATIVE_FAILURE: &str = "/bootstrap-failed/";
 pub(super) const HELPER: &str = "pxe-winpe.exe";
 pub(super) const ANSWER: &str = "pxe-unattend.xml";
 pub(super) const SECURE_ANSWER: &str = "unattend-secure.xml";
@@ -582,37 +601,89 @@ initrd --name {HELPER} ${{launcher}}{HELPER} || exit 1
 }
 
 /// Les fichiers ajoutés au `boot.wim` servi par TFTP, donc sans aucun secret.
-pub(super) fn native_files(server: Ipv4Addr, port: u16, mac: &str) -> [(&'static str, String); 2] {
-    let script = format!("{}{NATIVE}{}/{NATIVE_SCRIPT}", origin(server, port), mac.replace(':', "-"));
+pub(super) fn native_files(
+    server: Ipv4Addr,
+    port: u16,
+    mac: &str,
+    public_key: &str,
+    nonce: &str,
+) -> [(&'static str, String); 2] {
+    let base = format!("{}{NATIVE}{}", origin(server, port), mac.replace(':', "-"));
     [
         ("winpeshl.ini", startup_settings()),
         (
             "pxe-start.cmd",
             include_str!("../../../tools/windows-pxe/bootstrap.cmd")
-                .replace("@SCRIPT_URL@", &script)
+                .replace("@SCRIPT_URL@", &format!("{base}/{nonce}/{NATIVE_SIGNED_SCRIPT}"))
+                .replace("@FAILURE_URL@", &format!("{base}{NATIVE_FAILURE}{nonce}"))
+                .replace("@PUBLIC_KEY@", public_key)
+                .replace("@NONCE@", nonce)
                 .replace('\n', "\r\n"),
         ),
     ]
 }
 
-pub(super) fn native_target(path: &str) -> Option<&str> {
-    path.strip_prefix(NATIVE)?.strip_suffix(NATIVE_SCRIPT)?.strip_suffix('/')
+pub(super) fn native_target(path: &str) -> Option<(&str, Option<&str>)> {
+    let (mac, file) = path.strip_prefix(NATIVE)?.split_once('/')?;
+    if file == NATIVE_SCRIPT {
+        return Some((mac, None));
+    }
+    let (nonce, name) = file.split_once('/')?;
+    (name == NATIVE_SIGNED_SCRIPT
+        && nonce.len() == 64
+        && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    .then_some((mac, Some(nonce)))
 }
 
 pub(super) fn native_installer(
     config: &Path,
     root: &Path,
-    mac: &str,
+    target: (&str, Option<&str>),
     peer: IpAddr,
     server: Ipv4Addr,
     port: u16,
     tls: (u16, &str),
-) -> Result<Option<String>, ErrorBox> {
-    let selected = Editions::load(root)?.selected(config, Some(mac), peer, false)?;
+) -> Result<Option<Reply>, ErrorBox> {
+    let (mac, nonce) = target;
+    let signer = if nonce.is_some() {
+        let Some(database) = configured_database(config) else {
+            return Ok(None);
+        };
+        let db = connect(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Some(script_signature::load(&db)?)
+    } else {
+        None
+    };
+    let selected = Editions::load(root)?.select(config, Some(mac), peer, false, nonce)?;
     let Some(BootEdition::Stock { key, .. }) = selected else {
         return Ok(None);
     };
-    Ok(installer(config, root, &key, peer, server, port, tls)?.map(|files| files.commands))
+    let Some(files) = installer(config, root, &key, peer, server, port, tls)? else {
+        return Ok(None);
+    };
+    let reply = if let Some(signer) = signer {
+        let signed = script_signature::sign(&signer, &key, files.commands)?;
+        Response::builder()
+            .header("Content-Type", "application/octet-stream")
+            .header("Cache-Control", "no-store")
+            .body(bytes(signed))?
+    } else {
+        response(files.commands)
+    };
+    Ok(Some(reply))
+}
+
+pub(super) fn native_failure(
+    config: &Path,
+    mac: &str,
+    nonce: &str,
+    peer: IpAddr,
+) -> Result<bool, ErrorBox> {
+    let Some(database) = configured_database(config) else {
+        return Ok(false);
+    };
+    let mut db = connect(&database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    super::devices::windows::bootstrap_failed(&mut db, mac, nonce, peer)
 }
 
 pub(super) fn installer(

@@ -244,6 +244,7 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
                 let folder = netboot.join("oracle").join(&version).join(arch);
                 if oracle::ready(&netboot, &folder) {
                     let base = media.path;
+                    let repo = media.repo;
                     entries.push(Entry {
                         title: format!("Oracle Linux {version}"),
                         version: version.clone(),
@@ -251,7 +252,7 @@ fn rpm(db: &Connection, root: &Path, arch: &str, authority: &str) -> Result<Vec<
                         authority: authority.to_owned(),
                         kernel: format!("{base}/linux"),
                         initrd: format!("{base}/initrd.gz"),
-                        arguments: format!("ip=dhcp inst.stage2=http://{authority}{base}/boot/ inst.repo=http://{authority}{base}/repo/"),
+                        arguments: format!("ip=dhcp inst.stage2=http://{authority}{base}/boot/ inst.repo=http://{authority}{repo}"),
                         unsigned: !signed(root, &folder.join(oracle::TREE).join("linux")),
                     });
                 }
@@ -699,6 +700,29 @@ fn imported_rhel(root: &Path, arch: &str, authority: &str) -> Result<Vec<Entry>,
     Ok(entries)
 }
 
+fn kickstart_boot_arguments(
+    arguments: &mut String,
+    source: &Source,
+    arch: &str,
+    seed: &str,
+) -> std::fmt::Result {
+    write!(
+        arguments,
+        " inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks"
+    )?;
+    if source.alma8_amd64(arch) {
+        // L'Anaconda EL8 monte live-rw pour inst.repo, même en mode OverlayFS.
+        // La racine live HTTPS choisit le générateur Livenet qui monte OverlayFS.
+        let repository =
+            crate::catalog::rpm_repository("almalinux", "8", arch).ok_or(std::fmt::Error)?;
+        write!(arguments, " root=live:{repository}/images/install.img")?;
+    }
+    if let Some(stage2) = source.ram_stage2_arguments(arch) {
+        write!(arguments, " {stage2}")?;
+    }
+    Ok(())
+}
+
 pub(super) fn automatic(
     site: &Site,
     peer: IpAddr,
@@ -819,10 +843,9 @@ pub(super) fn automatic(
                     entry.arguments,
                     " autoinstall 'ds=nocloud-net;s={seed}' ---"
                 )?,
-                Source::Rhel9(_) | Source::Rpm { .. } => write!(
-                    entry.arguments,
-                    " inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks"
-                )?,
+                Source::Rhel9(_) | Source::Rpm { .. } => {
+                    kickstart_boot_arguments(&mut entry.arguments, source, &plan.arch, &seed)?;
+                }
             }
             render_grub_entry(&entry)
         }
@@ -1273,18 +1296,27 @@ mod tests {
     #[test]
     fn oracle_boot_and_kickstart_use_the_verified_local_media() {
         let root = TestRoot::new();
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
-            .unwrap();
-        for arch in ["amd64", "arm64"] {
+        for (version, arch, stage2_arguments) in [
+            (
+                "9.9",
+                "amd64",
+                Some("rd.live.ram=1 rd.live.overlay.overlayfs=1"),
+            ),
+            ("9.9", "arm64", None),
+            ("10.3", "amd64", Some("rd.live.ram=1")),
+            ("10.3", "arm64", Some("rd.live.ram=1")),
+        ] {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+                .unwrap();
             db.execute(
                 "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
-                 VALUES('oracle','10.3','10.3',?1,'iso_extract',1,'downloaded')",
-                [arch],
+                 VALUES('oracle',?1,?1,?2,'iso_extract',1,'downloaded')",
+                [version, arch],
             ).unwrap();
             let tree = root
                 .0
-                .join(format!("netboot/oracle/10.3/{arch}/oracle-install"));
+                .join(format!("netboot/oracle/{version}/{arch}/oracle-install"));
             for name in [
                 "linux",
                 "initrd.gz",
@@ -1303,11 +1335,12 @@ mod tests {
                 panic!("Oracle media missing");
             };
             assert!(!entry.unsigned);
-            let base = format!("/pxe/oracle/10.3/{arch}");
+            let base = format!("/pxe/oracle/{version}/{arch}");
             let url = format!("http://192.0.2.1:8080{base}");
             let menu = render_grub_entry(entry);
             assert!(menu.contains(&format!("(http,192.0.2.1:8080){base}/linux")));
-            assert!(menu.contains(&format!("inst.stage2={url}/boot/ inst.repo={url}/repo/")));
+            let repository = if arch == "amd64" { "repo/BaseOS/" } else { "repo/" };
+            assert!(menu.contains(&format!("inst.stage2={url}/boot/ inst.repo={url}/{repository}")));
 
             let plan: Plan = serde_json::from_value(serde_json::json!({
                 "source": entry.source, "arch": arch, "boot_mac": "02:00:00:00:00:07",
@@ -1323,7 +1356,30 @@ mod tests {
                     &entry.version,
                 )
                 .unwrap();
-            assert!(kickstart.contains(&format!("url --url={url}/repo/")));
+            let mut arguments = entry.arguments.clone();
+            let seed = "http://192.0.2.1:8080/pxe/linux/auto/1/seed/";
+            kickstart_boot_arguments(&mut arguments, &plan.source, arch, seed).unwrap();
+            assert!(arguments.contains(&format!("inst.ks={seed}kickstart.cfg")));
+            let actual_stage2: Vec<_> = arguments
+                .split_ascii_whitespace()
+                .filter(|argument| argument.starts_with("rd.live."))
+                .collect();
+            let expected_stage2: Vec<_> = stage2_arguments.unwrap_or("").split_ascii_whitespace().collect();
+            assert_eq!(actual_stage2, expected_stage2);
+            assert_eq!(
+                kickstart.contains("require_ram_stage2=yes\n"),
+                stage2_arguments.is_some()
+            );
+            assert_eq!(
+                kickstart.contains("detached_live_rootfs=yes\n"),
+                version == "9.9" && arch == "amd64"
+            );
+            assert!(!kickstart.contains("alma8_stage2_python=yes\n"));
+            assert!(kickstart.contains(&format!("url --url={url}/{repository}\n")));
+            assert_eq!(
+                kickstart.contains(&format!("repo --name=pxe-appstream --baseurl={url}/repo/AppStream/\n")),
+                arch == "amd64"
+            );
             assert!(kickstart.contains("%include /tmp/twt-deploy-storage.ks"));
             assert!(kickstart.contains("ignoredisk --only-use=$disk1"));
             assert!(kickstart.contains("clearpart --all --initlabel --drives=$disk1"));
@@ -1331,6 +1387,80 @@ mod tests {
             assert!(kickstart.contains("first_boot"));
             fs::remove_file(tree.join("boot/images/install.img")).unwrap();
             assert!(rpm(&db, &root.0, arch, "192.0.2.1").unwrap().is_empty());
+        }
+        let fedora = Source::Rpm {
+            distro: "fedora".into(), version: "45".into(),
+        };
+        let mut arguments = String::new();
+        kickstart_boot_arguments(&mut arguments, &fedora, "amd64", "/").unwrap();
+        assert!(arguments.contains(" rd.live.ram=1"));
+        assert!(!arguments.contains("rd.live.overlay."));
+    }
+
+    #[test]
+    fn rocky_and_alma_keep_the_right_http_stage2_in_ram() {
+        let root = TestRoot::new();
+        for (distro, version, arch, upstream_arch, ram_stage2, detached_rootfs) in [
+            ("rocky", "10", "amd64", "x86_64", true, false),
+            ("rocky", "10", "arm64", "aarch64", true, false),
+            ("rocky", "9", "amd64", "x86_64", false, false),
+            ("rocky", "9", "arm64", "aarch64", false, false),
+            ("almalinux", "8", "amd64", "x86_64", true, true),
+            ("almalinux", "8", "arm64", "aarch64", false, false),
+            ("almalinux", "9", "amd64", "x86_64", false, false),
+        ] {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(include_str!("../../../app/db/schema.sqlite.sql"))
+                .unwrap();
+            db.execute(
+                "INSERT INTO os_images(distro,version,version_full,arch,extract_method,enabled,status)
+                 VALUES(?1,?2,?2,?3,'direct',1,'downloaded')",
+                [distro, version, arch],
+            ).unwrap();
+            let mirror = if distro == "rocky" {
+                "https://download.rockylinux.org/pub/rocky"
+            } else {
+                "https://repo.almalinux.org/almalinux"
+            };
+            let repo = format!("{mirror}/{version}/BaseOS/{upstream_arch}/os");
+            let folder = root.0.join(format!("netboot/{distro}/{version}/{arch}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(".rpm-verified"), format!("{repo}\n")).unwrap();
+            fs::write(folder.join("linux"), CERTIFICATE).unwrap();
+            fs::write(folder.join("initrd.gz"), b"initrd").unwrap();
+
+            let entries = rpm(&db, &root.0, arch, "192.0.2.1:8080").unwrap();
+            let [entry] = entries.as_slice() else {
+                panic!("{distro} media missing for {version} {arch}");
+            };
+            let mut arguments = entry.arguments.clone();
+            let seed = "http://192.0.2.1:8080/pxe/linux/auto/1/seed/";
+            kickstart_boot_arguments(&mut arguments, &entry.source, arch, seed).unwrap();
+            let stage2_arguments = match (ram_stage2, detached_rootfs) {
+                (_, true) => format!(
+                    " root=live:{repo}/images/install.img rd.live.ram=1 rd.live.overlay.overlayfs=1"
+                ),
+                (true, false) => " rd.live.ram=1".to_owned(),
+                (false, false) => String::new(),
+            };
+            assert_eq!(arguments, format!(
+                "ip=dhcp inst.repo={repo} inst.cmdline inst.ks={seed}kickstart.cfg inst.nosave=all_ks{stage2_arguments}"
+            ));
+
+            let plan: Plan = serde_json::from_value(serde_json::json!({
+                "source": entry.source, "arch": arch, "boot_mac": "02:00:00:00:00:07",
+                "client": "192.0.2.50", "disk": "/dev/sda", "serial": "DEMO-01",
+                "hostname": "srv-demo", "login": "exploitant",
+                "password_hash": format!("$6$saltsalt${}", "a".repeat(86))
+            })).unwrap();
+            let kickstart = plan.configuration(
+                &plan.boot_mac, &"a".repeat(64), "192.0.2.1".parse().unwrap(), 8080, version,
+            ).unwrap();
+            assert!(kickstart.contains(&format!("url --url={repo}\n")));
+            assert_eq!(kickstart.contains("require_ram_stage2=yes\n"), ram_stage2);
+            assert_eq!(kickstart.contains("detached_live_rootfs=yes\n"), detached_rootfs);
+            assert_eq!(kickstart.contains("hyperv_udev_wwid=yes\n"), detached_rootfs);
+            assert_eq!(kickstart.contains("alma8_stage2_python=yes\n"), detached_rootfs);
         }
     }
 

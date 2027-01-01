@@ -1,4 +1,5 @@
 import { client } from "./client.ts";
+import { partageIso } from "./partage-iso.ts";
 import { surveillerSession } from "./session.ts";
 import { resumerSystemes } from "./systemes-prets.ts";
 import { envoyerFichier } from "./televersement.ts";
@@ -13,6 +14,7 @@ import type {
   SecretWebhook, TacheAnsible, VueAnsible,
   Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SecretJeton,
   ModelePropose, VerificationPartition, Stockage, Dossiers, DossierDemande, OffresMedias,
+  SystemeService,
 } from "./types.ts";
 
 const CLE_LUES = "pxe-console-notifications-lues";
@@ -102,7 +104,9 @@ export const source: Source = {
   supprimerSysteme: (id) => client.ecrire<void>("DELETE", adresseSysteme(id)),
   usagesMedia: (cle) => client.lire<UsagesSysteme>(`/admin/api/media/${cle}/usages`),
   retirerMedia: (cle) => client.ecrire<void>("DELETE", `/admin/api/media/${cle}`),
+  systemeService: () => client.lire<SystemeService>("/admin/api/systems/service"),
   preparerService: () => client.ecrire<void>("POST", "/admin/api/systems/service/prepare"),
+  retirerService: (confirm) => client.ecrire<void>("DELETE", "/admin/api/systems/service", { confirm }),
   catalogue: () => client.lire<Catalogue>("/admin/api/catalog"),
   choisirImages: (images) => client.ecrire<void>("POST", "/admin/api/catalog/selection", { images }),
   actualiserCatalogue: () => client.ecrire<void>("POST", "/admin/api/catalog/refresh"),
@@ -132,6 +136,7 @@ export const source: Source = {
   publierModele: (id) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/publish`),
   resoudreModele: (id, choice, conflict) => client.ecrire<{ job_id: string }>("POST", `${adresseModele(id)}/git/resolve`, { choice, conflict }),
   reglages: () => client.lire<ReglagesGeneraux>("/admin/api/settings"),
+  partageIso,
   services: () => client.lire<ServicesServeur>("/admin/api/settings/services"),
   reglerDecouverte: (reglage) => client.ecrire<void>("PATCH", "/admin/api/settings/discovery", reglage),
   reglerDns: (addresses) => client.ecrire<void>("PUT", "/admin/api/settings/dns", { addresses }),

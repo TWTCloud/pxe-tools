@@ -110,6 +110,7 @@ python3 tests/unit/test_network_activation.py
 python3 tests/unit/test_root_configuration_files.py
 python3 tests/unit/test_alpine_required.py
 python3 tests/unit/test_iso_share.py
+python3 tests/unit/test_shared_iso.py
 python3 tests/unit/test_native_upgrade_lifecycle.py
 python3 tests/unit/test_native_nginx_ownership.py
 python3 tests/unit/test_native_ownership_provenance.py

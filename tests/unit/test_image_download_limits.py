@@ -208,10 +208,10 @@ class ImageDownloadLimits(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('prepare_pxe_media', source)
         media = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(media)
-        common = {'.treeinfo': b'fixture', **dict.fromkeys(media.RHEL_BOOT, b'boot-iso')}
-        dvd = {**common, media.RHEL_KERNEL: b'dvd-kernel',
+        boot = dict.fromkeys(media.RHEL_BOOT, b'boot-iso')
+        dvd = {**boot, '.treeinfo': b'dvd metadata', media.RHEL_KERNEL: b'dvd-kernel',
                'BaseOS/repodata/repomd.xml': b'base', 'AppStream/repodata/repomd.xml': b'appstream'}
-        images = {'dvd.iso': dvd, 'boot.iso': common}
+        images = {'dvd.iso': dvd, 'boot.iso': boot}
         folder = self.root / 'netboot/oracle/10.3/arm64'
         folder.mkdir(parents=True)
 
@@ -234,12 +234,25 @@ class ImageDownloadLimits(unittest.TestCase):
             tree = folder / 'oracle-install'
             self.assertEqual((tree / 'linux').read_bytes(), b'boot-iso')
             self.assertEqual((tree / 'boot/images/install.img').read_bytes(), b'boot-iso')
+            self.assertEqual((tree / 'boot/.treeinfo').read_bytes(), b'[stage2]\nmainimage = images/install.img\n')
+            self.assertEqual((tree / 'repo/.treeinfo').read_bytes(), b'dvd metadata')
             self.assertEqual((tree / 'repo/AppStream/repodata/repomd.xml').read_bytes(), b'appstream')
             self.assertEqual(sign.call_count, 1)
-            common.pop(media.RHEL_KERNEL)
+
+            boot['.treeinfo'] = b'original boot metadata'
+            media.prepare_oracle('dvd.iso', 'boot.iso', self.root, '10.3', 'arm64')
+            self.assertEqual((tree / 'boot/.treeinfo').read_bytes(), b'original boot metadata')
+
+            boot['.treeinfo'] = b''
+            with self.assertRaisesRegex(media.MediaError, 'métadonnées.*vides'):
+                media.prepare_oracle('dvd.iso', 'boot.iso', self.root, '10.3', 'arm64')
+            self.assertEqual((tree / 'boot/.treeinfo').read_bytes(), b'original boot metadata')
+
+            boot.pop('.treeinfo')
+            boot.pop('images/install.img')
             with self.assertRaises(media.MediaError):
                 media.prepare_oracle('dvd.iso', 'boot.iso', self.root, '10.3', 'arm64')
-            self.assertEqual((tree / 'linux').read_bytes(), b'boot-iso')
+            self.assertEqual((tree / 'boot/images/install.img').read_bytes(), b'boot-iso')
 
     def test_xcp_ng_download_requires_the_pinned_sha256_before_extraction(self):
         image = self.root / 'xcp-ng.iso'

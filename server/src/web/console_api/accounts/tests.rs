@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use super::super::tests::{
-    account, assert_error, assert_same_keys, get, submit, Bench, ATELIER, FORM, JSON, ORIGIN, ROOT,
+    account, assert_error, assert_same_keys, get, submit, Bench, ATELIER, FORM, JSON, LIST, ORIGIN,
+    ROOT,
 };
 use super::{accounts, change, create, AccountChange, NewAccount};
 use crate::web::{
@@ -96,6 +97,30 @@ async fn modification_preserve_les_droits() {
         .send("GET", ACCOUNTS, &bench.cookie(ATELIER), "")
         .await;
     assert_error(&denied, 403, "forbidden");
+}
+
+#[tokio::test]
+async fn une_session_active_suit_les_droits_et_prend_fin_a_la_desactivation() {
+    let bench = Bench::new();
+    let technician = listed(&bench, ATELIER).await;
+    let path = format!("{ACCOUNTS}/{}", technician["id"].as_str().unwrap());
+    let session = bench.cookie(ATELIER);
+    assert_eq!(bench.send("GET", LIST, &session, "").await.status, 200);
+
+    let withdrawn = send(&bench, ROOT, "PATCH", &path, r#"{"rights":[]}"#).await;
+    answered(&withdrawn, 200);
+    let forbidden = bench.send("GET", LIST, &session, "").await;
+    assert_error(&forbidden, 403, "forbidden");
+
+    let restored = send(&bench, ROOT, "PATCH", &path, r#"{"rights":["devices.read"]}"#).await;
+    answered(&restored, 200);
+    assert_eq!(bench.send("GET", LIST, &session, "").await.status, 200);
+
+    for change in [r#"{"enabled":false}"#, r#"{"enabled":true}"#] {
+        answered(&send(&bench, ROOT, "PATCH", &path, change).await, 200);
+        let signed_out = bench.send("GET", LIST, &session, "").await;
+        assert_error(&signed_out, 401, "login_required");
+    }
 }
 
 #[tokio::test]

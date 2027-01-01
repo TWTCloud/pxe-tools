@@ -13,6 +13,8 @@ pub(crate) struct Media {
     pub boot: String,
     pub checksums: String,
     pub path: String,
+    pub repo: String,
+    pub appstream: Option<String>,
 }
 
 pub(crate) fn media(version: &str, arch: &str) -> Option<Media> {
@@ -21,13 +23,21 @@ pub(crate) fn media(version: &str, arch: &str) -> Option<Media> {
     let release = format!("OracleLinux-R{major}-U{update}");
     let iso = format!("https://yum.oracle.com/ISOS/OracleLinux/OL{major}/u{update}/{upstream}/{release}-{upstream}");
     let kernel = if arch == "arm64" { "boot-uek" } else { "boot" };
+    let path = format!("{PREFIX}{version}/{arch}");
+    let split_repositories = arch == "amd64" && matches!(version, "9.9" | "10.3");
     Some(Media {
         dvd: format!("{iso}-dvd.iso"),
         boot: format!("{iso}-{kernel}.iso"),
         checksums: format!(
             "https://linux.oracle.com/security/gpg/checksum/{release}-Server-{upstream}.checksum"
         ),
-        path: format!("{PREFIX}{version}/{arch}"),
+        repo: if split_repositories {
+            format!("{path}/repo/BaseOS/")
+        } else {
+            format!("{path}/repo/")
+        },
+        appstream: split_repositories.then(|| format!("{path}/repo/AppStream/")),
+        path,
     })
 }
 

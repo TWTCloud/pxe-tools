@@ -3,5 +3,10 @@
   "private": true,
   "devDependencies": {
     "wrangler": "4.161.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.4"
+    }
   }
 }

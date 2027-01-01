@@ -66,10 +66,12 @@ async fn letat_suit_la_tache_et_les_fichiers() {
             "name": "Alpine",
             "version": version(),
             "previous_versions": [],
+            "stored": false,
             "state": "absent",
             "progress": null,
             "message": null,
             "job": null,
+            "operation": null,
             "size_bytes": 0,
             "actions": {
                 "download": {"allowed": true, "reason": null},
@@ -84,6 +86,7 @@ async fn letat_suit_la_tache_et_les_fichiers() {
     assert_eq!(running["progress"], 42);
     assert_eq!(running["message"], "Téléchargement d’Alpine");
     assert_eq!(running["job"], "5");
+    assert_eq!(running["operation"], "prepare");
     assert_eq!(running["actions"]["download"]["allowed"], false);
 
     job(&bench, JOB, "failed", 0, "Le réseau a coupé.");
@@ -91,6 +94,11 @@ async fn letat_suit_la_tache_et_les_fichiers() {
     assert_eq!(failed["state"], "failed");
     assert_eq!(failed["message"], "Le réseau a coupé.");
     assert_eq!(failed["actions"]["download"]["allowed"], true);
+
+    job(&bench, REMOVE, "failed", 0, "Le retrait a été interrompu.");
+    let failed = get(&bench, ROOT, SERVICE).await;
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["operation"], "remove");
 
     job(&bench, REMOVE, "success", 100, "Alpine est retirée.");
     assert_eq!(get(&bench, ROOT, SERVICE).await["state"], "absent");
@@ -104,6 +112,7 @@ async fn une_image_verifiee_dit_si_elle_peut_partir() {
     let ready = get(&bench, ROOT, SERVICE).await;
     assert_eq!(ready["state"], "ready");
     assert_eq!(ready["previous_versions"], json!(["3.19.7"]));
+    assert_eq!(ready["stored"], true);
     assert!(ready["size_bytes"].as_u64().unwrap() > 0);
     assert_eq!(ready["actions"]["delete"], json!({"allowed": true, "reason": null}));
 

@@ -190,12 +190,13 @@ impl Overrides {
         let mut applied = Map::new();
         for &(group, _, settings) in GROUPS {
             for &(name, label, control) in settings {
-                let value = self.value(&format!("{PREFIX}{name}"));
+                let field = format!("{PREFIX}{name}");
+                let value = self.value(&field);
                 if value.is_empty() {
                     continue;
                 }
                 let key = config_key(name);
-                let refusal = || Refusal::invalid("", format!("Vérifiez le réglage « {label} »."));
+                let refusal = || Refusal::invalid(field, format!("Vérifiez le réglage « {label} »."));
                 if !within_limits(control, value) {
                     return Err(refusal());
                 }
@@ -435,7 +436,8 @@ fn fine_field(
         Control::Text(example) | Control::List(example) => {
             write!(
                 html,
-                r#"<input id="override-{name}" name="{name}" maxlength="1024" spellcheck="false" value=""#
+                r#"<input id="override-{name}" name="{name}" maxlength="1024" spellcheck="false"{} value=""#,
+                draft.attributes(name, "")
             )?;
             escape(html, current);
             html.push_str(r#"">"#);
@@ -448,19 +450,21 @@ fn fine_field(
         Control::RemoteKeys => {
             write!(
                 html,
-                r#"<textarea id="override-{name}" name="{name}" rows="3" maxlength="8192" spellcheck="false">"#
+                r#"<textarea id="override-{name}" name="{name}" rows="3" maxlength="8192" spellcheck="false"{}>"#,
+                draft.attributes(name, "")
             )?;
             escape(html, current);
             write!(html, "</textarea><small>{KEYS_HELP}</small>")?;
         }
         Control::Switch | Control::Choice(_) => {
-            write!(html, r#"<select id="override-{name}" name="{name}">"#)?;
+            write!(html, r#"<select id="override-{name}" name="{name}"{}>"#, draft.attributes(name, ""))?;
             for (value, title) in choices(control) {
                 select_option(html, current, value, title)?;
             }
             html.push_str("</select>");
         }
     }
+    draft.problem(html, name);
     html.push_str("</div>");
     Ok(())
 }

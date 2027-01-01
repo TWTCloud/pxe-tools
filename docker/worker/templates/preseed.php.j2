@@ -1684,6 +1684,7 @@ $accounts_block = implode("\n", $accounts_lines);
 
 // --- Block packages (tasksel + pkgsel) ----------------------------------
 $pkg = $adv['packages'];
+$signed_efi_packages = in_array($distro, ['bookworm', 'trixie'], true);
 $pkg_lines = [
     "d-i base-installer/install-recommends boolean " . bool_str((bool)$pkg['install_recommends']),
 ];
@@ -1702,7 +1703,7 @@ $pkg_include_combined = array_unique(array_merge(
 if (!empty($pkg_include_combined)) {
     $inc = array_filter(array_map(fn($x) => safe_preseed_scalar((string)$x), $pkg_include_combined));
     if (!empty($inc)) $pkg_lines[] = "d-i pkgsel/include string " . implode(' ', $inc);
-} elseif ($distro === 'trixie') {
+} elseif ($signed_efi_packages) {
     // The early hook may need to append signed EFI packages even when the
     // administrator did not request any additional packages.
     $pkg_lines[] = "d-i pkgsel/include string ";
@@ -1888,7 +1889,7 @@ SH;
 $disk_guard_tpl = str_replace('__BOOTMODE__', $planned_boot_mode, $disk_guard_tpl);
 
 $early_parts = [];
-if ($distro === 'trixie') {
+if ($signed_efi_packages) {
     // Request the architecture's signed UEFI bootloader even with recommends disabled.
     $early_parts[] = 'if [ -d /sys/firmware/efi ]; then '
                    . 'case "$(uname -m)" in x86_64) pxe_signed=grub-efi-amd64-signed ;; '

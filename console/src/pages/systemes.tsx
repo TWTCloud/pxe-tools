@@ -9,7 +9,7 @@ import { useState, type ReactNode } from "react";
 import { useLecture } from "../api/lecture.ts";
 import { invalider } from "../api/signal.ts";
 import { familleImage, imageSeule, nomProcesseur } from "../api/systemes-prets.ts";
-import type { Catalogue, MediaImporte, PreparationMedia, Systeme, Systemes as Bibliotheque, UsagesSysteme } from "../api/types.ts";
+import type { Catalogue, MediaImporte, PreparationMedia, Systeme, Systemes as Bibliotheque, SystemeService, UsagesSysteme } from "../api/types.ts";
 import { ChampConfirmation, Confirmation, EnTete, LogoFamille, Page } from "../composants.tsx";
 import { peut, useMoi } from "../droits.ts";
 import { executer } from "../envoi.ts";
@@ -36,7 +36,7 @@ export function Systemes() {
         {erreur && <Banner className="mb-4" variant="error" title="La liste n’a pas pu être lue" description={erreur.message} />}
         {donnees ? <VueSystemes donnees={donnees} /> : !erreur && <div className="flex justify-center py-16"><Loader aria-label="Chargement" /></div>}
       </Page>
-      <Entretien service={donnees?.service ?? null} />
+      <Entretien />
     </div>
   );
 }
@@ -404,14 +404,67 @@ function Bloc({ titre, fin, children }: { titre: string; fin?: ReactNode; childr
   );
 }
 
-const ETATS_SERVICE = {
-  ready: { libelle: "Prêt", point: "bg-kumo-success" },
-  pending: { libelle: "Pas encore prêt", point: "bg-kumo-warning" },
-  failed: { libelle: "Échec", point: "bg-kumo-danger" },
+const ETATS_SERVICE: Record<SystemeService["state"], { libelle: string; point?: string }> = {
+  absent: { libelle: "À télécharger", point: "bg-kumo-warning" },
+  ready: ETATS_IMAGE.ready,
+  pending: ETATS_IMAGE.pending,
+  failed: ETATS_IMAGE.failed,
   preparing: { libelle: "Préparation en cours" },
+  deleting: ETATS_MEDIA.deleting,
 };
 
-function Entretien({ service }: { service: Bibliotheque["service"] }) {
+function ServiceAlpine() {
+  const moi = useMoi();
+  const [actif, setActif] = useState(false);
+  const [confirmation, setConfirmation] = useState<string | null>(null);
+  const { donnees: service, erreur } = useLecture(source.systemeService, actif ? 4000 : undefined);
+  if (service) {
+    const occupe = service.state === "pending" || service.state === "preparing" || service.state === "deleting";
+    if (occupe !== actif) setActif(occupe);
+  }
+  if (!service) return erreur ? <Bloc titre="Système de service"><p role="alert" className="m-0">{erreur.message}</p></Bloc> : null;
+
+  const modifiable = peut(moi, "images.write");
+  const retirer = async () => {
+    try {
+      await source.retirerService(confirmation?.trim() ?? "");
+      annoncer("Retrait d’Alpine demandé");
+    } finally {
+      invalider();
+    }
+  };
+  return (
+    <Bloc titre="Système de service" fin={<Etat {...ETATS_SERVICE[service.state]} />}>
+      Alpine Linux {service.version} sert à inventorier et à dépanner les appareils démarrés par le réseau.
+      {erreur && <p role="alert" className="mt-2 mb-0">{erreur.message}</p>}
+      {service.message && <p className="mt-2 mb-0">{service.message}</p>}
+      {service.progress !== null && <Meter className="mt-2" label="Préparation d’Alpine" value={service.progress} customValue={`${service.progress} %`} />}
+      {modifiable && service.actions.download?.allowed && (
+        <div className="mt-3">
+          <Button size="sm" variant="secondary" onClick={() => void executer(source.preparerService(), "Préparation demandée")}>
+            {service.state === "failed" && service.operation === "prepare" ? "Relancer la préparation" : "Préparer maintenant"}
+          </Button>
+        </div>
+      )}
+      {modifiable && service.actions.delete?.allowed && (
+        <div className="mt-3"><Button size="sm" variant="secondary" onClick={() => setConfirmation("")}>Retirer Alpine…</Button></div>
+      )}
+      {modifiable && service.stored && service.state !== "deleting" && service.actions.delete?.reason && (
+        <p className="mt-2 mb-0 text-sm">{service.actions.delete.reason}</p>
+      )}
+      {service.job && peut(moi, "logs.read") && <a href={lien(`/activite/serveur/${service.job}`)} className="mt-3 block text-sm text-kumo-link">Voir la tâche</a>}
+      {modifiable && confirmation !== null && (
+        <Confirmation ouvert fermer={() => setConfirmation(null)} titre="Retirer Alpine ?"
+          texte="Le retrait supprime les versions d’Alpine présentes sur le serveur. Une nouvelle préparation sera nécessaire avant de réactiver le réseau PXE."
+          action="Retirer Alpine" danger bloque={!retraitConfirme(confirmation, service.name) || !service.actions.delete?.allowed} surAction={retirer}>
+          <ChampConfirmation mot={service.name} valeur={confirmation} surSaisie={setConfirmation} />
+        </Confirmation>
+      )}
+    </Bloc>
+  );
+}
+
+function Entretien() {
   const moi = useMoi();
   const { donnees: catalogue } = useLecture(source.catalogue);
   const modifiable = peut(moi, "images.write");
@@ -435,19 +488,7 @@ function Entretien({ service }: { service: Bibliotheque["service"] }) {
         </Bloc>
       )}
       {stockage && <FenetreStockage fermer={() => setStockage(false)} />}
-      {service && (
-        <Bloc titre="Système de service" fin={<Etat {...ETATS_SERVICE[service.state]} />}>
-          Un petit Alpine Linux {service.version}, envoyé aux appareils pour lire leur matériel, les dépanner ou effacer un disque. TWT Deploy s’en occupe seul.
-          {modifiable && (service.state === "failed" || service.state === "pending") && (
-            <div className="mt-3">
-              <Button size="sm" variant="secondary" onClick={() => void executer(source.preparerService(), "Préparation demandée", "Pour les processeurs Intel, AMD et ARM.")}>
-                {service.state === "failed" ? "Relancer la préparation" : "Préparer maintenant"}
-              </Button>
-            </div>
-          )}
-          {service.job && peut(moi, "logs.read") && <a href={lien(`/activite/serveur/${service.job}`)} className="mt-3 block text-sm text-kumo-link">Voir la tâche</a>}
-        </Bloc>
-      )}
+      <ServiceAlpine />
     </aside>
   );
 }
