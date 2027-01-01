@@ -33,14 +33,20 @@ def password():
     return secrets.token_urlsafe(36) + 'aA9!'
 
 
+def version_order(version):
+    release, marker, prerelease = version.partition('-')
+    parts = tuple((0, int(part)) if part.isdigit() else (1, part) for part in prerelease.split('.'))
+    return tuple(map(int, release.split('.'))), not marker, parts
+
+
 def select_version(manifest, target, previous=None, stepwise=False):
     if target is None:
         target = manifest['version']
     if not isinstance(target, str) or target not in manifest['images']['web']:
         raise Refusal('Choisissez une version du catalogue.')
     if previous is not None:
-        old, new = (tuple(map(int, item.split('.'))) for item in (previous, target))
-        if new < old or (stepwise and new[0] > old[0] + 1):
+        old, new = version_order(previous), version_order(target)
+        if new < old or (stepwise and new[0][0] > old[0][0] + 1):
             raise Refusal('Le passage à cette version est refusé.')
     return target
 
@@ -120,7 +126,9 @@ class App:
 
     @property
     def login(self):
-        return self.values.get('admin_login', self.values['admin_email'])
+        if 'admin_login' in self.values:
+            return self.values['admin_login']
+        return self.values['admin_email']
 
     @property
     def route(self):
@@ -176,10 +184,9 @@ class App:
     def start(self, first_password=None, upgrade=False):
         self.edge.ensure(self.state['facade'], self.state['images']['caddy'])
         self.progress('base', 'en_cours')
-        units = ['db']
-        if 'cache' in self.state['images']:
-            units.append('cache')
-        start_services(self.path, self.project, 95, *units)
+        units = [unit for unit in ('db', 'cache') if unit in self.state['images']]
+        if units:
+            start_services(self.path, self.project, 95, *units)
         self.progress('base')
         self.progress('application', 'en_cours')
         self.adapter.start(self, first_password, upgrade)
@@ -199,11 +206,15 @@ class App:
     def snapshot(self, destination, restart):
         if destination.exists():
             raise Refusal('Choisissez un nouveau fichier de sauvegarde.')
-        db = self.command('ps', '-aq', 'db').stdout.strip()
+        default_data_service = 'db' if 'db' in self.state['images'] else 'web'
+        data_service = getattr(self.adapter, 'DATA_SERVICE', default_data_service)
+        data_container = self.command('ps', '-aq', data_service).stdout.strip()
+        if self.state['active'] and not data_container:
+            raise Refusal('Le service qui héberge la base est introuvable.')
         try:
             self.command('stop', '--timeout', '60', 'web', timeout=75)
             self.command('stop', '--timeout', '60', timeout=150)
-            if db and run(['docker', 'inspect', '-f', '{{.State.ExitCode}}', db]).stdout.strip() != '0':
+            if data_container and run(['docker', 'inspect', '-f', '{{.State.ExitCode}}', data_container]).stdout.strip() != '0':
                 raise Refusal('La base doit s’arrêter proprement avant la sauvegarde.')
             archive(self.path, destination)
             self.progress('base', 'sauvegardee')
@@ -320,6 +331,10 @@ class App:
                     shutil.rmtree(self.path)
                 restored.rename(self.path)
                 self.state = candidate
+                before_restore = getattr(self.adapter, 'before_restore', None)
+                if before_restore is not None:
+                    self.edge.ensure(self.state['facade'], self.state['images']['caddy'])
+                    before_restore(self)
                 self.activate()
             except Exception as error:
                 self.diagnose(error)

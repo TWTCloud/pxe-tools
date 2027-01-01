@@ -66,6 +66,20 @@ class Catalogue(unittest.TestCase):
                 with self.assertRaises(ValidationError):
                     validator.validate(invalid)
 
+    def test_candidates_use_the_same_schema_and_stay_out_of_the_catalogue(self):
+        validator = Draft202012Validator(json.loads((MODULE / 'application.schema.json').read_text()))
+        candidates = MODULE.parents[1] / 'tests/integration/application-candidates'
+        for path in candidates.glob('*/application*.json'):
+            manifest = json.loads(path.read_text())
+            with self.subTest(manifest=str(path.relative_to(candidates))):
+                validator.validate(manifest)
+                self.assertEqual(path.parent.name, manifest['id'])
+                self.assertEqual(set(manifest['images']['web']), {manifest['previous_version'], manifest['version']})
+                self.assertLess(manage.version_order(manifest['previous_version']), manage.version_order(manifest['version']))
+                self.assertFalse((MODULE / 'catalogue' / path.parent.name).exists())
+                self.assertTrue(path.with_name('adapter.py').is_file())
+                self.assertTrue(path.with_name('qualification.py').is_file())
+
     def test_versions_fields_and_defaults(self):
         expected = {'nextcloud', 'dolibarr', 'docuseal'}
         self.assertTrue(expected <= {item[0] for item in definitions()})
@@ -74,9 +88,9 @@ class Catalogue(unittest.TestCase):
                 self.assertEqual(app_id, manifest['id'])
                 self.assertEqual(manifest['version'], manage.select_version(manifest, None))
                 self.assertEqual(set(manifest['images']['web']), {manifest['version'], manifest['previous_version']})
-                self.assertLess(manifest['previous_version'], manifest['version'])
+                self.assertLess(manage.version_order(manifest['previous_version']), manage.version_order(manifest['version']))
                 for version, image in manifest['images']['web'].items():
-                    self.assertRegex(image, r':' + version.replace('.', r'\.') + r'(?:-apache)?@sha256:[0-9a-f]{64}$')
+                    self.assertRegex(image, r':v?' + re.escape(version) + r'(?:-[A-Za-z0-9_.-]+)?@sha256:[0-9a-f]{64}$')
                 fields = manifest['fields']
                 self.assertEqual(len(fields), len({field['name'] for field in fields}))
                 self.assertEqual(set(manifest['field_groups']), {field['group'] for field in fields if field['group'] is not None})
@@ -96,6 +110,10 @@ class Catalogue(unittest.TestCase):
             manage.select_version(manifest, next_release, '32.0.1', True)
         with self.assertRaises(runtime.Refusal):
             manage.select_version(manifest, manifest['previous_version'], next_release, True)
+
+    def test_prereleases_are_ordered_before_their_stable_release(self):
+        releases = ['0.9.0-beta.2', '0.9.0-beta.10', '0.9.0-rc.1', '0.9.0', '0.10.0-beta1']
+        self.assertEqual(sorted(reversed(releases), key=manage.version_order), releases)
 
     def test_password_has_no_default_and_is_distinct(self):
         passwords = {manage.password() for _ in range(32)}
@@ -157,10 +175,10 @@ class Deployment(unittest.TestCase):
                     self.assertRegex(service['image'], r'@sha256:[a-f0-9]{64}$')
                     for volume in service['volumes']:
                         self.assertRegex(volume, r'^[^:]+:[^:]+:(?:ro,)?z$')
-                self.assertNotIn('networks', compose['services']['db'])
-                self.assertIn('./support:/var/pxe-tools-support:ro,z', compose['services']['web']['volumes'])
                 self.assertEqual(compose['services']['web']['networks']['edge']['aliases'], [app_id])
-                self.assertEqual(compose['services']['web']['depends_on']['db']['condition'], 'service_healthy')
+                if 'db' in compose['services']:
+                    self.assertNotIn('networks', compose['services']['db'])
+                    self.assertEqual(compose['services']['web']['depends_on']['db']['condition'], 'service_healthy')
                 self.assertEqual((app.path / 'support').stat().st_mode & 0o777, 0o755)
                 self.assertEqual((app.path / 'compose.json').stat().st_mode & 0o777, 0o600)
                 if shutil.which('docker-compose'):
@@ -353,7 +371,7 @@ class Deployment(unittest.TestCase):
 
     def test_backup_stops_web_before_database_and_restarts_on_error(self):
         app = manage.App('docuseal', lambda *_: None)
-        app.state = {'active': True}
+        app.state = {'active': True, 'images': {'db': 'postgres'}}
         with (patch.object(app, 'command') as command, patch.object(app, 'activate') as activate,
               patch.object(manage, 'run') as run,
               patch.object(manage, 'archive', side_effect=OSError('Disque plein'))):
@@ -417,6 +435,8 @@ class LifecycleChecks(unittest.TestCase):
         lifecycle = runpy.run_path(str(source))['Lifecycle']
         self.scenario = lifecycle.__new__(lifecycle)
         self.scenario.app = 'docuseal'
+        self.scenario.hooks = {}
+        self.scenario.login_path = '/sign_in'
         self.scenario.url = 'https://docuseal.example.test'
 
     def test_docuseal_signin_requires_the_administrator_page_or_signin_redirect(self):

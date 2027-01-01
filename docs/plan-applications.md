@@ -81,6 +81,10 @@ défaut, jamais d'envoi par e-mail.
 Une demande peut fournir un fournisseur OpenID Connect. La personne n'a alors aucun mot de passe de plus, quand
 l'application le permet.
 
+### TWT SMS
+
+TWT SMS reste réservé à un usage interne, hors du catalogue TWT Deploy.
+
 ## Installation sur la machine
 
 - **Docker et Compose des dépôts de la distribution.** Debian 13 utilise `docker-compose`.
