@@ -82,7 +82,11 @@ jobs:
         env:
           SYSTEM: ${{ matrix.system }}
         run: |
-          docker build --build-arg "BASE=$SYSTEM" --tag pxe-tools-applications-ci \
+          base="$SYSTEM"
+          if [[ "$SYSTEM" == fedora:* ]]; then
+            base="registry.fedoraproject.org/$SYSTEM"
+          fi
+          docker build --build-arg "BASE=$base" --tag pxe-tools-applications-ci \
             --file tests/ci/applications.Dockerfile tests/ci
       - name: Vérifier le contrat et le playbook
         run: |

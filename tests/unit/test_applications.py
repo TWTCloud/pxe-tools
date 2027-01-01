@@ -239,6 +239,34 @@ class Deployment(unittest.TestCase):
         app.configure()
         self.assertEqual(stat.S_IMODE(volume.stat().st_mode), 0o750)
 
+    def test_service_start_retries_only_temporary_docker_hub_blob_errors(self):
+        bad_gateway = subprocess.CalledProcessError(
+            1, ['docker', 'compose', 'up'], stderr=(
+                'unexpected status from GET request to '
+                'https://registry-1.docker.io/v2/library/mariadb/blobs/sha256:example: 502 Bad Gateway'
+            ),
+        )
+        unhealthy = subprocess.CalledProcessError(1, ['docker', 'compose', 'up'],
+                                                   stderr='container db is unhealthy')
+        with patch.object(runtime.time, 'sleep'), patch.object(runtime, 'compose') as compose:
+            compose.side_effect = [bad_gateway, None]
+            runtime.start_services(self.root, 'test', 95, 'db')
+            self.assertEqual(compose.call_count, 2)
+
+            compose.reset_mock(side_effect=True)
+            compose.side_effect = unhealthy
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                runtime.start_services(self.root, 'test', 95, 'db')
+            self.assertIs(failure.exception, unhealthy)
+            compose.assert_called_once()
+
+            compose.reset_mock(side_effect=True)
+            compose.side_effect = bad_gateway
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                runtime.start_services(self.root, 'test', 95, 'db')
+            self.assertIs(failure.exception, bad_gateway)
+            self.assertEqual(compose.call_count, 3)
+
     def test_install_failure_keeps_a_private_redacted_log_before_rollback(self):
         db_password, admin_password, smtp_password = 'base-aA9!', 'admin-aA9!', 'smtp$fixture'
         payload = {'action': 'install', 'application': 'docuseal',
