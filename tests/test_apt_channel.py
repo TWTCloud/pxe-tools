@@ -305,7 +305,7 @@ class SnapshotRecovery(unittest.TestCase):
             ):
                 with self.subTest(issuer=issuer, signer=signer, reread=reread):
                     status = f'[GNUPG:] VALIDSIG {signer} 2026-01-01 1 0 4 0 22 8 01 {issuer}\n'
-                    result = subprocess.CompletedProcess([], 0, stdout=status.encode())
+                    result = subprocess.CompletedProcess([], 0, stdout=b'', stderr=status.encode())
                     with patch.object(subprocess, 'run', return_value=result) as gpgv:
                         if accepted:
                             ring, _, _ = verify(active, root / 'InRelease', signing, primary, previous=reread)
@@ -314,6 +314,18 @@ class SnapshotRecovery(unittest.TestCase):
                             with self.assertRaisesRegex(ValueError, 'Unexpected APT signing subkey or primary'):
                                 verify(active, root / 'InRelease', signing, primary, previous=reread)
                         self.assertEqual(str(previous / 'archive.gpg') in gpgv.call_args.args[0], reread)
+
+    def test_extracts_the_release_separately_from_signature_status(self):
+        primary, signing = '1' * 40, '2' * 40
+        plaintext = b'Suite: stable\n'
+        status = f'[GNUPG:] VALIDSIG {signing} 2026-01-01 1 0 4 0 22 8 01 {primary}\n'
+        result = subprocess.CompletedProcess([], 0, stdout=plaintext, stderr=status.encode())
+        with tempfile.TemporaryDirectory() as temporary, patch.object(subprocess, 'run', return_value=result):
+            root = Path(temporary)
+            output = root / 'Release'
+            channel.PROOF['verify_signature'](root / 'archive.gpg', root / 'InRelease', signing, primary,
+                                              output=output)
+            self.assertEqual(output.read_bytes(), plaintext)
 
     def test_stable_readiness_requires_a_signed_digest_and_bounded_latest_archive(self):
         digest = hashlib.sha256(b'fixture').hexdigest()
