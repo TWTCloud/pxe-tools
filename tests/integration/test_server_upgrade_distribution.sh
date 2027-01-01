@@ -41,7 +41,11 @@ wait_https() {
 
 download() {
     [[ "$1" =~ ^pxe-tools(-ansible)?_[A-Za-z0-9._-]+_(amd64|arm64|all)\.deb$ && "$2" =~ ^[0-9a-f]{64}$ ]]
-    curl -fsSL --retry 3 --max-time 90 "https://packages.pxetools.com/apt/pool/main/p/pxe-tools/pxe-tools-$2.deb" -o "$work/$1"
+    local version=${1#*_}
+    version=${version%_*}
+    # Fetch the exact baseline even after it ages out of Stable.
+    curl -fsSL --retry 3 --max-time 90 \
+        "https://github.com/TWTCloud/twt-deploy/releases/download/v$version/$1" -o "$work/$1"
     printf '%s  %s\n' "$2" "$work/$1" | sha256sum -c -
 }
 

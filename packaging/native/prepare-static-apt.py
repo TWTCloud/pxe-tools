@@ -33,7 +33,10 @@ def allowed(relative: str, suite: str = 'stable') -> bool:
         raise ValueError('unsupported APT suite')
     prefix = 'test/' if suite == 'test' else ''
     fixed = {f'dists/{suite}/{name}' for name in RELEASE_FILES}
-    fixed.add('test/provenance.json' if suite == 'test' else 'stable-provenance.json')
+    if suite == 'test':
+        fixed.add('test/provenance.json')
+    else:
+        fixed.update(('stable-provenance.json', 'stable-package-grace.json'))
     index = rf'dists/{suite}/main/binary-(?:amd64|arm64)'
     return (relative in fixed
             or re.fullmatch(rf'{index}/Packages(?:\.gz)?', relative) is not None

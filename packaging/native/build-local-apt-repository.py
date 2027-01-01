@@ -76,14 +76,14 @@ def command(*args: str, cwd: Path | None = None, pass_fds: tuple[int, ...] = ())
 
 
 def write_index(index: Path, packages: bytes) -> None:
-    index.mkdir(parents=True)
+    index.mkdir(parents=True, exist_ok=True)
     files = {'Packages': packages, 'Packages.gz': gzip.compress(packages, mtime=0)}
     for name, data in files.items():
         (index / name).write_bytes(data)
     # APT chooses the strongest advertised digest (typically SHA512).
     for algorithm in ('sha256', 'sha512'):
         by_hash = index / 'by-hash' / algorithm.upper()
-        by_hash.mkdir(parents=True)
+        by_hash.mkdir(parents=True, exist_ok=True)
         for data in files.values():
             (by_hash / hashlib.new(algorithm, data).hexdigest()).write_bytes(data)
 
@@ -132,7 +132,7 @@ def stage_channel_manifest(stage: Path, manifest: Path, version: str, source: st
     (stage / 'stable-provenance.json').write_bytes(raw)
 
 
-def verify_unsigned_previous(previous: Path) -> str:
+def verify_previous_snapshot(previous: Path) -> str:
     spec = importlib.util.spec_from_file_location('apt_static', Path(__file__).with_name('prepare-static-apt.py'))
     if spec is None or spec.loader is None:
         raise RuntimeError('APT static snapshot verification unavailable')
@@ -242,6 +242,7 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
         versions = {}
         package_versions = {}
         current_digests = {}
+        identities = {}
         base_name = 'twt-deploy' if renamed else 'pxe-tools' if release_candidate else 'pxe-tools-local-test'
         module_name = base_name + '-ansible' if release_candidate else 'pxe-tools-ansible-local-test'
         transition_entries = {architecture: (path, checksum) for architecture, (path, checksum)
@@ -304,6 +305,7 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
             if renamed and version != versions.get(base_name, version):
                 raise ValueError('the exchange packages must use the same Debian version')
             versions[expected] = version
+            identities[copied] = expected, architecture, version
             if release_candidate:
                 package_versions[copied] = expected, version
             if expected == 'pxe-tools-ansible-local-test':
@@ -332,53 +334,10 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                 ['dpkg', '--compare-versions', versions['pxe-tools-local-test'], 'ge', '0.0.1~local2'],
                 check=False).returncode:
             raise ValueError('the optional module requires base version 0.0.1~local2 or later')
-        packages = command('apt-ftparchive', 'packages', 'pool', cwd=stage)
-        if not packages:
-            raise RuntimeError('APT package index is empty')
-        for architecture in sorted(index_architectures):
-            selected = packages
-            if arm64_package is not None:
-                architecture_fields = {b'Architecture: all', b'Architecture: ' + architecture.encode('ascii')}
-                stanzas = packages.rstrip(b'\n').split(b'\n\n')
-                selected = b'\n\n'.join(stanza for stanza in stanzas
-                                         if architecture_fields.intersection(stanza.splitlines())) + b'\n\n'
-            write_index(stage / 'dists/stable/main' / f'binary-{architecture}', selected)
-        now = datetime.now(timezone.utc)
-        settings = {
-            'Origin': 'PXE Tools' if release_candidate else 'PXE Tools local test',
-            'Label': 'PXE Tools' if release_candidate else 'PXE Tools local test',
-            'Suite': 'stable',
-            'Codename': 'stable',
-            'Architectures': ' '.join(sorted(index_architectures)),
-            'Components': 'main',
-            'Acquire-By-Hash': 'yes',
-            'Description': 'PXE Tools release candidate repository' if release_candidate else 'PXE Tools experimental local test repository',
-        }
-        options = [item for name, value in settings.items()
-                   for item in ('-o', f'APT::FTPArchive::Release::{name}={value}')]
-        release_dir = stage / 'dists/stable'
-        release = command('apt-ftparchive', *options, 'release', str(release_dir), cwd=stage)
-        if b'\nValid-Until:' in b'\n' + release or b'\nSHA256:' not in b'\n' + release:
-            raise RuntimeError('unexpected APT Release metadata')
-        if release_candidate:
-            release = f'Changelogs: {CHANGELOG_URI}\n'.encode('ascii') + release
-        # apt-ftparchive does not emit Valid-Until from its Release options.
-        expires = format_datetime(now + timedelta(days=valid_days), usegmt=True)
-        provenance_fields = ''
-        if source_commit is not None:
-            provenance_fields = (f'X-PXE-Source-Commit: {source_commit}\n'
-                                 f'X-PXE-Build-Run: {build_run_id}\n'
-                                 f'X-PXE-Package-SHA256: {approved_package_sha256}\n'
-                                 f'X-PXE-Package-Version: {versions[base_name]}\n')
-            if arm64_package is not None:
-                provenance_fields += f'X-PXE-Arm64-SHA256: {approved_arm64_sha256}\n'
-            if keyring_package is not None:
-                provenance_fields += f'X-PXE-Keyring-SHA256: {keyring_package[1]}\n'
-            if ansible_package is not None:
-                provenance_fields += (f'X-PXE-Ansible-SHA256: {approved_ansible_sha256}\n'
-                                      f'X-PXE-Ansible-Version: {versions[module_name]}\n')
-        release = (f'Valid-Until: {expires}\n' + provenance_fields).encode('ascii') + release
-        (release_dir / 'Release').write_bytes(release)
+        current_paths = set(identities)
+        previous_indexed = set()
+        cleartext = ''
+        extra_release = b''
         if previous is not None:
             def previous_path(relative: str) -> Path:
                 result = previous
@@ -392,7 +351,7 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
             if old_release.is_symlink() or not old_release.is_file():
                 raise ValueError('previous signed release is missing')
             if unsigned:
-                cleartext = verify_unsigned_previous(previous)
+                cleartext = verify_previous_snapshot(previous)
             elif previous_keyring is not None:
                 verified = Path(temporary) / 'previous-release'
                 proof = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'ci/apt-proof.py'))
@@ -409,6 +368,10 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                 cleartext = command('gpg', '--homedir', str(gnupg_home), '--batch', '--decrypt',
                                     str(old_release)).decode('utf-8')
             if channel_manifest is not None:
+                # Historical pool entries can enter the new index. Authenticate the
+                # entire predecessor inventory before admitting any of them.
+                if not unsigned and cleartext != verify_previous_snapshot(previous):
+                    raise ValueError('previous Release differs from the signed InRelease')
                 predecessor = previous_path('dists/stable/InRelease')
                 if predecessor.exists() or not unsigned:
                     if not predecessor.is_file():
@@ -418,7 +381,7 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                     if not 1 <= len(signed_bytes) <= CHANNEL_METADATA_LIMIT:
                         raise ValueError('previous InRelease size is invalid')
                     checksum = hashlib.sha256(signed_bytes).hexdigest()
-                    release = f'X-PXE-Previous-InRelease-SHA256: {checksum}\n'.encode('ascii') + release
+                    extra_release = f'X-PXE-Previous-InRelease-SHA256: {checksum}\n'.encode('ascii')
             if '\nAcquire-By-Hash: yes\n' not in '\n' + cleartext:
                 raise ValueError('previous release does not support by-hash')
             sha_section = re.search(r'(?ms)^SHA256:\s*\n((?: [^\n]+\n)+)', cleartext)
@@ -456,6 +419,7 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                     filename, digest = fields.get('Filename', ''), fields.get('SHA256', '')
                     if not re.fullmatch(rf'{PACKAGE_POOL}/pxe-tools-[0-9a-f]{{64}}\.deb', filename):
                         raise ValueError('previous index refers to an unexpected package path')
+                    previous_indexed.add(filename)
                     old_package = previous_path(filename)
                     if not old_package.is_file() or not re.fullmatch(r'[0-9a-f]{64}', digest):
                         raise ValueError('previous package is missing or has no checksum')
@@ -501,15 +465,76 @@ def build(package: Path, destination: Path, gnupg_home: Path | None, fingerprint
                         if old_name not in ('pxe-tools', 'pxe-tools-ansible', 'twt-deploy', 'twt-deploy-ansible', keyring_name):
                             raise ValueError('unexpected package in previous release pool')
                         old_arch = command('dpkg-deb', '--field', str(item), 'Architecture').decode().strip()
-                        current = current_digests.get((old_name, old_arch))
-                        if current is not None and old_version == versions[old_name] and digest != current:
+                        current_digest = current_digests.get((old_name, old_arch))
+                        if current_digest is not None and old_version == versions[old_name] and digest != current_digest:
                             raise ValueError('Debian version already has different package bytes')
                         package_versions[dest] = old_name, old_version
+                        identities[dest] = old_name, old_arch, old_version
                     if dest.exists():
                         if dest.read_bytes() != item.read_bytes():
                             raise ValueError('immutable object collision')
                     else:
                         shutil.copyfile(item, dest)
+        now = datetime.now(timezone.utc)
+        if channel_manifest is not None:
+            retention = runpy.run_path(str(Path(__file__).with_name('apt_stable_retention.py')))
+            retained, retention_fields = retention['apply_retention'](
+                stage, previous, cleartext, identities, current_paths, previous_indexed, now)
+            extra_release += retention_fields
+            package_versions = {path: identity for path, identity in package_versions.items() if path.exists()}
+        packages = command('apt-ftparchive', 'packages', 'pool', cwd=stage)
+        if previous is not None:
+            indexed = retained if channel_manifest is not None else current_paths
+            filenames = {f'Filename: {path.relative_to(stage).as_posix()}'.encode('ascii') for path in indexed}
+            stanzas = packages.rstrip(b'\n').split(b'\n\n')
+            packages = b'\n\n'.join(stanza for stanza in stanzas
+                                    if filenames.intersection(stanza.splitlines())) + b'\n\n'
+        if not packages.strip():
+            raise RuntimeError('APT package index is empty')
+        for architecture in sorted(index_architectures):
+            selected = packages
+            if arm64_package is not None:
+                architecture_fields = {b'Architecture: all', b'Architecture: ' + architecture.encode('ascii')}
+                stanzas = packages.rstrip(b'\n').split(b'\n\n')
+                selected = b'\n\n'.join(stanza for stanza in stanzas
+                                         if architecture_fields.intersection(stanza.splitlines())) + b'\n\n'
+            write_index(stage / 'dists/stable/main' / f'binary-{architecture}', selected)
+        settings = {
+            'Origin': 'PXE Tools' if release_candidate else 'PXE Tools local test',
+            'Label': 'PXE Tools' if release_candidate else 'PXE Tools local test',
+            'Suite': 'stable',
+            'Codename': 'stable',
+            'Architectures': ' '.join(sorted(index_architectures)),
+            'Components': 'main',
+            'Acquire-By-Hash': 'yes',
+            'Description': 'PXE Tools release candidate repository' if release_candidate else 'PXE Tools experimental local test repository',
+        }
+        options = [item for name, value in settings.items()
+                   for item in ('-o', f'APT::FTPArchive::Release::{name}={value}')]
+        release_dir = stage / 'dists/stable'
+        release = command('apt-ftparchive', *options, 'release', str(release_dir), cwd=stage)
+        if b'\nValid-Until:' in b'\n' + release or b'\nSHA256:' not in b'\n' + release:
+            raise RuntimeError('unexpected APT Release metadata')
+        if release_candidate:
+            release = f'Changelogs: {CHANGELOG_URI}\n'.encode('ascii') + release
+        # apt-ftparchive does not emit Valid-Until from its Release options.
+        expires = format_datetime(now + timedelta(days=valid_days), usegmt=True)
+        provenance_fields = ''
+        if source_commit is not None:
+            provenance_fields = (f'X-PXE-Source-Commit: {source_commit}\n'
+                                 f'X-PXE-Build-Run: {build_run_id}\n'
+                                 f'X-PXE-Package-SHA256: {approved_package_sha256}\n'
+                                 f'X-PXE-Package-Version: {versions[base_name]}\n')
+            if arm64_package is not None:
+                provenance_fields += f'X-PXE-Arm64-SHA256: {approved_arm64_sha256}\n'
+            if keyring_package is not None:
+                provenance_fields += f'X-PXE-Keyring-SHA256: {keyring_package[1]}\n'
+            if ansible_package is not None:
+                provenance_fields += (f'X-PXE-Ansible-SHA256: {approved_ansible_sha256}\n'
+                                      f'X-PXE-Ansible-Version: {versions[module_name]}\n')
+        release = (f'Valid-Until: {expires}\n' + provenance_fields).encode('ascii') + release
+        release = extra_release + release
+        (release_dir / 'Release').write_bytes(release)
         # Cover retained objects as well as the current APT index. The manifest
         # is embedded in signed Release and calculated from canonical paths.
         if release_candidate:

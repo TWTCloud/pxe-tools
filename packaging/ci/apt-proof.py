@@ -34,21 +34,23 @@ def verify_signature(keyring: Path, infile: Path, signing: str | None, primary: 
     trusted = [(keyring, primary, signing)]
     if previous and (keyring.parent / 'previous').is_dir():
         trusted.append(channel_keys(keyring.parent.name, keyring.parent.parent, previous=True))
-    args = ['gpgv', '--status-fd', '1']
+    args = ['gpgv', '--status-fd', '2']
     for ring, _, _ in trusted:
         args += ['--keyring', str(ring)]
     if output is not None:
-        args += ['--output', str(output)]
+        args += ['--output', '-']
     result = subprocess.run([*args, str(infile), *map(str, more)], capture_output=True)
     if result.returncode:
         raise ValueError('APT signature verification failed')
-    statuses = [line.split() for line in result.stdout.decode('utf-8').splitlines()
+    statuses = [line.split() for line in result.stderr.decode('utf-8', errors='replace').splitlines()
                 if line.startswith('[GNUPG:] ')]
     rows = [fields for fields in statuses if fields[1] == 'VALIDSIG']
     if len(rows) == 1 and not any(fields[1] in ('REVKEYSIG', 'EXPKEYSIG', 'EXPSIG') for fields in statuses):
         signer, issuer = rows[0][2].upper(), rows[0][-1].upper()
         for ring, primary, signing in trusted:
             if issuer == primary and signer != primary and signing in (None, signer):
+                if output is not None:
+                    output.write_bytes(result.stdout)
                 return ring, primary, signing
     raise ValueError('Unexpected APT signing subkey or primary')
 
