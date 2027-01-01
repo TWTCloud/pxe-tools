@@ -1402,8 +1402,9 @@ mod tests {
         let root = TestRoot::new();
         for (distro, version, arch, upstream_arch, ram_stage2, detached_rootfs) in [
             ("rocky", "10", "amd64", "x86_64", true, false),
+            ("rocky", "10", "arm64", "aarch64", true, false),
             ("rocky", "9", "amd64", "x86_64", false, false),
-            ("rocky", "10", "arm64", "aarch64", false, false),
+            ("rocky", "9", "arm64", "aarch64", false, false),
             ("almalinux", "8", "amd64", "x86_64", true, true),
             ("almalinux", "8", "arm64", "aarch64", false, false),
             ("almalinux", "9", "amd64", "x86_64", false, false),
