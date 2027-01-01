@@ -3,6 +3,7 @@
 """Prepare, sign and recover a Stable channel promotion."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -176,6 +177,37 @@ def stable_args(work, destination):
     ]
 
 
+def verify_retired_packages(previous, candidate):
+    pool = Path(channel.pool_path('stable', '0' * 64)).parent
+    kept = {path.name for path in (candidate / pool).glob('*.deb')}
+    retired = sorted(path for path in (previous / pool).glob('*.deb') if path.name not in kept)
+
+    def verify(path):
+        values = channel.command('dpkg-deb', '--show', '--showformat=${Package} ${Version} ${Architecture}', path)
+        name, version, architecture = values.decode('ascii').split()
+        tag = promotion.release_tag(version)
+        if name not in channel.KEYRING_NAMES.values() or architecture not in ('amd64', 'arm64', 'all'):
+            raise ValueError(f'Stable package retirement has an unexpected identity: {name} {architecture}')
+        asset = f'{name}_{tag[1:]}_{architecture}.deb'
+        size = path.stat().st_size
+        with tempfile.TemporaryDirectory(prefix='twt-release-package-') as temporary:
+            copy = Path(temporary) / asset
+            result = subprocess.run(['curl', '--disable', '--proto', '=https', '--proto-redir', '=https',
+                                     '--fail', '--silent', '--location', '--retry', '2', '--max-time', '90',
+                                     '--max-filesize', str(size), '--output', copy,
+                                     f'https://github.com/{channel.REPOSITORY}/releases/download/{tag}/{asset}'],
+                                    check=False)
+            if (result.returncode or copy.stat().st_size != size
+                    or channel.file_hash(copy) != path.stem.removeprefix('pxe-tools-')):
+                return asset
+        return None
+
+    with ThreadPoolExecutor(max_workers=8) as downloads:
+        missing = [asset for asset in downloads.map(verify, retired) if asset is not None]
+    if missing:
+        raise ValueError(f'Stable retirement blocked by missing or different GitHub packages: {", ".join(missing)}')
+
+
 def sign(work, previous, destination, *, unsigned=False):
     args = stable_args(work, destination)
     if previous is not None:
@@ -185,6 +217,8 @@ def sign(work, previous, destination, *, unsigned=False):
     else:
         runner = ['python3', publication.NATIVE / 'ci-sign-apt-candidate.py']
     subprocess.run([*runner, *args], check=True)
+    if previous is not None and not unsigned:
+        verify_retired_packages(previous, destination)
 
 
 def archive(snapshot, previous):

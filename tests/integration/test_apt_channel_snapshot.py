@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Exercise APT snapshot retention and suite isolation with synthetic packages."""
 
+import hashlib
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -74,6 +76,46 @@ def stable_arguments(manifest, test_root, manifest_path):
         '--approved-arm64-sha256', assets['arm64']['sha256'],
         '--approved-ansible-sha256', assets['all']['sha256'], '--channel-manifest', manifest_path,
     )
+
+
+class StableArchiveCleanup(unittest.TestCase):
+    def setUp(self):
+        self.cleanup = runpy.run_path(str(NATIVE.parent / 'ci/prune-stable-archives.py'))
+        self.assets = [self.asset(f'snapshot-{run}-1.tar.gz', run) for run in (12, 9, 8, 11, 7, 10)]
+        self.assets += [
+            self.asset(f'test-snapshot-13-1-initial-{"b" * 64}-build-13.tar.gz', 13),
+            self.asset('aborted-snapshot-14-1.tar.gz', 14),
+        ]
+
+    @staticmethod
+    def asset(name, identifier):
+        return {'name': name, 'id': identifier, 'size': 100, 'state': 'uploaded',
+                'created_at': '2027-01-01T00:00:00Z', 'digest': f'sha256:{"a" * 64}'}
+
+    def test_only_old_stable_archives_can_be_retired(self):
+        kept, retired = self.cleanup['plan'](self.assets)
+        self.assertEqual([item['id'] for item in kept], [12, 11, 10, 9, 8])
+        self.assertEqual([item['id'] for item in retired], [7])
+
+    def test_refuses_ambiguous_inventory_and_changed_release(self):
+        with self.assertRaisesRegex(ValueError, 'inconnu'):
+            self.cleanup['plan']([*self.assets, self.asset('other.tar.gz', 15)])
+        with self.assertRaisesRegex(ValueError, 'ambiguës'):
+            self.cleanup['plan']([*self.assets, self.assets[0]])
+        with (patch.object(publication, 'snapshot_tag', return_value='apt-snapshots'),
+              patch.object(publication, 'archive_assets', return_value=self.assets[:-1]),
+              patch.object(subprocess, 'run') as command):
+            with self.assertRaisesRegex(ValueError, 'a changé'):
+                self.cleanup['remove_assets']('apt-snapshots', self.assets, [self.assets[4]], b'served')
+        command.assert_not_called()
+
+    def test_delete_requires_interactive_confirmation(self):
+        with (patch.object(sys, 'argv', ['prune-stable-archives.py', '--delete']),
+              patch.object(sys.stdin, 'isatty', return_value=False),
+              patch.object(publication, 'archive_assets') as inventory):
+            with self.assertRaisesRegex(ValueError, 'terminal interactif'):
+                self.cleanup['main']()
+        inventory.assert_not_called()
 
 
 class TestSnapshot(unittest.TestCase):
@@ -200,6 +242,88 @@ class TestSnapshot(unittest.TestCase):
                 '--unsigned', *stable, '--channel-changelogs', notes)
         self.assertFalse(rejected.exists())
 
+    def test_retirement_requires_identical_bytes_in_the_versioned_github_release(self):
+        previous, candidate = self.root / 'before', self.root / 'after'
+        data = b'fixture Stable package'
+        package = previous / channel.pool_path('stable', hashlib.sha256(data).hexdigest())
+        package.parent.mkdir(parents=True)
+        package.write_bytes(data)
+        candidate.mkdir()
+
+        def metadata(*args):
+            if args[0] == 'dpkg-deb':
+                return b'pxe-tools 0.1.0~beta7 amd64'
+            return subprocess.check_output(args)
+
+        def download(args, **kwargs):
+            if args[0] != 'curl':
+                return original_run(args, **kwargs)
+            self.assertTrue(args[-1].endswith('/v0.1.0-beta7/pxe-tools_0.1.0-beta7_amd64.deb'))
+            Path(args[args.index('--output') + 1]).write_bytes(response)
+            return subprocess.CompletedProcess(args, 0)
+
+        original_run = subprocess.run
+        with patch.object(channel, 'command', side_effect=metadata), patch.object(subprocess, 'run', side_effect=download):
+            response = data
+            stable_channel.verify_retired_packages(previous, candidate)
+            response = bytes(len(data))
+            with self.assertRaisesRegex(ValueError, 'missing or different GitHub packages'):
+                stable_channel.verify_retired_packages(previous, candidate)
+
+    def test_stable_retention_ranks_versions_and_drains_expired_by_hash_indexes(self):
+        previous = None
+        first = None
+        for number in (7, 8, 9, 10, 11, 12):
+            version = f'0.1.0~beta{number}'
+            test, manifest, proof = self.candidate(number, version)
+            amd64, stable = stable_arguments(manifest, test, proof)
+            output = self.root / f'stable-{number}'
+            args = ('--previous', previous) if previous else ()
+            run('python3', NATIVE / 'build-apt-release-candidate.py', amd64, output,
+                '--unsigned', *stable, '--channel-changelogs', self.root / 'notes', *args)
+            # Expire the unsigned fixture before simulating the next publication.
+            release = output / 'dists/stable/Release'
+            lines = release.read_text().splitlines()
+            release.write_text('\n'.join('Valid-Until: Sat, 01 Jan 2000 00:00:00 GMT'
+                                         if line.startswith('Valid-Until: ') else line for line in lines) + '\n')
+            if first is None:
+                first = output
+            previous = output
+
+        index = Path('dists/stable/main/binary-amd64/Packages')
+        oldest_hash = snapshot.static.digest(first / index, 'sha512')
+        by_hash = index.parent / 'by-hash/SHA512' / oldest_hash
+        for architecture in ('amd64', 'arm64'):
+            data = (output / f'dists/stable/main/binary-{architecture}/Packages').read_bytes()
+            stanzas = list(channel.PROOF['package_stanzas'](data))
+            self.assertEqual(len(stanzas), 10)
+            self.assertEqual({row['Version'] for row in stanzas}, {f'0.1.0~beta{i}' for i in range(8, 13)})
+        self.assertEqual(len(list((output / 'pool').rglob('*.deb'))), 15)
+        self.assertFalse((output / by_hash).exists())
+        snapshot.static.validate_release(output, snapshot.static.inventory(output, 'stable'),
+                                         'stable', allow_expired=True)
+
+    def test_stable_retention_preserves_packages_and_by_hash_for_active_indexes(self):
+        previous = None
+        for number in range(7, 13):
+            test, manifest, proof = self.candidate(number, f'0.1.0~beta{number}')
+            amd64, stable = stable_arguments(manifest, test, proof)
+            output = self.root / f'active-stable-{number}'
+            args = ('--previous', previous) if previous else ()
+            run('python3', NATIVE / 'build-apt-release-candidate.py', amd64, output,
+                '--unsigned', *stable, '--channel-changelogs', self.root / 'notes', *args)
+            if previous is None:
+                oldest = manifest['packages']['amd64']['sha256']
+            previous = output
+
+        index = Path('dists/stable/main/binary-amd64/Packages')
+        previous_index = self.root / 'active-stable-11' / index
+        digest = snapshot.static.digest(previous_index, 'sha512')
+        immutable = output / index.parent / 'by-hash/SHA512' / digest
+        self.assertEqual(immutable.read_bytes(), previous_index.read_bytes())
+        self.assertTrue((output / channel.pool_path('stable', oldest)).is_file())
+        self.assertNotIn(b'Version: 0.1.0~beta7\n', (output / index).read_bytes())
+
     @unittest.skipUnless(os.getenv('PXE_APT_DRY_BUILD') and os.getenv('PXE_APT_DRY_ASSETS'),
                          'requires the PR build bundle and Worker output')
     def test_stage_the_exact_pr_build_as_unsigned_worker_assets(self):
@@ -307,7 +431,7 @@ class TestSnapshot(unittest.TestCase):
         native.mkdir()
         ci.mkdir()
         for name in ('ci-sign-apt-candidate.py', 'build-apt-release-candidate.py', 'build-local-apt-repository.py',
-                     'apt-test-snapshot.py', 'prepare-static-apt.py', 'build-archive-keyring.py'):
+                     'apt-test-snapshot.py', 'prepare-static-apt.py', 'build-archive-keyring.py', 'apt_stable_retention.py'):
             shutil.copyfile(NATIVE / name, native / name)
         for name in ('apt-proof.py', 'apt_channel.py', 'apt-exchange-version.txt'):
             shutil.copyfile(NATIVE.parent / 'ci' / name, ci / name)
@@ -454,7 +578,7 @@ class TestSnapshot(unittest.TestCase):
                     self.assertIn(f'X-PXE-Previous-InRelease-SHA256: {channel.file_hash(current / "dists/stable/InRelease")}\n',
                                   (renewed / 'dists/stable/Release').read_text())
                     kept = {path: data for path, data in files(current).items()
-                            if path.name not in snapshot.static.RELEASE_FILES}
+                            if path.name not in snapshot.static.RELEASE_FILES | {'stable-package-grace.json'}}
                     self.assertEqual({path: (renewed / path).read_bytes() for path in kept}, kept)
 
         package = self.root / 'keyring.deb'

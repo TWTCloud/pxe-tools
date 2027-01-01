@@ -217,8 +217,62 @@ l'interface et PXE sur les VM isolées avant annonce. La limite de 25 MiB
 s'applique aussi à chaque futur paquet, et le nombre d'assets conservés est
 limité par l'offre Cloudflare.
 
+### Conservation du dépôt Stable et des archives
+
+La promotion Stable et son renouvellement signent les cinq versions Debian les
+plus récentes de chaque couple paquet et architecture. Un paquet `all` figure
+dans chacun des index qui le servent. Les paquets de transition
+`pxe-tools` et `pxe-tools-ansible` accompagnent le nouveau nom et restent
+installables depuis les deux architectures. Le tri est celui de `dpkg`. La
+valeur commune pour les versions et les archives est dans
+`packaging/native/apt_stable_retention.py`.
+
+Une version qui sort des index peut rester temporairement téléchargeable par
+son URL immuable. Le premier instantané réduit conserve les fichiers
+historiques jusqu'au `Valid-Until` de son prédécesseur, car les anciens
+objets `by-hash` ne portent pas leur date d'expiration. Ensuite, le fichier
+`stable-package-grace.json`, couvert par la signature de `Release`, permet
+de conserver les paquets des index précédents pendant leur validité. Les
+objets SHA-256 et SHA-512 restent servis tant que tous les paquets qu'ils
+référencent sont disponibles. La publication suivante qui constate
+l'expiration retire les paquets hors fenêtre et les objets qui les
+référencent. Un client qui utilise encore une liste expirée doit relancer
+`apt update`. La signature contrôle aussi le téléchargement du paquet
+hors fenêtre dans sa version GitHub avant de permettre son retrait du Worker.
+Un fichier absent ou différent bloque la publication. Restaurer l'offre du
+paquet exact avant le prochain renouvellement, en vérifiant le SHA-256 signé.
+
+Pour installer une version encore indexée, demander sa version exacte aux
+paquets concernés. Hors fenêtre, télécharger les `.deb` de la version
+GitHub correspondante, vérifier les SHA-256 de l'index signé conservé et
+installer ensemble les paquets compatibles. Un retour binaire ne restaure
+ni les données, ni le schéma de la base. Les versions GitHub, leurs tags,
+les offres des sources et les notices dans le dépôt restent nécessaires.
+L'installateur public choisit la version candidate courante. Sur ARM64,
+utiliser directement APT.
+
+Les archives sont des instantanés complets. La reprise courante exige le
+dernier instantané Stable et sa concordance exacte avec le `InRelease`
+public. Une archive historique permet une restauration isolée. Sa remise
+en production exige une signature et un plan de restauration de la
+publication et des données, avec une date de validité nouvelle au besoin.
+Plusieurs des cinq dernières archives peuvent contenir la même version
+suite aux renouvellements. Conserver hors de GitHub une copie vérifiée
+de tout instantané supplémentaire dont la restauration reste nécessaire.
+
+Depuis la racine du dépôt, lancer manuellement
+`python3 packaging/ci/prune-stable-archives.py`. Le script inventorie tous
+les assets, vérifie l'archive que lira la prochaine publication et affiche
+les cinq archives Stable retenues, les dates, les volumes et les retraits
+proposés. Préparer l'archive de restauration hors ligne, terminer la
+publication ou le renouvellement en cours, puis refaire l'inventaire.
+L'option `--delete` exige la phrase affichée, saisie dans un vrai terminal.
+Le script vérifie de nouveau le dépôt public et la liste des assets avant
+chaque retrait. Le ménage est une opération manuelle.
+
 La release GitHub accepte au maximum 1 000 assets et chaque snapshot est limité
-à 1 Gio (archive et contenu extrait) par le vérificateur. Le workflow bloque
+à 1 900 Mio sur Stable et à 1 Gio sur Test, pour l’archive et le contenu
+extrait. Le workflow bloque
 à 950 assets. Avant ce seuil, créer une nouvelle release publique nommée
 `apt-snapshots-<identifiant>`. Copier le dernier asset Stable **exact** et,
 si Test a été publié, son dernier asset `test-snapshot-*` **exact**. Vérifier
