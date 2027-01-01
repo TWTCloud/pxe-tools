@@ -24,7 +24,7 @@ pub(crate) fn media(version: &str, arch: &str) -> Option<Media> {
     let iso = format!("https://yum.oracle.com/ISOS/OracleLinux/OL{major}/u{update}/{upstream}/{release}-{upstream}");
     let kernel = if arch == "arm64" { "boot-uek" } else { "boot" };
     let path = format!("{PREFIX}{version}/{arch}");
-    let split_repositories = version == "10.3" && arch == "amd64";
+    let split_repositories = arch == "amd64" && matches!(version, "9.9" | "10.3");
     Some(Media {
         dvd: format!("{iso}-dvd.iso"),
         boot: format!("{iso}-{kernel}.iso"),

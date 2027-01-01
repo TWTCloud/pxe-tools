@@ -283,6 +283,14 @@ class Settings(unittest.TestCase):
              ('debian', '10', '10.13.0', 'amd64', 'downloaded', 0), ('debian', '..', '..', 'amd64', 'downloaded', 1)])
         self.assertEqual(list(iso_share.images(self.db)), [DEBIAN, UBUNTU])
 
+    def test_only_completed_imports_are_offered(self):
+        self.db.executemany('INSERT INTO init_jobs(id,job_type,status) VALUES(?,?,?)',
+                            [(1, iso_share.IMPORT_JOB, 'success'), (2, iso_share.IMPORT_JOB, 'failed'),
+                             (3, iso_share.IMPORT_JOB, 'running')])
+        self.db.executemany('INSERT INTO settings(key,value) VALUES(?,?)',
+                            [(f'{iso_share.IMAGE_KEY}{i}', '{"name":"alpine.iso"}') for i in range(1, 4)])
+        self.assertEqual(list(iso_share.images(self.db)), [('iso', '1', 'alpine')])
+
     def test_mount_points_are_decoded(self):
         text = ('22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n'
                 '40 22 0:35 / /mnt/images\\040iso rw,relatime shared:9 master:2 - nfs4 192.0.2.5:/iso rw\n')

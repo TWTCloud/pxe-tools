@@ -104,8 +104,11 @@ test("avec Docker, la page donne l’image et la commande", async ({ accepte }) 
   await expect(accepte.getByRole("button", { name: "Mettre à jour" })).toHaveCount(0);
 });
 
-test("tout se fait au clavier", async ({ accepte }) => {
-  await repondre(accepte, PROPOSEE);
+test("la mise à jour se lance au clavier avec la version proposée", async ({ accepte }) => {
+  const demandes = await repondre(accepte, PROPOSEE, { ...PROPOSEE, state: "installing", step: "download", progress: 42 });
   await ouvrirEntree(accepte, "/init/update", DISPONIBLE);
   await parcourirAuClavier(accepte, ["Plus tard", "Mettre à jour"]);
+  await accepte.keyboard.press("Enter");
+  await expect(titre(accepte)).toHaveText("Installation de TWT Deploy 0.1.0~beta.50-1");
+  expect(demandes).toEqual([{ install: PROPOSEE.candidate }]);
 });

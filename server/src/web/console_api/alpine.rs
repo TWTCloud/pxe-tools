@@ -142,16 +142,19 @@ fn state(db: &Connection, account: &Account, root: &Path) -> Result<Reply, Error
         .iter()
         .filter(|name| alpine::servable(name) && *name != alpine::version())
         .collect();
+    let task = job.as_ref().filter(|_| active || failed);
     Ok(json_reply(
         StatusCode::OK,
         json!({
             "name": NAME,
             "version": alpine::version(),
             "previous_versions": previous,
+            "stored": !stored.is_empty(),
             "state": state,
             "progress": job.as_ref().filter(|_| state == "preparing").map(|job| job.progress.clamp(0, 100)),
             "message": message,
-            "job": job.as_ref().filter(|_| active || failed).map(|job| job.id.to_string()),
+            "job": task.map(|job| job.id.to_string()),
+            "operation": task.map(|job| if job.removal { "remove" } else { "prepare" }),
             "size_bytes": alpine::size(&alpine::versions(root)),
             "actions": { "download": action(downloading), "delete": action(retained) },
         }),

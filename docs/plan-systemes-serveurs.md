@@ -82,6 +82,13 @@ démarrage, les deux architectures quand l'éditeur les publie, et la ligne du R
   et AppStream du DVD. Sur Hyper-V, le garde a retrouvé la cible par WWID après permutation des
   deux disques. TWT Deploy a reçu le premier démarrage, SSH a confirmé le noyau UEK et le disque
   témoin est resté vierge, avec la même empreinte avant et après. [Correctif média](https://github.com/TWTCloud/twt-deploy/pull/567) · [Garde Kickstart](https://github.com/TWTCloud/twt-deploy/pull/568) · [Dépôts](https://github.com/TWTCloud/twt-deploy/pull/569)
+  Oracle Linux 9.9 AMD64 utilise aussi BaseOS et AppStream. Dracut copie le stage2 en RAM et démarre
+  avec OverlayFS. Le garde vérifie le fichier racine détaché dans son squashfs remonté en lecture seule.
+  Sur Hyper-V Gen2, Secure Boot désactivé, la copie du stage2 était tronquée avec 6 Gio. Avec 8 Gio,
+  Anaconda a terminé l’installation après permutation des deux disques. Le premier démarrage a été
+  reçu et SSH a confirmé Oracle Linux Server 9.9 avec le noyau UEK, la racine XFS et l’ESP sur le disque
+  choisi par WWID. La lecture hors ligne a confirmé trois partitions GPT sur la cible et aucune
+  partition sur le témoin, avec la même empreinte du VHDX témoin avant et après. [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547)
 - **XCP-ng** : [fichier de réponses XML](https://docs.xcp-ng.org/appendix/answerfile), démarrage de Xen avant Linux.
   Vérifier le démarrage UEFI par GRUB et ce que Secure Boot permet, avant de promettre l'un ou l'autre.
   Sur Hyper-V Gen2 avec Secure Boot désactivé et les extensions de virtualisation exposées, Xen

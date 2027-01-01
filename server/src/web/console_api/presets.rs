@@ -202,7 +202,7 @@ fn refused(refusal: Refusal) -> Reply {
     if !message.ends_with(['.', '?', '!']) {
         message.push('.');
     }
-    let field = Some(refusal.field).filter(|field| !field.is_empty());
+    let field = Some(refusal.field.as_ref()).filter(|field| !field.is_empty());
     error(refusal.status, refusal.code, &message, field)
 }
 

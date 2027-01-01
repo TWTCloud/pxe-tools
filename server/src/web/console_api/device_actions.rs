@@ -222,7 +222,7 @@ pub(super) fn refused(refusal: &Refusal) -> Reply {
         refusal.status,
         refusal.code,
         refusal.message.trim_end(),
-        Some(refusal.field).filter(|field| !field.is_empty()),
+        Some(refusal.field.as_ref()).filter(|field| !field.is_empty()),
     )
 }
 
@@ -415,9 +415,9 @@ fn start_test(
     };
     let outcome = diagnostics::start(&mut open(path)?, id, &request, username)?;
     // La page n’a pas de champ à désigner pour l’ensemble des disques.
-    Ok(outcome.map_err(|refusal| match (refusal.status, refusal.field) {
+    Ok(outcome.map_err(|refusal| match (refusal.status, refusal.field.as_ref()) {
         (StatusCode::UNPROCESSABLE_ENTITY, "") => Refusal {
-            field: "disks",
+            field: "disks".into(),
             ..refusal
         },
         _ => refusal,

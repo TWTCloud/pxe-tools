@@ -4,8 +4,8 @@ Inventaire du 22 décembre 2026, établi en lisant `server/src/web/` et la maque
 bascule ([`PLAN.md`](PLAN.md), B2) attend que chaque ligne soit reprise, ou abandonnée avec accord.
 
 Une ligne est cochée quand elle est **dessinée (M2) et codée**, vérifiée le 25 décembre 2026 en lisant les écrans
-de `console/src/` face à l'ancienne page et à l'API. L'essai sur une vraie machine se compte à part : aucune ligne
-n'a été rejouée, voir « À rejouer avant la bascule ». Entre parenthèses : fichier de l'ancienne console sous
+de `console/src/` face à l'ancienne page et à l'API. Les essais navigateur et sur machine réelle sont suivis
+ci-dessous. Entre parenthèses figure le fichier de l'ancienne console sous
 `server/src/web/`, puis droit requis. Une ligne non cochée dit ce qui lui manque. Le titre de chaque partie donne sa
 tranche du plan.
 
@@ -187,9 +187,37 @@ Administrateur sauf mention.
 
 À ne pas retirer malgré les apparences : `/api/init-retry-job` et la réponse JSON de l'installation groupée.
 
+## Vérifications B1 de la console
+
+| Parcours | Essai dans les navigateurs | Recette sur machine réelle |
+|---|---|---|
+| Navigation au clavier et droits | [Menu, focus et recherche](../../../console/e2e/coquille.e2e.ts), [compte en lecture seule et refus 403](../../../console/e2e/comptes.e2e.ts) | [Connexion et droits hérités d’un groupe Keycloak](#droits-hérités-dun-annuaire), révocation dans la même session. |
+| Premier démarrage et DHCP | [Choix des trois modes et envoi du formulaire au clavier](../../../console/e2e/entree-reseau.e2e.ts), avec des prises simulées pour les trois choix | Sur un réseau de recette isolé, vérifier le bail, l’annonce d’amorçage et le démarrage du client pour chaque mode. En proxy, le DHCP du banc donne le bail et TWT Deploy annonce le démarrage. En externe, le DHCP du banc fournit aussi le serveur et le fichier de démarrage. En mode serveur, TWT Deploy fournit le bail et l’annonce sur une prise à adresse fixe. |
+| Mise à jour APT avant de créer le compte | [Envoi de la version proposée, coupure, reprise et nouveau code](../../../console/e2e/entree-mise-a-jour.e2e.ts), avec réponses de mise à jour simulées | Debian 13.8 AMD64, Hyper-V Gen2. L’API de l’assistant a installé depuis le dépôt APT signé la version Test `0.1.0~beta75+git.498.93a03c157312` de `twt-deploy` et du paquet de transition `pxe-tools`, à partir de Stable `0.1.0~beta73`. Le service a repris et l’assistant a annoncé la version installée en redemandant le code. |
+| Changement de port de la console | [Essai depuis Réglages, confirmation au clavier et fermeture de l’ancien port](../../../console/e2e/nouveau-port.e2e.ts), avec les deux écoutes HTTPS du vrai serveur | Depuis un autre poste, vérifier que le pare-feu bloque le port d’essai et que l’ancien répond après annulation. Autoriser ensuite le nouveau port, recommencer l’essai et confirmer depuis ce port. Vérifier la fermeture de l’ancien port et la persistance du nouveau après redémarrage du service. |
+
+Sur un paquet natif de recette, définir `PXE_TOOLS_CONSOLE_APP=1` dans l’environnement de
+`pxe-tools-pxe-http.service` et redémarrer ce service. Ouvrir `/init/code` avant la configuration, puis
+`/app/#/reglages/acces` pour le port. Le [plan du premier démarrage](PLAN-PREMIER-DEMARRAGE.md) détaille les étapes.
+
+### Droits hérités d’un annuaire
+
+Le 31 décembre 2026, Chrome sur le Mac mini ARM64 a utilisé la console React
+et le binaire du DEB `0.1.0~beta75+git.515.8b36bc24f661`, extraits dans un
+conteneur Debian 13 ARM64. Le vrai Keycloak 26.8.3 de recette a authentifié un
+compte inconnu de TWT Deploy, qui a reçu un code de liaison. Depuis React, le
+compte de secours a lié l’identité et accordé au groupe le seul droit de
+consulter l’inventaire. Le compte lié accède à l’inventaire (`200`). Les API
+de création d’appareil et de consultation de la bibliothèque des systèmes
+répondent `403`. Après retrait du droit dans React,
+la même session reçoit `403` pour l’inventaire. La console affiche le refus et
+retire « Appareils » du menu.
+[DEB de la recette](https://github.com/TWTCloud/twt-deploy/actions/runs/53003181482/artifacts/18346700537) ·
+[Test d’intégration de Keycloak](../../../tests/integration/test_oidc_keycloak.py)
+
 ## À rejouer avant la bascule
 
-Rien n'a été essayé sur une vraie machine. ARM64 : Mac mini ; AMD64 : Hyper-V. Jamais d'émulation.
+Les essais ARM64 se font sur le Mac mini, les essais AMD64 sur Hyper-V, sans émulation.
 
 - Actions d'un appareil : redémarrage, arrêt, inventaire, récupération, réservation DHCP retirée.
 - Disques : test en lecture, test en écriture sur plusieurs disques, réparation d'un disque noté D, effacement.
@@ -199,6 +227,6 @@ Rien n'a été essayé sur une vraie machine. ARM64 : Mac mini ; AMD64 : Hyper-V
 
 ## Non vérifié
 
-Les droits sont déduits du code, pas essayés. Les messages de validation n'ont pas été comparés un à un.
-L'usage des routes abandonnées et la présence de données héritées sur une vraie installation sont
-inconnus.
+La comparaison de toutes les captures avec la maquette et la relecture de chaque message de validation
+restent à terminer. L'usage des routes abandonnées et la présence de données héritées sur une vraie
+installation restent à vérifier.

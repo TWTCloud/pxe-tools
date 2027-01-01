@@ -68,17 +68,25 @@ def dhcp_datagram(frame):
     return frame[start + UDP.size:start + length], socket.inet_ntoa(ip[-2])
 
 
-def negotiate(args):
+def interface_mac(name):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
-        interface = struct.pack('16s24x', args.interface.encode())
+        interface = struct.pack('16s24x', name.encode())
         # SIOCGIFHWADDR uses the current network namespace.
-        mac = fcntl.ioctl(control.fileno(), 0x8927, interface)[18:24]
+        return fcntl.ioctl(control.fileno(), 0x8927, interface)[18:24]
+
+
+def pxe_options(arch):
+    vendor = f'PXEClient:Arch:{arch:05d}:UNDI:003016'.encode('ascii')
+    return option(60, vendor) + option(93, struct.pack('!H', arch))
+
+
+def negotiate(args):
+    mac = interface_mac(args.interface)
     xid = secrets.randbits(32)
     header = BOOTP.pack(1, 1, len(mac), 0, xid, 0, 0x8000, ZERO, ZERO, ZERO, ZERO, mac, b'', b'')
     common = option(61, bytes((args.client_id,)) + mac) + option(55, bytes((1, 3, 6, 66, 67)))
     if args.arch is not None:
-        common += option(60, f'PXEClient:Arch:{args.arch:05d}:UNDI:003016'.encode('ascii'))
-        common += option(93, struct.pack('!H', args.arch))
+        common += pxe_options(args.arch)
     # Firmware can receive the offer before Linux has installed an IPv4
     # address and its broadcast route on this interface.
     with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(IP_PROTOCOL)) as client:
@@ -136,6 +144,45 @@ def negotiate(args):
         print(offered)
 
 
+def probe_proxy(args):
+    mac = interface_mac(args.interface)
+    lease = ipaddress.IPv4Interface(args.lease)
+    proxy = ipaddress.IPv4Address(args.proxy)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, args.interface.encode() + b'\x00')
+        client.bind(('', 68))
+
+        def exchange(request, response, destination, address=ZERO, flags=0):
+            xid = secrets.randbits(32)
+            header = BOOTP.pack(1, 1, len(mac), 0, xid, 0, flags, address, ZERO, ZERO, ZERO, mac, b'', b'')
+            packet = header + COOKIE + option(53, bytes((request,))) + pxe_options(args.arch) + b'\xff'
+            client.sendto(packet.ljust(300, b'\x00'), destination)
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                client.settimeout(max(0.01, deadline - time.monotonic()))
+                try:
+                    data, (host, _) = client.recvfrom(4096)
+                except TimeoutError:
+                    break
+                if host != str(proxy) or len(data) < BOOTP.size + len(COOKIE):
+                    continue
+                bootp = BOOTP.unpack_from(data)
+                if bootp[0] == 2 and bootp[4] == xid:
+                    options = reply_options(data)
+                    assert options.get(53) == bytes((response,)), options
+                    assert bootp[8] == ZERO, 'ProxyDHCP offered a lease'
+                    assert bootp[9] == proxy.packed, bootp
+                    return bootp
+            raise RuntimeError(f'No ProxyDHCP reply from {proxy} on UDP {destination[1]}')
+
+        exchange(1, 2, (str(lease.network.broadcast_address), 67), flags=0x8000)
+        reply = exchange(3, 5, (str(proxy), 4011), address=lease.ip.packed)
+        filename = reply[-1].split(b'\x00', 1)[0].decode('ascii')
+        assert filename == args.bootfile, filename
+        print(filename)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('interface')
@@ -148,4 +195,12 @@ if __name__ == '__main__':
     parser.add_argument('--client-id', type=int, default=1)
     parser.add_argument('--bootfile', default='')
     parser.add_argument('--no-offer', action='store_true')
-    negotiate(parser.parse_args())
+    parser.add_argument('--proxy', help='Probe PXE boot parameters from this DHCP proxy')
+    parser.add_argument('--lease', help='Installed IPv4 address and prefix from the independent DHCP server')
+    args = parser.parse_args()
+    if args.proxy:
+        if not (args.lease and args.arch is not None and args.bootfile):
+            parser.error('--proxy requires --lease, --arch and --bootfile')
+        probe_proxy(args)
+    else:
+        negotiate(args)

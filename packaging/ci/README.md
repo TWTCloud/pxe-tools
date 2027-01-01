@@ -192,9 +192,11 @@ la validité de l’index Stable et la disponibilité de son archive.
 Test a son propre pool et ses propres notes. Il indexe les huit versions
 les plus récentes d’après l’ordre des commits sur `main`. Les plafonds sont
 de 25 Mio par fichier et de 1 Gio par snapshot.
-Le Worker assemblé est limité à 20 000 fichiers. La publication conserve
-les trois archives Test récentes sous `test-snapshot-*` après vérification
-du déploiement. [Limites Cloudflare](https://developers.cloudflare.com/workers/platform/limits/)
+Le Worker assemblé est limité à 20 000 fichiers. La publication conserve les
+archives signées sous `test-snapshot-*`. Le dépôt d’un nouvel instantané
+s’arrête si la release technique atteint 950 fichiers. Prévoir une décision
+de conservation avant d’atteindre ce seuil.
+[Limites Cloudflare](https://developers.cloudflare.com/workers/platform/limits/)
 
 Au renouvellement, la CI rapproche le snapshot signé de l’`InRelease`
 public et conserve les paquets et les index immuables by-hash SHA256 et

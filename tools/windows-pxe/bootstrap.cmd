@@ -6,10 +6,11 @@ set "script=%SystemRoot%\System32\pxe-install.cmd"
 wpeinit.exe
 wpeutil.exe WaitForNetwork
 set "PXE_NETWORK=ready"
-"%helper%" fetch "@SCRIPT_URL@" "%script%" || goto :failed
+"%helper%" fetch-script "@SCRIPT_URL@" "@PUBLIC_KEY@" "@NONCE@" "%script%" || goto :failed
 "%script%"
 
 :failed
-echo Echec PXE Tools : le serveur n'a pas remis le script d'installation.
-echo Verifiez dans la console que l'installation est toujours programmee.
+echo Echec PXE Tools : impossible de recevoir ou de verifier le script d'installation.
+echo Relancez le demarrage depuis la console PXE Tools.
+"%helper%" report "@FAILURE_URL@"
 exit /b 1

@@ -366,6 +366,10 @@ impl Profile {
         })
     }
 
+    fn requests_signed_efi_packages(&self) -> bool {
+        matches!(self.distro.as_str(), "bookworm" | "trixie")
+    }
+
     fn render(
         &self,
         mac: &str,
@@ -374,7 +378,7 @@ impl Profile {
         action: Option<&(i64, String)>,
     ) -> String {
         let mut early = Vec::new();
-        if self.distro == "trixie" {
+        if self.requests_signed_efi_packages() {
             early.push(r#"if [ -d /sys/firmware/efi ]; then case "$(uname -m)" in x86_64) pxe_signed=grub-efi-amd64-signed ;; aarch64) pxe_signed=grub-efi-arm64-signed ;; *) pxe_signed= ;; esac; if [ -n "$pxe_signed" ]; then pxe_pkgs="$(debconf-get pkgsel/include)" || exit 1; debconf-set pkgsel/include "$pxe_pkgs $pxe_signed shim-signed" || exit 1; fi; fi"#.into());
         }
         let mut late = Vec::new();
@@ -452,7 +456,7 @@ impl Profile {
             late.push("kill $(cat /tmp/pxe-dilog.pid 2>/dev/null) 2>/dev/null || true".into());
             late.push("ssh_fingerprint='' ; if [ -r /target/etc/ssh/ssh_host_ed25519_key.pub ]; then ssh_fingerprint=$(in-target --pass-stdout /usr/bin/ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}'); fi".into());
             late.push(format!(
-                "http_status=$(in-target --pass-stdout /usr/bin/curl -fsS --connect-timeout 5 --max-time 15 --retry 3 --retry-connrefused --output /dev/null --write-out '%{{http_code}}' --data 'first_boot=1' --data-urlencode \"ssh_host_fingerprint=$ssh_fingerprint\" -H 'Authorization: Bearer {token}' '{base_url}/api/install-end?mac={mac}&status=success') || exit 1 ; [ \"$http_status\" = 200 ] || exit 1"
+                "http_status=$(in-target --pass-stdout /usr/bin/curl -fsS --noproxy '*' --connect-timeout 5 --max-time 15 --retry 3 --retry-connrefused --output /dev/null --write-out '%{{http_code}}' --data 'first_boot=1' --data-urlencode \"ssh_host_fingerprint=$ssh_fingerprint\" -H 'Authorization: Bearer {token}' '{base_url}/api/install-end?mac={mac}&status=success') || exit 1 ; [ \"$http_status\" = 200 ] || exit 1"
             ));
         }
         let mut early = commands("preseed/early_command", &early);
@@ -653,7 +657,7 @@ impl Profile {
         }
         let mut seen = HashSet::new();
         include.retain(|package| seen.insert(package.clone()));
-        if !include.is_empty() || self.distro == "trixie" {
+        if !include.is_empty() || self.requests_signed_efi_packages() {
             lines.push(format!("d-i pkgsel/include string {}", include.join(" ")));
         }
         if let Some(upgrade) = pkg.get("upgrade") {
@@ -1048,6 +1052,55 @@ mod tests {
         let status = reply.status_code().0;
         let body = String::from_utf8(reply.into_reader().into_inner()).unwrap();
         (status, body)
+    }
+
+    #[test]
+    fn the_install_completion_stays_direct_with_a_mirror_proxy() {
+        let mut db = device();
+        let proxy = "http://192.0.2.10:3128";
+        db.execute(
+            "UPDATE machines SET install_config_json=json_set(install_config_json,
+                '$._pending_action_id', 7, '$.advanced', json_object('mirror', json_object('proxy', ?1)))",
+            [proxy],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO actions(id,machine_id,type,status,token) VALUES(7,1,'install_only','pending',?1)",
+            ["a".repeat(64)],
+        )
+        .unwrap();
+
+        let (status, body) = request(&mut db, PRIMARY);
+
+        assert_eq!(status, 200);
+        assert!(body.contains(&format!("d-i mirror/http/proxy string {proxy}\n")));
+        let completion = body
+            .lines()
+            .find(|line| line.contains("/api/install-end?"))
+            .expect("installation completion callback");
+        assert!(completion.contains("in-target --pass-stdout /usr/bin/curl -fsS --noproxy '*' "));
+        assert_eq!(body.matches("--noproxy").count(), 1);
+    }
+
+    #[test]
+    fn bookworm_and_trixie_request_signed_boot_packages_even_without_requested_packages() {
+        for codename in ["bookworm", "trixie"] {
+            let mut db = device();
+            db.execute(
+                r#"UPDATE machines SET install_config_json=json_set(install_config_json,
+                    '$.codename', ?1, '$.advanced', json('{"packages":{"pkgsel_include":[]}}'))"#,
+                [codename],
+            )
+            .unwrap();
+            let (status, body) = request(&mut db, PRIMARY);
+            assert_eq!(status, 200);
+            assert!(body.lines().any(|line| line.trim_end() == "d-i pkgsel/include string"));
+            assert!(body.contains("[ -d /sys/firmware/efi ]"));
+            assert!(body.contains("x86_64) pxe_signed=grub-efi-amd64-signed"));
+            assert!(body.contains("aarch64) pxe_signed=grub-efi-arm64-signed"));
+            assert!(body.contains("debconf-set pkgsel/include \"$pxe_pkgs $pxe_signed shim-signed\""));
+            assert_eq!(body.matches("d-i preseed/early_command string").count(), 1);
+        }
     }
 
     #[test]

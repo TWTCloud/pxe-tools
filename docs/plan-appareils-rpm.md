@@ -7,7 +7,8 @@ sur ces distributions, consultez le [plan du serveur RPM](plan-serveur-rpm.md).
 
 Le parcours existe depuis la bêta 21 : catalogue, téléchargement vérifié, menu
 « Autres installateurs Linux », Kickstart ciblé par numéro de série et formulaire sur
-la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au bout.
+la fiche de l'appareil. Les six constats de départ ci-dessous ont donné lieu à
+des corrections intégrées à `main`. [Correctifs et essais](https://github.com/TWTCloud/twt-deploy/pull/443)
 
 | Constat | Effet |
 | --- | --- |
@@ -17,6 +18,42 @@ la fiche de l'appareil. Il reste donc à réparer ce qui l'empêche d'aller au b
 | Une erreur de l'installateur n'est pas signalée | L'installation reste « en cours » dans la console |
 | Le démarrage local ne cherche que `/EFI/debian/` | Un appareil installé qui repasse par le réseau attend 10 secondes, puis rend la main au firmware |
 | EL10 exige un processeur x86-64-v3 | L'installateur s'arrête au démarrage, sans explication |
+
+## État des recettes
+
+Sur `main`, Kickstart propose le partitionnement automatique. Les réglages
+français, AZERTY et Europe/Paris sont vérifiés sur AlmaLinux 10.3. Les recettes
+AMD64 d’AlmaLinux 10.3 et Rocky Linux 9.9 atteignent SSH et le premier démarrage
+avec et sans Secure Boot. Sur ARM64, ils ont été installés après chargement EFI
+sur ISO. Fedora Server 44 AMD64 a démarré avec `custom-environment`.
+[Recettes historiques](recette-systemes-serveurs.md#systèmes-historiques)
+
+La branche de #547 ajoute la recherche des cibles par identifiant après
+changement de chemin, les recettes personnalisées et le RAID 1 sur deux
+disques, les réglages régionaux dans React, les clés SSH, les extraits des
+journaux Anaconda lors d’un échec et le compte dédié à Ansible. Sur Hyper-V
+AMD64, Fedora Server 45 (`004e11cd`) et Rocky Linux 10.3 (`d682d920`) ont
+démarré depuis la cible retrouvée par WWID, en UEFI avec Secure Boot désactivé.
+Rocky a ensuite redémarré via le menu PXE `local` et le témoin a gardé son
+empreinte brute.
+[Branche #547](https://github.com/TWTCloud/twt-deploy/pull/547) ·
+[Fedora 45](https://github.com/TWTCloud/twt-deploy/pull/563) ·
+[Rocky Linux 10.3](https://github.com/TWTCloud/twt-deploy/pull/579)
+
+Sur AlmaLinux 8.10 AMD64, l’essai sur `4b177120` a atteint Kickstart et s’est
+arrêté au garde disque avant le partitionnement. Avec `ed257ca6`, Anaconda a
+retrouvé le VHDX vierge par WWID après permutation des ports sur Hyper-V Gen2,
+avec 6 Gio et Secure Boot désactivé. TWT Deploy a reçu l’accusé automatique
+du premier démarrage depuis ce disque, et SSH a confirmé la racine XFS. Le
+témoin a gardé son empreinte brute et ses 18 Gio intégralement nuls. Sur ARM64,
+la recette a vérifié la décompression et la signature du noyau.
+[Recette AMD64](https://github.com/TWTCloud/twt-deploy/pull/582) ·
+[Préparation ARM64](https://github.com/TWTCloud/twt-deploy/pull/443#issuecomment-8059060851)
+
+Sur Rocky Linux 10.3 AMD64, la recette personnalisée RAID 1 a retrouvé les
+deux membres par WWID après permutation des ports sur Hyper-V Gen2. Le premier
+démarrage et SSH confirment la racine XFS sur `md0` avec les deux membres actifs.
+Le chargeur UEFI est sur l’ESP primaire. [Recette RAID 1](recette-systemes-serveurs.md#rocky-linux-103-raid-1-kickstart)
 
 ## Médias et catalogue
 

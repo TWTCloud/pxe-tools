@@ -21,7 +21,7 @@ fn the_share_is_off_until_an_address_is_allowed() {
     assert_eq!(
         initial,
         json!({"enabled": false, "clients": [], "unavailable": null, "export": "/var/lib/pxe-tools-share",
-               "mount_options": "vers=4.2", "job": null})
+               "mount_options": "vers=4.2", "keep_debian_iso": false, "job": null})
     );
     for form in ["enabled=on", "enabled=on&clients=", "enabled=on&clients=+"] {
         let (status, body) = send(&file, form, None);
@@ -81,4 +81,16 @@ fn a_failed_job_gives_its_reason() {
         state(&file.open(), None).unwrap()["job"],
         json!({"id": "4", "status": "failed", "error": "volume absent"})
     );
+    assert_eq!(send(&file, "enabled=off", None).0, 202);
+}
+
+#[test]
+fn keeping_debian_isos_is_optional_and_independent_of_enabling_nfs() {
+    let file = DatabaseFile::new("");
+    let (status, body) = send(&file, "enabled=off&keep_debian_iso=on", None);
+    assert_eq!(status, 200);
+    assert_eq!(body["keep_debian_iso"], true);
+    assert_eq!(setting(&file.open(), "keep_iso").unwrap(), "on");
+    assert_eq!(send(&file, "enabled=off", None).1["keep_debian_iso"], true);
+    assert_eq!(send(&file, "enabled=off&keep_debian_iso=off", None).1["keep_debian_iso"], false);
 }

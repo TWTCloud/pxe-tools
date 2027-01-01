@@ -991,7 +991,9 @@ export interface Echec {
   remedies: string[];
   /** Le dernier message d’erreur reçu de l’appareil. */
   reported: string | null;
-  /** L’ancien système n’existe plus. */
+  /** L’appareil a signalé l’étape de partitionnement, parfois avant la première écriture. */
+  partitioning_reported?: boolean;
+  /** Une opération d’effacement s’est terminée avec succès. */
   disk_erased: boolean;
 }
 
@@ -1162,6 +1164,18 @@ export interface Systemes {
   preparations: PreparationMedia[];
   service: { version: string; state: "ready" | "preparing" | "failed" | "pending"; job: string | null } | null;
   active: boolean;
+}
+
+export interface SystemeService {
+  name: string;
+  version: string;
+  state: "absent" | "pending" | "preparing" | "ready" | "failed" | "deleting";
+  progress: number | null;
+  message: string | null;
+  job: string | null;
+  operation: "prepare" | "remove" | null;
+  stored: boolean;
+  actions: { download: ActionSysteme | null; delete: ActionSysteme | null };
 }
 
 /** `null` : le compte n’a pas le droit de voir cette liste. */
