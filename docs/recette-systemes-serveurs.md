@@ -80,7 +80,7 @@ Les recettes ci-dessous utilisent des candidats de la branche de la
 | Système | AMD64 sur Hyper-V | ARM64 sur Mac mini | Preuve |
 | --- | --- | --- | --- |
 | Proxmox Backup Server 4.2-1 | Premier démarrage et réponse HTTPS reçus avec le binaire `ad6c099a`. Le disque choisi a été retrouvé par WWID après permutation et le témoin est resté vierge. | — | [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) |
-| Rocky Linux 10.3 | Installé en PXE sous UEFI avec 8 Gio et Secure Boot désactivé. Premier démarrage, deux clés SSH, AZERTY et Europe/Paris confirmés. Le menu PXE `local` redémarre le disque retrouvé par WWID après permutation. Le témoin reste RAW et ses 18 Gio gardent la même empreinte sectorielle. Binaire `d682d920`. | Installation automatisée à essayer | [PR #579](https://github.com/TWTCloud/twt-deploy/pull/579) |
+| Rocky Linux 10.3 | Installé en PXE sous UEFI avec 8 Gio et Secure Boot désactivé. Premier démarrage, deux clés SSH, AZERTY et Europe/Paris confirmés. Le menu PXE `local` redémarre le disque retrouvé par WWID après permutation. Le témoin reste RAW et ses 18 Gio gardent la même empreinte sectorielle. Binaire `d682d920`. | Installé après amorçage EFI local. Premier démarrage vers le shim Rocky sur l’ESP de la cible, accès SSH confirmé et empreinte du disque témoin inchangée. | [Recette AMD64](https://github.com/TWTCloud/twt-deploy/pull/579) · [Recette ARM64](#rocky-linux-103-sur-arm64) |
 | Oracle Linux 9.9 | Installé en PXE sous UEFI avec 8 Gio et Secure Boot désactivé. Le premier démarrage et SSH confirment le disque retrouvé par WWID après permutation. Le VHDX témoin a gardé son empreinte et reste RAW. Binaire `708f4a8c`. | Installation automatisée à essayer | [PR #577](https://github.com/TWTCloud/twt-deploy/pull/577) |
 | Oracle Linux 10.3 | Installé en PXE sous UEFI avec Secure Boot désactivé. Après permutation, le disque choisi par WWID a démarré, SSH a répondu et le témoin est resté vierge. Binaire `dbafb9d5`. | Installation automatisée à essayer | [PR #569](https://github.com/TWTCloud/twt-deploy/pull/569) |
 | openSUSE Leap 16.1 | Installé par Agama sous UEFI avec Secure Boot désactivé. Premier démarrage reçu avec le paquet `ad6c099a` et témoin resté vierge. | Installé par Agama après amorçage EFI local. Premier démarrage reçu, trois partitions GPT sur la cible et empreinte du témoin inchangée. | [PR #547](https://github.com/TWTCloud/twt-deploy/pull/547) · [Recette ARM64](#opensuse-leap-161-sur-arm64) |
@@ -108,6 +108,28 @@ et une partition swap. Le témoin est resté sans partition et ses 8 Gio
 ont gardé leur empreinte SHA-256 intégrale. Le démarrage PXE au
 micrologiciel sur ARM64 physique et Secure Boot restent à essayer.
 [Artefact ARM64](https://github.com/TWTCloud/twt-deploy/actions/runs/53037664459/artifacts/18359778321)
+
+### Rocky Linux 10.3 sur ARM64
+
+Le 31 décembre 2026 sur Mac mini, le garde disque a refusé la poursuite avec
+le paquet `2903f4a4`. Le serveur avait reçu le chargement du Kickstart. Les
+deux disques sont restés sans partition.
+
+Le rejeu a utilisé le DEB ARM64 `0.1.0~beta76` de `4191ebb3`, une cible
+vierge de 32 Gio et le même disque témoin de 4 Gio. Le client a validé
+l’entrée d’installation dans le vrai menu. Le média EFI local a lancé le
+noyau et l’initrd vérifiés du worker, avec le dépôt HTTPS officiel et
+`rd.live.ram=1`. Le garde a accepté le partitionnement à 22 h 16 min 16 s UTC.
+
+TWT Deploy a reçu `os_first_boot` et clôturé l’action en `success` à 22 h 18
+min 56 s UTC. SSH a confirmé Rocky Linux 10.3, `aarch64` et SELinux
+`Enforcing`. L’entrée EFI active est le shim Rocky de l’ESP de la cible.
+Le même disque porte `/boot` et la racine XFS sur LVM. Après arrêt, les deux
+tables GPT de la cible ont été vérifiées. Le témoin est resté sans partition
+et ses 4 Gio ont gardé leur empreinte SHA-256 intégrale. Le PXE au micrologiciel
+sur ARM64 physique et Secure Boot restent à essayer.
+[Correctif](https://github.com/TWTCloud/twt-deploy/pull/593) ·
+[Artefact ARM64](https://github.com/TWTCloud/twt-deploy/actions/runs/53045269611/artifacts/18364100221)
 
 ### Rocky Linux 10.3, RAID 1 Kickstart
 
