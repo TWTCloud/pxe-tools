@@ -40,7 +40,9 @@ for package in "pxe-tools_0.1.0-beta71_$arch.deb" pxe-tools-ansible_0.1.0-beta71
     elif [[ -n "${PXE_EXCHANGE_BETA71_DEBS:-}" ]]; then
         cp "$PXE_EXCHANGE_BETA71_DEBS/$package" "$work/old/$package"
     else
-        curl -fsSL --retry 3 "https://packages.pxetools.com/apt/pool/main/p/pxe-tools/pxe-tools-$sha.deb" -o "$work/old/$package"
+        # This fixed baseline can age out of the Stable pool.
+        curl -fsSL --retry 3 --max-time 90 \
+            "https://github.com/TWTCloud/twt-deploy/releases/download/v0.1.0-beta71/$package" -o "$work/old/$package"
     fi
     printf '%s  %s\n' "$sha" "$work/old/$package" | sha256sum -c -
 done

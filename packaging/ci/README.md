@@ -251,6 +251,10 @@ les offres des sources et les notices dans le dépôt restent nécessaires.
 L'installateur public choisit la version candidate courante. Sur ARM64,
 utiliser directement APT.
 
+Les essais de migration emploient des bêtas historiques épinglées. Ils
+téléchargent les bêtas 70 et 71 dans leurs releases GitHub et vérifient les
+empreintes attendues, même après leur sortie du pool Stable.
+
 Les archives sont des instantanés complets. La reprise courante exige le
 dernier instantané Stable et sa concordance exacte avec le `InRelease`
 public. Une archive historique permet une restauration isolée. Sa remise
