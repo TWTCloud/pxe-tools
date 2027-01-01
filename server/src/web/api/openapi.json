@@ -531,20 +531,20 @@
       "post": {
         "tags": ["Ansible"],
         "summary": "Relancer la phase Ansible en échec d’une installation",
-        "description": "L’installation doit avoir été programmée avec des sources approuvées. Le résultat se lit dans l’installation `deployment_id`.",
+        "description": "L’installation doit avoir été programmée avec des sources approuvées. Suivre la tâche avec `GET /jobs/{job_id}` (`jobs.read`). `Location` désigne le déploiement. Pour lire `ansible_status`, retrouver l’installation dont le `deployment_id` correspond dans `GET /installations` (`activity.read`).",
         "security": [{"jeton": ["ansible.run"]}],
         "parameters": [{"$ref": "#/components/parameters/id"}, {"$ref": "#/components/parameters/key"}],
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Empty"}}}},
         "responses": {
           "201": {
             "description": "Relance en file.",
-            "headers": {"Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}}},
+            "headers": {"Location": {"description": "Adresse du déploiement relancé `GET /deployments/{deployment_id}`.", "schema": {"type": "string"}}},
             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeviceRun"}}}
           },
           "200": {
             "description": "La clé avait déjà servi pour cette demande : même tâche, rien de nouveau n’est lancé.",
             "headers": {
-              "Location": {"description": "Adresse de l’élément créé.", "schema": {"type": "string"}},
+              "Location": {"description": "Adresse du déploiement associé à la demande initiale.", "schema": {"type": "string"}},
               "Idempotency-Replayed": {"description": "`true`", "schema": {"type": "string"}}
             },
             "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DeviceRun"}}}
@@ -1352,7 +1352,8 @@
           "explanation": {"type": "string"},
           "remedies": {"type": "array", "items": {"type": "string"}},
           "reported": {"type": ["string", "null"], "description": "Ce que l’appareil a signalé."},
-          "disk_erased": {"type": "boolean", "description": "Le disque a déjà été effacé."}
+          "partitioning_reported": {"type": "boolean", "description": "L’appareil a signalé le début de l’étape de partitionnement. Ce jalon peut précéder la première écriture."},
+          "disk_erased": {"type": "boolean", "description": "Une opération d’effacement s’est terminée avec succès."}
         }
       },
       "Cancelled": {
@@ -1401,8 +1402,8 @@
         "type": "object",
         "required": ["job_id", "deployment_id"],
         "properties": {
-          "job_id": {"type": "integer"},
-          "deployment_id": {"type": ["integer", "null"], "description": "L’installation relancée, nul pour un redéploiement."}
+          "job_id": {"type": "integer", "description": "Identifiant de la tâche à lire avec `GET /jobs/{job_id}`."},
+          "deployment_id": {"type": ["integer", "null"], "description": "Identifiant du déploiement relancé. La valeur est nulle pour un redéploiement."}
         }
       },
       "NewRemoteHost": {
