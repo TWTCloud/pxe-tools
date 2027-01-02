@@ -47,19 +47,20 @@ jobs:
           import json
           from pathlib import Path
 
-          runners = ('ubuntu-24.04', 'ubuntu-24.04-arm')
           systems = ('debian:13', 'ubuntu:24.04', 'ubuntu:26.04', 'fedora:43', 'fedora:44', 'fedora:45')
           catalogue = Path('modules/applications/catalogue')
           candidates = Path('tests/integration/application-candidates')
-          apps = sorted(path.parent.name for path in catalogue.glob('*/application.json'))
+          runners = {'amd64': 'ubuntu-24.04', 'arm64': 'ubuntu-24.04-arm'}
           include = [
-              dict(application=app, runner=runner, system=system, candidate=False)
-              for app, runner, system in itertools.product(apps, runners, systems)
+              dict(application=path.parent.name, runner=runners[architecture], system=system, candidate=False)
+              for path in sorted(catalogue.glob('*/application.json'))
+              for architecture, system in itertools.product(
+                  json.loads(path.read_text()).get('architectures', runners), systems)
           ]
           for path in sorted(candidates.glob('*/application.json')):
               app = path.parent.name
               include.extend(dict(application=app, runner=runner, system='debian:13', candidate=True)
-                             for runner in runners)
+                             for runner in runners.values())
           print('matrix=' + json.dumps({'include': include}, separators=(',', ':')))
           PY
 

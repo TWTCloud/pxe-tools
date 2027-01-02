@@ -11,11 +11,15 @@ fichier temporaire privé. La sauvegarde du dossier arrêté couvre SQLite, la c
 d’instance et le reste des données. La restauration doit vérifier la connexion et
 retrouver les données après une écriture et un retour arrière. [Installation et sauvegarde](https://github.com/TWTCloud/twt-status/blob/v1.5.0/README.md)
 
-La qualification initiale a couvert la mise à jour de 1.4.0 vers 1.5.0. La
-version 1.5.0 utilise le formulaire de récupération par messagerie. Après la
-mise à jour vers `1.6.0-test.723`, TWT Deploy utilise `reset-admin-password`
-avec un fichier 0600 temporaire pour un administrateur local actif. Cette
-commande conserve le second facteur et ferme les sessions existantes. La
-recette contrôle le refus de l’ancien mot de passe, la révocation de la session
-ouverte et la reconnexion après restauration sur un hôte neuf.
+Le catalogue propose la version stable 1.5.0 et sa version précédente 1.4.0.
+Les deux utilisent le formulaire de récupération par messagerie. La recette
+vérifie que TWT Deploy refuse la réinitialisation locale et que le mot de passe
+en place ouvre toujours la session.
+
+La recette précédente a couvert la mise à jour vers `1.6.0-test.723`, où TWT
+Deploy utilise `reset-admin-password` avec un fichier 0600 temporaire pour un
+administrateur local actif. Cette commande conserve le second facteur et ferme
+les sessions existantes. L’adaptateur la garde pour la prochaine version
+stable. À son entrée au catalogue, la recette devra de nouveau contrôler le
+refus de l’ancien mot de passe et la révocation de la session ouverte.
 [Réinitialisation locale](https://github.com/TWTCloud/twt-status/pull/246) · [Publication Test](https://github.com/TWTCloud/twt-status/actions/runs/52984307298)

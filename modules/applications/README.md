@@ -43,7 +43,7 @@ ansible-playbook -i inventaire --limit cible modules/applications/applications.y
 | `update` | La `version` est facultative. Sans elle, la version courante du catalogue est choisie. |
 | `backup` | `backup`, chemin absolu d’un nouveau fichier sur la cible, hors des dossiers des applications. |
 | `restore` | `backup`, chemin absolu sur la cible. Vous pouvez donner une `facade` adaptée à la nouvelle machine. Conservez le nom d’hôte de l’application et repointez son DNS. |
-| `reset-access` | Aucun. |
+| `reset-access` | Aucun. TWT Status refuse cette action jusqu’à la version 1.5.0 et garde le mot de passe en place. |
 | `remove` | `purge: true` si vous demandez d’effacer les données de l’instance. Les archives restent disponibles. |
 
 Le résultat contient `address`, `version` et `changed` et, après la première
@@ -105,6 +105,9 @@ de l’image. Le manifeste fournit une courte description et les titres des
 volets dans `field_groups`. Un champ avec `group: null` s’affiche directement.
 Pour le ranger dans un volet, indiquez une clé de `field_groups` dans `group`.
 Vous pouvez ajouter un dossier sans modifier le module commun.
+Si l’éditeur ne publie pas d’image pour les deux architectures, indiquez dans
+`architectures` celles qu’il fournit. Le module refuse les autres avant toute
+modification de la cible et la CI essaie seulement les architectures indiquées.
 Les justificatifs de version et l’essai sur les deux architectures accompagnent
 chaque mise à jour du catalogue.
 
@@ -121,3 +124,9 @@ Nextcloud crée le premier compte avec `occ maintenance:install`, qui inclut
 l’administrateur dans l’installation de la base. Pour les trois applications,
 l’accès initial passe par un compte local. Le raccordement OpenID Connect
 reste à qualifier pour Nextcloud et Dolibarr.
+
+TWT Status et TWT Cast gardent leur base SQLite et leurs clés dans le dossier
+de l’application. TWT Status récupère un mot de passe perdu par e-mail : réglez
+l’envoi des messages dans ses réglages après l’installation. TWT Cast 0.9.0-beta1
+est une bêta publiée pour AMD64 seulement. Le module installe son contrôleur. Les
+écrans s’ajoutent ensuite avec l’agent fourni par TWT Cast.
