@@ -2,7 +2,7 @@
 
 use super::{device_actions::read, devices::device_id, error, not_found};
 use crate::{
-    applications::{self, Target},
+    applications::{self, Change, Target},
     connect, remote_hosts, setting,
     web::{
         access::{self, Account, Permission},
@@ -37,6 +37,8 @@ pub(in crate::web) struct Selection {
 #[serde(deny_unknown_fields)]
 pub(in crate::web) struct Command {
     confirm: Option<String>,
+    version: Option<String>,
+    kept: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +72,8 @@ pub(in crate::web) enum Route {
     Remotes,
     List(Host),
     Install(Host, Option<Selection>),
+    Overview,
+    Detail(i64),
     Command(i64, &'static str, Option<Command>),
 }
 
@@ -96,9 +100,14 @@ impl Route {
                     (Method::POST, Self::Install(host, body.and_then(read)))
                 }
             }
+            ["application-installs"] => (Method::GET, Self::Overview),
+            ["application-installs", raw] => (Method::GET, Self::Detail(id(raw)?)),
             ["application-installs", raw, op] => {
                 let op = match *op {
                     "update" => "update",
+                    "rollback" => "rollback",
+                    "recover" => "recover",
+                    "keep" => "keep",
                     "backup" => "backup",
                     "reset-access" => "reset-access",
                     "access" => "access",
@@ -123,7 +132,9 @@ impl Route {
 
     pub(in crate::web) fn permission(&self) -> Permission {
         match self {
-            Self::Catalogue | Self::List(_) => Permission::ApplicationsRead,
+            Self::Catalogue | Self::List(_) | Self::Overview | Self::Detail(_) => {
+                Permission::ApplicationsRead
+            }
             Self::Remotes => Permission::RemoteRead,
             Self::Command(_, "access" | "reset-access", _) => Permission::ApplicationsAccess,
             _ => Permission::ApplicationsWrite,
@@ -171,15 +182,7 @@ impl Route {
                         .as_array()
                         .and_then(|apps| apps.iter().find(|app| app["id"] == item["application"]))
                         .map_or_else(|| item["application"].clone(), |app| app["name"].clone());
-                    if let Some(fields) = item.as_object_mut() {
-                        fields.remove("settings");
-                        fields.remove("facade");
-                        if !account.allows(Permission::ApplicationsAccess) {
-                            fields.remove("initial_access_available");
-                            fields.remove("console_reset_available");
-                            fields.remove("access_expires_at");
-                        }
-                    }
+                    conceal(item, account);
                 }
                 let unavailable = match host {
                     Host::Device(id) => applications::machine_unavailable(db, *id)?,
@@ -190,6 +193,30 @@ impl Route {
                     result["unavailable"] = json!(reason);
                 }
                 json_reply(StatusCode::OK, result)
+            }
+            Self::Overview => {
+                let mut items = applications::overview(db, Path::new(CATALOGUE))?;
+                items.retain(|item| {
+                    host_of(item).is_ok_and(|host| account.allows(host.permission()))
+                });
+                for item in &mut items {
+                    conceal(item, account);
+                }
+                json_reply(
+                    StatusCode::OK,
+                    json!({"items":items, "catalogue":applications::catalogue_status(db)?}),
+                )
+            }
+            Self::Detail(id) => {
+                let Some(mut item) = applications::detail(db, Path::new(CATALOGUE), *id)? else {
+                    return Ok(not_found());
+                };
+                if !account.allows(host_of(&item)?.permission()) {
+                    return Ok(access::denied());
+                }
+                item["ready"] = json!(current(db, *id, &item)?);
+                conceal(&mut item, account);
+                json_reply(StatusCode::OK, item)
             }
             Self::Install(host, Some(selection)) => {
                 if !account.allows(host.permission()) {
@@ -226,6 +253,7 @@ pub(super) enum CatalogueUse {
 
 pub(super) fn catalogue(db: &Connection, usage: CatalogueUse) -> Result<Value, ErrorBox> {
     Ok(catalogue_at(
+        db,
         Path::new(CATALOGUE),
         setting(db, "ansible_enabled")? == "on",
         crate::apt_updates::module_installed(),
@@ -233,12 +261,18 @@ pub(super) fn catalogue(db: &Connection, usage: CatalogueUse) -> Result<Value, E
     ))
 }
 
-fn catalogue_at(root: &Path, enabled: bool, module_installed: bool, usage: CatalogueUse) -> Value {
+fn catalogue_at(
+    db: &Connection,
+    root: &Path,
+    enabled: bool,
+    module_installed: bool,
+    usage: CatalogueUse,
+) -> Value {
     let installer = matches!(usage, CatalogueUse::Installer);
     if installer && !enabled {
         return json!({"items":[]});
     }
-    let items = match applications::catalogue(root) {
+    let items = match applications::catalogue(db, root) {
         Ok(items) if enabled => items,
         Ok(_) => return json!({"items":[]}),
         Err(_) => {
@@ -286,6 +320,7 @@ pub(in crate::web) fn enqueue(
         version: None,
         settings: &selection.settings,
         facade: &selection.facade,
+        actor: &account.recorded_name(),
     };
     match applications::enqueue(tx, Path::new(CATALOGUE), &request) {
         Ok(id) => access::record(tx, account, "application.install", &id.to_string())?,
@@ -308,6 +343,53 @@ pub(in crate::web) fn enqueue(
     Ok(None)
 }
 
+fn host_of(item: &Value) -> Result<Host, ErrorBox> {
+    if let Some(machine) = item["machine_id"].as_i64() {
+        return Ok(Host::Device(machine));
+    }
+    Ok(Host::Remote(
+        item["remote_host_id"]
+            .as_i64()
+            .ok_or("Missing application target")?,
+    ))
+}
+
+/// The server is still the one this application was installed on.
+fn current(db: &Connection, id: i64, item: &Value) -> Result<bool, ErrorBox> {
+    Ok(match host_of(item)?.target(db)? {
+        Some(Target::Machine { action, .. }) => item["machine_action_id"] == action,
+        Some(Target::Remote(_)) => db.query_row(
+            "SELECT r.fingerprint=a.remote_fingerprint FROM application_installs a
+             JOIN remote_hosts r ON r.id=a.remote_host_id WHERE a.id=?1",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )?,
+        None => false,
+    })
+}
+
+fn conceal(item: &mut Value, account: &Account) {
+    let Some(fields) = item.as_object_mut() else {
+        return;
+    };
+    fields.remove("settings");
+    fields.remove("facade");
+    if !account.allows(Permission::ApplicationsAccess) {
+        fields.remove("initial_access_available");
+        fields.remove("console_reset_available");
+        fields.remove("access_expires_at");
+    }
+}
+
+fn unconfirmed() -> Reply {
+    error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_confirmation",
+        "Saisissez le nom de l’application pour confirmer.",
+        Some("confirm"),
+    )
+}
+
 fn conflict(message: &str) -> Reply {
     error(StatusCode::CONFLICT, "application_not_ready", message, None)
 }
@@ -324,15 +406,7 @@ fn operate(
     let Some(item) = applications::get(&tx, id)? else {
         return Ok(not_found());
     };
-    let host = if let Some(machine) = item["machine_id"].as_i64() {
-        Host::Device(machine)
-    } else {
-        Host::Remote(
-            item["remote_host_id"]
-                .as_i64()
-                .ok_or("Missing application target")?,
-        )
-    };
+    let host = host_of(&item)?;
     if !account.allows(host.permission()) {
         return Ok(access::denied());
     }
@@ -360,52 +434,105 @@ fn operate(
         tx.commit()?;
         return Ok(reply);
     }
-    let current = match host.target(&tx)? {
-        Some(Target::Machine { action, .. }) => item["machine_action_id"] == action,
-        Some(Target::Remote(_)) => tx.query_row(
-            "SELECT r.fingerprint=a.remote_fingerprint FROM application_installs a
-             JOIN remote_hosts r ON r.id=a.remote_host_id WHERE a.id=?1",
-            [id],
-            |row| row.get::<_, bool>(0),
-        )?,
-        None => false,
-    };
-    if !current || setting(&tx, "ansible_enabled")? != "on" || !Path::new(CATALOGUE).try_exists()? {
+    let actor = account.recorded_name();
+    if operation == "keep" {
+        let Some(kept) = command.kept else {
+            return Ok(error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid_request",
+                "Vérifiez les champs de la demande.",
+                None,
+            ));
+        };
+        if !applications::keep(&tx, id, kept, &actor)? {
+            return Ok(unavailable());
+        }
+        let trace = if kept {
+            "application.keep_version"
+        } else {
+            "application.release_version"
+        };
+        access::record(&tx, account, trace, &target)?;
+        tx.commit()?;
+        return json_reply(StatusCode::OK, json!({}));
+    }
+    let root = Path::new(CATALOGUE);
+    if !current(&tx, id, &item)?
+        || setting(&tx, "ansible_enabled")? != "on"
+        || !root.try_exists()?
+    {
         return Ok(conflict(
             "La cible ou le module Applications est indisponible.",
         ));
     }
-    if matches!(operation, "restore" | "remove") && command.confirm.as_deref() != Some(application)
-    {
-        return Ok(error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid_confirmation",
-            "Saisissez le nom de l’application pour confirmer.",
-            Some("confirm"),
-        ));
-    }
-    let version = if operation == "update" {
-        let Some(version) = applications::update_version(Path::new(CATALOGUE), application, None)?
-        else {
-            return Ok(conflict("Cette application ne figure plus au catalogue."));
-        };
-        Some(version)
-    } else {
-        None
+    let confirmed = command.confirm.as_deref() == Some(application);
+    let previous;
+    let next;
+    let change = match operation {
+        "retry" => None,
+        "backup" => Some(Change::Backup),
+        "reset-access" => Some(Change::ResetAccess),
+        "recover" => Some(Change::Recover),
+        "restore" | "remove" if !confirmed => return Ok(unconfirmed()),
+        "restore" => Some(Change::RestoreLast),
+        "remove" => Some(Change::Remove),
+        "update" => {
+            if item["kept"] == true {
+                return Ok(conflict(
+                    "Cette application reste sur sa version. Libérez-la avant de la mettre à jour.",
+                ));
+            }
+            let version = item["version"].as_str().ok_or("Missing version")?;
+            next =
+                applications::available(&applications::bundle(&tx, root)?, application, version)?;
+            let Some(version) = next.as_ref().and_then(|next| next["version"].as_str()) else {
+                return Ok(conflict(
+                    "Aucune version plus récente ne figure au catalogue.",
+                ));
+            };
+            if command
+                .version
+                .as_deref()
+                .is_some_and(|seen| seen != version)
+            {
+                return Ok(conflict(
+                    "Le catalogue a changé. Relisez la nouvelle version avant de continuer.",
+                ));
+            }
+            Some(Change::Update(version))
+        }
+        "rollback" => {
+            previous = applications::previous_versions(&tx, id)?;
+            let Some(chosen) = previous
+                .iter()
+                .find(|known| command.version.as_deref() == Some(known.version.as_str()))
+            else {
+                return Ok(conflict("Le retour à cette version n’est plus possible."));
+            };
+            let version = chosen.version.as_str();
+            match chosen.backup.as_deref() {
+                _ if chosen.keeps_data => Some(Change::Rollback(version)),
+                Some(_) if !confirmed => return Ok(unconfirmed()),
+                Some(backup) => Some(Change::Restore { version, backup }),
+                None => return Ok(unavailable()),
+            }
+        }
+        _ => return Ok(not_found()),
     };
     access::record(&tx, account, &format!("application.{operation}"), &target)?;
     // Les identifiants positifs désignent les demandes de l’API v1.
     let request = -tx.last_insert_rowid();
-    let queued = if operation == "retry" {
-        applications::retry(&tx, id)?
-    } else {
-        applications::queue_operation(&tx, id, operation, request, version.as_deref())?
+    let queued = match &change {
+        None => applications::retry(&tx, root, id, &actor)?,
+        Some(change) => applications::queue_operation(&tx, root, id, change, request, &actor)?,
     };
     if !queued {
-        return Ok(conflict(
-            "Cette opération est indisponible dans l’état actuel de l’application.",
-        ));
+        return Ok(unavailable());
     }
     tx.commit()?;
     json_reply(StatusCode::ACCEPTED, json!({}))
+}
+
+fn unavailable() -> Reply {
+    conflict("Cette opération est indisponible dans l’état actuel de l’application.")
 }

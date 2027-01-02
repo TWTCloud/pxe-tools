@@ -97,6 +97,20 @@ const LEGACY_COLUMNS: &[(&str, &[(&str, &str)])] = &[
             ("update_version", "TEXT"),
             ("last_backup", "TEXT"),
             ("last_backup_at", "DATETIME"),
+            ("release_id", "INTEGER REFERENCES application_releases(id)"),
+            (
+                "target_release_id",
+                "INTEGER REFERENCES application_releases(id)",
+            ),
+            ("restore_from", "TEXT"),
+            ("replaced_backup", "TEXT"),
+            (
+                "kept_version",
+                "INTEGER NOT NULL DEFAULT 0 CHECK(kept_version IN (0, 1))",
+            ),
+            ("requested_by", "TEXT"),
+            ("failed_step", "TEXT"),
+            ("steps_json", "TEXT"),
         ],
     ),
     ("init_jobs", &[("updated_at", "DATETIME")]),
@@ -247,6 +261,7 @@ pub fn schema(config: &Path) -> Result<(), Box<dyn Error + Send + Sync>> {
         }
     }
     tx.execute_batch(SCHEMA)?;
+    crate::applications::follow_installed_module(&tx)?;
     if initialize_local_boot {
         tx.execute(
             "UPDATE machines SET local_boot_source='pxe'

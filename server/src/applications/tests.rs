@@ -29,7 +29,7 @@ fn setup() -> Connection {
 
 fn schedule(db: &mut Connection, target: Target, name: &str, settings: Value) -> Outcome<i64> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let app = catalogue(module_root())?
+    let app = catalogue(&tx, module_root())?
         .into_iter()
         .find(|app| app["id"] == name)
         .unwrap();
@@ -54,6 +54,7 @@ fn schedule(db: &mut Connection, target: Target, name: &str, settings: Value) ->
             version: None,
             settings: &complete,
             facade: &json!({"mode":"behind"}),
+            actor: "technique",
         },
     )?;
     tx.commit()?;
@@ -110,7 +111,15 @@ fn migration_keeps_lot_two_installs_and_their_unclaimed_access() {
     )
     .unwrap();
     let mut db = Connection::open(db_path).unwrap();
-    let legacy: String = SCHEMA
+    let (before, tail) = SCHEMA.split_once("-- Catalogue signé reçu").unwrap();
+    let (_, tail) = tail
+        .split_once("CREATE TABLE IF NOT EXISTS application_installs")
+        .unwrap();
+    let (installs, tail) = tail
+        .split_once("CREATE TABLE IF NOT EXISTS application_history")
+        .unwrap();
+    let (_, after) = tail.split_once("CREATE TABLE IF NOT EXISTS wipes").unwrap();
+    let installs: String = installs
         .lines()
         .filter(|line| {
             ![
@@ -119,13 +128,25 @@ fn migration_keeps_lot_two_installs_and_their_unclaimed_access() {
                 "operation_id",
                 "update_version",
                 "last_backup",
+                "release_id",
+                "target_release_id",
+                "restore_from",
+                "replaced_backup",
+                "kept_version",
+                "requested_by",
+                "failed_step",
+                "steps_json",
             ]
             .iter()
             .any(|name| line.trim_start().starts_with(name))
         })
         .collect::<Vec<_>>()
         .join("\n");
-    db.execute_batch(&legacy).unwrap();
+    db.execute_batch(&format!(
+        "{before}CREATE TABLE IF NOT EXISTS application_installs{installs}
+         CREATE TABLE IF NOT EXISTS wipes{after}"
+    ))
+    .unwrap();
     db.execute_batch(FIXTURE).unwrap();
     let cipher =
         instance_secrets::seal(br#"{"login":"gestion","password":"acces-fictif"}"#).unwrap();
@@ -137,7 +158,14 @@ fn migration_keeps_lot_two_installs_and_their_unclaimed_access() {
     )
     .unwrap();
     crate::migrations::schema(&config).unwrap();
-    assert_eq!(get(&db, 10).unwrap().unwrap()["operation"], "install");
+    crate::migrations::schema(&config).unwrap();
+    let kept = detail(&db, module_root(), 10).unwrap().unwrap();
+    assert_eq!(kept["operation"], "install");
+    assert_eq!(kept["version"], "1.2.3");
+    assert_eq!(kept["kept"], false);
+    assert_eq!(kept["available"], Value::Null);
+    assert_eq!(kept["previous"], json!([]));
+    assert_eq!(kept["history"], json!([]));
     let tx = db.transaction().unwrap();
     assert_eq!(
         &*take_access(&tx, 10, None).unwrap().unwrap().password,
@@ -197,7 +225,7 @@ fn several_applications_share_a_machine_and_personal_jobs_have_priority() {
     assert_eq!(status["step_status"], "en_cours");
     assert!(status["ended_at"].is_string());
     assert_eq!(claim(&mut db).unwrap(), None);
-    assert!(retry(&db, second).unwrap());
+    assert!(retry(&db, module_root(), second, "technique").unwrap());
     assert!(get(&db, second).unwrap().unwrap()["step"].is_null());
     assert_eq!(claim(&mut db).unwrap(), Some(second));
     fail(&db, second, "Échec de test.").unwrap();
@@ -268,7 +296,7 @@ fn settings_and_one_time_access_are_encrypted_and_expire() {
 
 #[test]
 fn changing_a_supplied_adapter_blocks_the_whole_bundle() {
-    let apps = catalogue(module_root()).unwrap();
+    let apps = catalogue(&setup(), module_root()).unwrap();
     let manifests = fs::read_dir(module_root().join("catalogue"))
         .unwrap()
         .map(|entry| entry.unwrap().path().join("application.json"))
@@ -285,14 +313,14 @@ fn changing_a_supplied_adapter_blocks_the_whole_bundle() {
         .canonicalize()
         .unwrap()
         .join(format!("pxe-bundle-{}", crate::random_hex::<16>().unwrap()));
-    for (path, contents) in bundle(module_root()).unwrap() {
+    for (path, contents) in installed_bundle(module_root()).unwrap() {
         let path = dir.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, contents).unwrap();
     }
-    assert!(bundle(&dir).is_ok());
+    assert!(installed_bundle(&dir).is_ok());
     fs::write(dir.join("catalogue/docuseal/adapter.py"), "# modifié").unwrap();
-    assert!(bundle(&dir)
+    assert!(installed_bundle(&dir)
         .unwrap_err()
         .to_string()
         .contains("catalogue/docuseal/adapter.py"));
@@ -328,4 +356,251 @@ fn applications_follow_the_supported_system_versions() {
     assert!(unavailable("fedora", "42")
         .unwrap()
         .contains("Docker et Compose des dépôts officiels de Fedora 43 à 45"));
+}
+
+/// Receives a catalogue as the updater stores it, with one more Umami version.
+fn receive(db: &Connection, change: impl Fn(&mut Value)) {
+    let files: std::collections::BTreeMap<String, String> = installed_bundle(module_root())
+        .unwrap()
+        .into_iter()
+        .filter(|(name, _)| name.starts_with("catalogue/"))
+        .map(|(name, text)| {
+            if name != "catalogue/umami/application.json" {
+                return (name, text);
+            }
+            let mut manifest = serde_json::from_str(&text).unwrap();
+            change(&mut manifest);
+            (name, manifest.to_string())
+        })
+        .collect();
+    let text = serde_json::to_string(&files).unwrap();
+    db.execute(
+        "INSERT INTO application_catalogue(id,version,digest,files_json,read_at)
+         VALUES(1,'9.9.9',?1,?2,CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET
+         version=excluded.version,digest=excluded.digest,files_json=excluded.files_json",
+        [digest(text.as_bytes()), text],
+    )
+    .unwrap();
+}
+
+fn next_umami(data_compatible_from: Option<&'static str>) -> impl Fn(&mut Value) {
+    move |manifest| {
+        manifest["version"] = json!("3.6.0");
+        manifest["images"]["web"]["3.6.0"] = json!(format!(
+            "example.test/umami:3.6.0@sha256:{}",
+            "a".repeat(64)
+        ));
+        manifest["releases"]["3.6.0"] = json!({"published":"2026-12-30",
+            "notes":{"fr":["Exemple"],"en":["Example"]}});
+        if let Some(version) = data_compatible_from {
+            manifest["releases"]["3.6.0"]["data_compatible_from"] = json!(version);
+        }
+    }
+}
+
+fn umami(db: &mut Connection) -> i64 {
+    let id = schedule(db, Target::Remote(9), "umami", json!({})).unwrap();
+    assert_eq!(claim(db).unwrap(), Some(id));
+    db.execute(
+        "UPDATE application_installs SET status='success',address='https://example.test'",
+        [],
+    )
+    .unwrap();
+    id
+}
+
+/// What the worker records when an update, or a return, has succeeded.
+fn succeed(db: &mut Connection, id: i64, backup: &str) {
+    assert_eq!(claim(db).unwrap(), Some(id));
+    db.execute(
+        "UPDATE application_installs SET status='success',version=COALESCE(update_version,version),
+         release_id=COALESCE(target_release_id,release_id),replaced_backup=?2 WHERE id=?1",
+        params![id, backup],
+    )
+    .unwrap();
+}
+
+fn queue(db: &Connection, id: i64, change: &Change<'_>) -> bool {
+    queue_operation(db, module_root(), id, change, -1, "technique").unwrap()
+}
+
+fn manifest_of(files: &Files, name: &str) -> Value {
+    let path = format!("catalogue/{name}/application.json");
+    let (_, text) = files.iter().find(|(name, _)| *name == path).unwrap();
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn a_received_catalogue_announces_versions_without_replacing_the_engine() {
+    let mut db = setup();
+    let id = umami(&mut db);
+    assert_eq!(
+        detail(&db, module_root(), id).unwrap().unwrap()["available"],
+        Value::Null
+    );
+    receive(&db, next_umami(Some("3.5.0")));
+    let available = detail(&db, module_root(), id).unwrap().unwrap()["available"].clone();
+    assert_eq!(available["version"], "3.6.0");
+    assert_eq!(available["changes_data"], false);
+    assert_eq!(available["notes"]["fr"], json!(["Exemple"]));
+    let engine = |files: Files| {
+        files
+            .into_iter()
+            .filter(|(name, _)| !name.starts_with("catalogue/"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        engine(bundle(&db, module_root()).unwrap()),
+        engine(installed_bundle(module_root()).unwrap())
+    );
+    receive(&db, next_umami(None));
+    assert_eq!(
+        overview(&db, module_root()).unwrap()[0]["available"]["changes_data"],
+        true
+    );
+}
+
+#[test]
+fn an_altered_catalogue_is_ignored_and_an_altered_release_launches_nothing() {
+    let mut db = setup();
+    let id = umami(&mut db);
+    receive(&db, next_umami(None));
+    db.execute(
+        "UPDATE application_catalogue SET files_json=replace(files_json,'3.6.0','3.7.0')",
+        [],
+    )
+    .unwrap();
+    assert!(releases::received(&db).unwrap().is_none());
+    assert!(!queue(&db, id, &Change::Update("3.7.0")));
+
+    receive(&db, next_umami(None));
+    let outside = r#"{"common/manage.py":"print()"}"#;
+    db.execute(
+        "UPDATE application_catalogue SET files_json=?1,digest=?2",
+        [outside, &digest(outside.as_bytes())],
+    )
+    .unwrap();
+    assert!(releases::received(&db).unwrap().is_none());
+
+    receive(&db, next_umami(None));
+    assert!(queue(&db, id, &Change::Update("3.6.0")));
+    db.execute(
+        "UPDATE application_releases SET files_json=replace(files_json,'example.test','autre.test')",
+        [],
+    )
+    .unwrap();
+    assert!(operation_bundle(&db, module_root(), id).is_err());
+}
+
+#[test]
+fn a_new_module_drops_the_catalogue_received_by_the_former_one() {
+    let db = setup();
+    follow_installed_module(&db).unwrap();
+    receive(&db, next_umami(None));
+    follow_installed_module(&db).unwrap();
+    assert!(releases::received(&db).unwrap().is_some());
+    db.execute("UPDATE application_catalogue SET engine='ancien'", [])
+        .unwrap();
+    follow_installed_module(&db).unwrap();
+    assert!(releases::received(&db).unwrap().is_none());
+}
+
+#[test]
+fn an_update_keeps_its_release_when_the_catalogue_changes_afterwards() {
+    let mut db = setup();
+    let id = umami(&mut db);
+    receive(&db, next_umami(None));
+    assert!(queue(&db, id, &Change::Update("3.6.0")));
+    receive(&db, |manifest| manifest["version"] = json!("3.5.1"));
+    let files = operation_bundle(&db, module_root(), id).unwrap();
+    assert_eq!(manifest_of(&files, "umami")["version"], "3.6.0");
+    succeed(&mut db, id, "/sauvegarde-3.5.1.tar");
+    // The catalogue no longer knows this version: its release still runs every later operation.
+    assert!(queue(&db, id, &Change::Backup));
+    let files = operation_bundle(&db, module_root(), id).unwrap();
+    assert!(manifest_of(&files, "umami")["images"]["web"]
+        .get("3.6.0")
+        .is_some());
+}
+
+#[test]
+fn a_return_keeps_the_data_only_when_every_version_since_allows_it() {
+    let mut db = setup();
+    let id = umami(&mut db);
+    assert!(previous_versions(&db, id).unwrap().is_empty());
+    receive(&db, next_umami(Some("3.5.0")));
+    assert!(queue(&db, id, &Change::Update("3.6.0")));
+    succeed(&mut db, id, "/sauvegarde-3.5.1.tar");
+    let previous = previous_versions(&db, id).unwrap();
+    assert_eq!(previous.len(), 1);
+    assert_eq!(previous[0].version, "3.5.1");
+    assert!(previous[0].keeps_data);
+    assert!(queue(&db, id, &Change::Rollback("3.5.1")));
+    succeed(&mut db, id, "/sauvegarde-3.6.0.tar");
+    assert!(previous_versions(&db, id).unwrap().is_empty());
+
+    // The same version now changes the data.
+    receive(&db, next_umami(None));
+    assert!(queue(&db, id, &Change::Update("3.6.0")));
+    succeed(&mut db, id, "/sauvegarde-bis-3.5.1.tar");
+    let previous = previous_versions(&db, id).unwrap();
+    assert_eq!(previous.len(), 1);
+    assert!(!previous[0].keeps_data);
+    assert_eq!(
+        previous[0].backup.as_deref(),
+        Some("/sauvegarde-bis-3.5.1.tar")
+    );
+}
+
+#[test]
+fn a_kept_version_refuses_updates_and_a_failure_starts_nothing_else() {
+    let mut db = setup();
+    let id = umami(&mut db);
+    receive(&db, next_umami(None));
+    assert!(keep(&db, id, true, "technique").unwrap());
+    assert!(!keep(&db, id, true, "technique").unwrap());
+    assert!(!queue(&db, id, &Change::Update("3.6.0")));
+    assert!(queue(&db, id, &Change::Backup));
+    assert_eq!(claim(&mut db).unwrap(), Some(id));
+    fail(&db, id, "Échec de test.").unwrap();
+    assert!(keep(&db, id, false, "technique").unwrap());
+
+    assert!(queue(&db, id, &Change::Update("3.6.0")));
+    assert_eq!(claim(&mut db).unwrap(), Some(id));
+    db.execute(
+        "UPDATE application_installs SET failed_step='controle',step='retour',step_status='ok'",
+        [],
+    )
+    .unwrap();
+    fail(&db, id, "L’application ne répond pas.").unwrap();
+    assert_eq!(claim(&mut db).unwrap(), None);
+    let app = detail(&db, module_root(), id).unwrap().unwrap();
+    assert_eq!(app["version"], "3.5.1");
+    assert_eq!(app["target_version"], "3.6.0");
+    assert_eq!(app["available"]["version"], "3.6.0");
+    let last = &app["history"][0];
+    assert_eq!(last["status"], "failed");
+    assert_eq!(last["from_version"], "3.5.1");
+    assert_eq!(last["to_version"], "3.6.0");
+    assert_eq!(last["failed_step"], "controle");
+    assert_eq!(last["recovery"], "ok");
+    assert_eq!(last["actor"], "technique");
+    assert_eq!(
+        app["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["operation"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["update", "release", "backup", "keep", "install"]
+    );
+}
+
+#[test]
+fn nextcloud_never_skips_a_major_version() {
+    let files = installed_bundle(module_root()).unwrap();
+    let next = |version| available(&files, "nextcloud", version).unwrap();
+    assert_eq!(next("33.0.12").unwrap()["version"], "34.0.7");
+    assert!(next("34.0.7").is_none());
+    assert_eq!(next("32.0.1").unwrap()["version"], "33.0.12");
 }

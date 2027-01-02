@@ -128,6 +128,32 @@ CREATE TABLE IF NOT EXISTS installations (
     created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Catalogue signé reçu depuis l'installation du module. Sans contenu, le catalogue installé fait foi.
+CREATE TABLE IF NOT EXISTS application_catalogue (
+    id           INTEGER PRIMARY KEY CHECK(id=1),
+    engine       TEXT,
+    version      TEXT,
+    digest       TEXT,
+    files_json   TEXT,
+    read_at      DATETIME,
+    refused_at   DATETIME
+);
+
+-- Fiche figée d'une version : ses images, ses fichiers et leurs empreintes ne changent jamais.
+CREATE TABLE IF NOT EXISTS application_releases (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    application           TEXT NOT NULL,
+    name                  TEXT NOT NULL,
+    version               TEXT NOT NULL,
+    digest                TEXT NOT NULL,
+    images_json           TEXT NOT NULL,
+    files_json            TEXT NOT NULL,
+    data_compatible_from  TEXT,
+    published_at          TEXT,
+    created_at            DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(application, version, digest)
+);
+
 CREATE TABLE IF NOT EXISTS application_installs (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     machine_id          INTEGER REFERENCES machines(id) ON DELETE CASCADE,
@@ -153,6 +179,14 @@ CREATE TABLE IF NOT EXISTS application_installs (
     update_version      TEXT,
     last_backup         TEXT,
     last_backup_at      DATETIME,
+    release_id          INTEGER REFERENCES application_releases(id),
+    target_release_id   INTEGER REFERENCES application_releases(id),
+    restore_from        TEXT,
+    replaced_backup     TEXT,
+    kept_version        INTEGER NOT NULL DEFAULT 0 CHECK(kept_version IN (0, 1)),
+    requested_by        TEXT,
+    failed_step         TEXT,
+    steps_json          TEXT,
     created_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     started_at          DATETIME,
     updated_at          DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -170,6 +204,39 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_application_running ON application_install
     WHERE status='running';
 CREATE INDEX IF NOT EXISTS idx_application_pending ON application_installs(id)
     WHERE status='pending';
+
+CREATE TABLE IF NOT EXISTS application_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    install_id    INTEGER NOT NULL REFERENCES application_installs(id) ON DELETE CASCADE,
+    operation     TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    from_version  TEXT,
+    to_version    TEXT,
+    release_id    INTEGER REFERENCES application_releases(id),
+    backup        TEXT,
+    failed_step   TEXT,
+    step          TEXT,
+    step_status   TEXT,
+    reason        TEXT,
+    steps_json    TEXT,
+    actor         TEXT,
+    started_at    DATETIME,
+    ended_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_application_history ON application_history(install_id, id);
+
+-- Le worker, le serveur et la reprise après redémarrage closent une opération : un seul endroit l'inscrit.
+CREATE TRIGGER IF NOT EXISTS application_installs_history AFTER UPDATE OF status ON application_installs
+WHEN OLD.status='running' AND NEW.status IN ('success','failed','interrupted') BEGIN
+    INSERT INTO application_history(install_id,operation,status,from_version,to_version,release_id,backup,
+                                    failed_step,step,step_status,reason,steps_json,actor,started_at)
+    VALUES (NEW.id,NEW.operation,NEW.status,
+            CASE WHEN NEW.operation<>'install' THEN OLD.version END,
+            CASE WHEN NEW.status='success' THEN NEW.version ELSE COALESCE(NEW.update_version,OLD.version) END,
+            NEW.release_id,
+            CASE WHEN NEW.operation='backup' AND NEW.status='success' THEN NEW.last_backup ELSE NEW.replaced_backup END,
+            NEW.failed_step,NEW.step,NEW.step_status,NEW.reason,NEW.steps_json,NEW.requested_by,NEW.started_at);
+END;
 
 CREATE TABLE IF NOT EXISTS wipes (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,

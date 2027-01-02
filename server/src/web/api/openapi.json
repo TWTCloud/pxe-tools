@@ -1131,7 +1131,7 @@
           "step": {"type": ["string", "null"]},
           "step_status": {"type": ["string", "null"]},
           "status": {"type": "string", "enum": ["pending", "running", "success", "failed", "interrupted"]},
-          "operation": {"type": "string", "enum": ["install", "update", "backup", "reset-access"]},
+          "operation": {"type": "string", "enum": ["install", "update", "rollback", "recover", "backup", "reset-access", "restore", "remove"]},
           "last_backup": {"type": ["string", "null"]},
           "reason": {"type": ["string", "null"]},
           "created_at": {"type": "string", "format": "date-time"},

@@ -2,7 +2,7 @@
 
 use super::{created, error, paged, refused, unique_key, write, Call, ErrorBox, Refusal, Reply};
 use crate::{
-    applications::{self, Target},
+    applications::{self, Change, Target},
     instance_secrets, setting,
     web::{access::Bearer, console_api, jobs::json_reply},
 };
@@ -27,14 +27,6 @@ pub(super) enum Operation {
 }
 
 impl Operation {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Update => "update",
-            Self::Backup => "backup",
-            Self::Reset => "reset-access",
-        }
-    }
-
     fn trace(self) -> &'static str {
         match self {
             Self::Update => "api.application_update",
@@ -61,8 +53,8 @@ struct Update {
     version: Option<String>,
 }
 
-pub(super) fn list(page: u32) -> Result<Reply, ErrorBox> {
-    let items = applications::catalogue(Path::new(CATALOGUE))?
+pub(super) fn list(db: &Connection, page: u32) -> Result<Reply, ErrorBox> {
+    let items = applications::catalogue(db, Path::new(CATALOGUE))?
         .into_iter()
         .map(|app| {
             json!({"id":app["id"], "name":app["name"], "version":app["version"],
@@ -220,6 +212,7 @@ pub(super) fn schedule(
                 version: install.version.as_deref(),
                 settings: &install.settings,
                 facade: &install.facade,
+                actor: &bearer.account.recorded_name(),
             };
             match applications::enqueue(tx, Path::new(CATALOGUE), &request) {
                 Ok(id) => id,
@@ -254,27 +247,40 @@ pub(super) fn schedule(
             return error(StatusCode::NOT_FOUND, "application_install_not_found").map(Err);
         };
         if let Some(operation) = operation {
-            let name = operation.name();
-            if operation == Operation::Update {
-                let application: String = tx.query_row(
-                    "SELECT application FROM application_installs WHERE id=?1",
-                    [id],
-                    |row| row.get(0),
-                )?;
-                let selected = applications::update_version(
-                    Path::new(CATALOGUE),
-                    &application,
-                    version.as_deref(),
-                )?;
-                let Some(selected) = selected else {
-                    return Ok(Err(refused(&Refusal::invalid(
-                        "version",
-                        "Choisissez une version du catalogue.",
-                    ))));
-                };
-                version = Some(selected);
-            }
-            if !applications::queue_operation(tx, id, name, request, version.as_deref())? {
+            let root = Path::new(CATALOGUE);
+            let (application, kept): (String, bool) = tx.query_row(
+                "SELECT application,kept_version FROM application_installs WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let change = match operation {
+                Operation::Backup => Change::Backup,
+                Operation::Reset => Change::ResetAccess,
+                Operation::Update if kept => {
+                    return Ok(Err(conflict(
+                        "application_version_kept",
+                        "Cette application reste sur sa version. Libérez-la dans la console avant de la mettre à jour.",
+                    )))
+                }
+                Operation::Update => {
+                    version = applications::catalogue(tx, root)?
+                        .iter()
+                        .find(|app| app["id"] == *application)
+                        .and_then(|app| {
+                            let version = version.as_deref().or_else(|| app["version"].as_str())?;
+                            app["images"]["web"].get(version).map(|_| version.to_owned())
+                        });
+                    let Some(version) = version.as_deref() else {
+                        return Ok(Err(refused(&Refusal::invalid(
+                            "version",
+                            "Choisissez une version du catalogue.",
+                        ))));
+                    };
+                    Change::Update(version)
+                }
+            };
+            let actor = bearer.account.recorded_name();
+            if !applications::queue_operation(tx, root, id, &change, request, &actor)? {
                 return Ok(Err(conflict(
                     "application_not_ready",
                     "Attendez la fin de l’installation ou de l’opération en cours.",

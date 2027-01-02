@@ -52,6 +52,11 @@ WITH recent(kind,id,machine,task,status,at) AS (
   SELECT 'network_result',id,NULL,id,status,ended_at FROM init_jobs
   WHERE ?4 AND job_type=?5 AND status IN ('success','failed')
     AND ended_at >= datetime('now','-7 days')
+  UNION ALL
+  SELECT 'application',h.id,NULL,h.install_id,h.status,h.ended_at
+  FROM application_history h JOIN application_installs a ON a.id=h.install_id
+  WHERE ?6 AND CASE WHEN a.machine_id IS NULL THEN ?8 ELSE ?7 END AND h.status='failed'
+    AND h.operation IN ('update','rollback','restore') AND h.ended_at >= datetime('now','-7 days')
 )
 SELECT r.kind,r.id,r.machine,r.task,r.status,unixepoch(r.at),
        COALESCE(NULLIF(TRIM(m.hostname),''),m.mac)
@@ -75,6 +80,7 @@ struct Notice {
 pub(super) fn available_to(account: &Account) -> bool {
     account.allows(Permission::DevicesRead)
         || account.allows(Permission::ActivityRead)
+        || account.allows(Permission::ApplicationsRead)
         || updates_for(account)
         || (account.admin && super::startup_updates::docker_enabled())
 }
@@ -103,13 +109,7 @@ pub(super) fn feed(db: &Connection, account: &Account, new_console: bool) -> Res
             });
         }
     }
-    notices.extend(recent(
-        db,
-        account.allows(Permission::DevicesRead),
-        account.allows(Permission::ActivityRead),
-        account.admin,
-        new_console,
-    )?);
+    notices.extend(recent(db, account, new_console)?);
     json_reply(StatusCode::OK, notices)
 }
 
@@ -141,16 +141,15 @@ fn update(state: &State) -> Option<Notice> {
     })
 }
 
-fn recent(
-    db: &Connection,
-    devices: bool,
-    activity: bool,
-    admin: bool,
-    new_console: bool,
-) -> rusqlite::Result<Vec<Notice>> {
+fn recent(db: &Connection, account: &Account, new_console: bool) -> rusqlite::Result<Vec<Notice>> {
+    let devices = account.allows(Permission::DevicesRead);
+    let activity = account.allows(Permission::ActivityRead);
+    let admin = account.admin;
+    let applications = account.allows(Permission::ApplicationsRead);
     let closed = super::activity::closed_sql("actions.id", "actions.machine_id");
     let mut statement = db.prepare(&RECENT.replace("{closed}", &closed))?;
-    let rows = statement.query_map(params![devices, activity, LIMIT, admin, APPLY_NETWORK, new_console], |row| {
+    let rows = statement.query_map(params![devices, activity, LIMIT, admin, APPLY_NETWORK, new_console,
+        applications && devices, applications && account.allows(Permission::RemoteRead)], |row| {
         let kind: String = row.get(0)?;
         let id: i64 = row.get(1)?;
         let task: Option<i64> = row.get(3)?;
@@ -173,6 +172,9 @@ fn recent(
                 tone,
                 at: Some(at),
             });
+        }
+        if kind == "application" {
+            return application(db, id, at);
         }
         let machine: i64 = row.get(2)?;
         let title = match (kind.as_str(), status.as_str()) {
@@ -213,6 +215,36 @@ fn recent(
         })
     })?;
     rows.collect()
+}
+
+fn application(db: &Connection, id: i64, at: i64) -> rusqlite::Result<Notice> {
+    db.query_row(
+        "SELECT h.install_id,COALESCE(r.name,a.application),
+           COALESCE(NULLIF(TRIM(m.hostname),''),m.mac,s.name),h.operation,h.step='retour' AND h.step_status='echec'
+         FROM application_history h JOIN application_installs a ON a.id=h.install_id
+         LEFT JOIN application_releases r ON r.id=a.release_id
+         LEFT JOIN machines m ON m.id=a.machine_id LEFT JOIN remote_hosts s ON s.id=a.remote_host_id
+         WHERE h.id=?1",
+        [id],
+        |row| {
+            let (name, host): (String, String) = (row.get(1)?, row.get(2)?);
+            let update = row.get::<_, String>(3)? == "update";
+            let stopped = row.get::<_, Option<bool>>(4)? == Some(true);
+            Ok(Notice {
+                key: format!("application:{id}:{at}"),
+                title: match (stopped, update) {
+                    (true, _) => "Application arrêtée",
+                    (false, true) => "Échec de la mise à jour d’une application",
+                    (false, false) => "Échec du retour d’une application",
+                },
+                detail: format!("{name} sur {host}"),
+                href: String::new(),
+                app: format!("/applications/{}", row.get::<_, i64>(0)?),
+                tone: "error",
+                at: Some(at),
+            })
+        },
+    )
 }
 
 #[cfg(test)]

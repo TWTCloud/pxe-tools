@@ -535,8 +535,13 @@ impl Worker<'_> {
     }
 
     fn application(&self, database: &Path, id: i64) -> Result<(), ErrorBox> {
-        use crate::applications::{bundle, ROOT};
-        let payload = serde_json::to_vec(&bundle(Path::new(ROOT))?)?;
+        use crate::applications::{operation_bundle, ROOT};
+        let files = operation_bundle(
+            &open(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+            Path::new(ROOT),
+            id,
+        )?;
+        let payload = serde_json::to_vec(&files)?;
         let mut child = self
             .python_command("application", Some(database), Some(id))
             .stdin(Stdio::piped())
