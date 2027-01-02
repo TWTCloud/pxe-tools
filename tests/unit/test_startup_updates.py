@@ -4,11 +4,14 @@
 
 from contextlib import closing
 import importlib.util
+import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -153,6 +156,101 @@ CORE = "0.1.0~beta71"
 NEWER = "0.1.0~beta72"
 
 
+CATALOGUE_TABLE = re.search(r"CREATE TABLE IF NOT EXISTS application_catalogue \(.*?\);",
+                            (ROOT / "app/db/schema.sqlite.sql").read_text(), re.S)[0]
+MODULE = ROOT / "modules/applications"
+
+
+class SignedCatalogue(unittest.TestCase):
+    """The catalogue read from a newer module package, which is never installed."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.archive = Path(directory.name) / "module.tar"
+        popen = subprocess.Popen
+        for target, name, value in (
+            # Only the unpacking by dpkg is replaced: the archive content is read for real.
+            (apt.subprocess, "Popen", lambda command, **options: popen(["/bin/cat", command[-1]], **options)),
+            (apt, "APPLICATIONS", MODULE),
+        ):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.execute(CATALOGUE_TABLE)
+        self.files = {str(path.relative_to(MODULE)): path.read_text()
+                      for path in MODULE.rglob("*") if path.is_file() and "__pycache__" not in path.parts}
+
+    def pack(self, files, links=()):
+        prefix = "./" + str(MODULE.relative_to("/"))
+        with tarfile.open(self.archive, "w") as archive:
+            for name, text in files.items():
+                entry = tarfile.TarInfo(f"{prefix}/{name}")
+                data = text.encode()
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+            for name in links:
+                entry = tarfile.TarInfo(f"{prefix}/{name}")
+                entry.type, entry.linkname = tarfile.SYMTYPE, "/etc/passwd"
+                archive.addfile(entry)
+
+    def refresh(self, version="0.1.0~beta99", failure=None):
+        class Channel:
+            @staticmethod
+            def catalogue(_package, _version):
+                if failure:
+                    raise failure
+                return apt.read_catalogue(self.archive)
+
+        with patch("sys.stderr", io.StringIO()):
+            apt.refresh_catalogue(self.db, Channel, {"twt-deploy-ansible": "0.1.0~beta77"},
+                                  {"twt-deploy-ansible": version} if version else {})
+        return self.db.execute("SELECT version,digest,files_json,refused_at IS NOT NULL FROM application_catalogue").fetchone()
+
+    def test_only_catalogue_files_of_a_newer_module_are_kept(self):
+        self.pack(self.files)
+        version, digest, text, refused = self.refresh()
+        self.assertEqual((version, refused), ("0.1.0~beta99", 0))
+        self.assertEqual(digest, hashlib.sha256(text.encode()).hexdigest())
+        files = json.loads(text)
+        self.assertEqual(files, {name: text for name, text in self.files.items() if name.startswith("catalogue/")})
+        self.assertNotIn("common/manage.py", files)
+        # Once this module is installed, its own catalogue takes over.
+        self.assertEqual(self.refresh(version=None), (None, None, None, 0))
+
+    def test_an_adapter_for_a_newer_engine_waits_for_the_module(self):
+        schema = json.loads(self.files["application.schema.json"])
+        for contract in (None, schema["x-contract"] + 1):
+            self.pack({**self.files, "application.schema.json": json.dumps({**schema, "x-contract": contract})})
+            self.assertEqual(self.refresh(version=f"0.1.0~beta{contract or 98}"),
+                             (f"0.1.0~beta{contract or 98}", None, None, 0))
+
+    def test_a_refused_catalogue_leaves_the_previous_one_in_place(self):
+        self.pack(self.files)
+        before = self.refresh(version="0.1.0~beta98")[:3]
+        manifest = "catalogue/umami/application.json"
+        unpinned = json.loads(self.files[manifest])
+        unpinned["images"]["db"] = "postgres:latest"
+        wrong = {
+            "unexpected file": ({**self.files, "catalogue/umami/hooks/run.sh": "id"}, ()),
+            "symbolic link": (self.files, ("catalogue/umami/support/lien",)),
+            "image without digest": ({**self.files, manifest: json.dumps(unpinned)}, ()),
+            "another application": ({**self.files, manifest: self.files["catalogue/gitea/application.json"]}, ()),
+            "unreadable adapter": ({**self.files, "catalogue/umami/adapter.py": "def ("}, ()),
+            "missing adapter": ({name: text for name, text in self.files.items() if name != "catalogue/umami/adapter.py"}, ()),
+        }
+        for reason, (files, links) in wrong.items():
+            with self.subTest(reason=reason):
+                self.pack(files, links)
+                self.assertEqual(self.refresh(), (*before, 1))
+        with self.subTest(reason="signature or digest refused by APT"):
+            self.pack(self.files)
+            self.assertEqual(self.refresh(failure=subprocess.CalledProcessError(100, ["apt-get"])), (*before, 1))
+        self.assertEqual(self.refresh()[3], 0)
+
+
 class SourceChannel(unittest.TestCase):
     """The suite of the server's own APT source, against the channel saved by the console."""
 
@@ -195,6 +293,9 @@ class SourceChannel(unittest.TestCase):
             def candidates(self, installed, **_):
                 return test.offers[self.channel]
 
+            def catalogue(self, package, version):
+                return None
+
             def module_candidate(self, package):
                 return None
 
@@ -208,7 +309,7 @@ class SourceChannel(unittest.TestCase):
                 return FakeApt(channel) if apt.configured_apt(channel, Path(work)) else None
 
         with closing(sqlite3.connect(":memory:")) as db, patch.object(apt.Apt, "installed", return_value=self.installed):
-            db.executescript("CREATE TABLE settings(key,value); CREATE TABLE users(id);")
+            db.executescript("CREATE TABLE settings(key,value); CREATE TABLE users(id);" + CATALOGUE_TABLE)
             db.executemany("INSERT INTO settings VALUES(?, ?)", [(apt.KEY, json.dumps(state)), *dict(settings).items()])
             db.commit()
             apt.process(db, select, lambda _: [])
