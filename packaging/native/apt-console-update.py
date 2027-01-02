@@ -3,6 +3,7 @@
 """Apply a confirmed package operation from the signed PXE Tools APT source."""
 
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from urllib.request import urlopen
@@ -35,6 +37,11 @@ CHANNELS = ('stable', 'test')
 CHANNEL_KEYRINGS = {suite: Path(f'/usr/share/keyrings/twt-deploy-{suite}-archive-keyring.gpg')
                     for suite in CHANNELS}
 KEYRING_PACKAGE = 'twt-deploy-archive-keyring'
+APPLICATIONS = Path('/usr/share/pxe-tools/applications')
+CATALOGUE_FILE = re.compile(
+    r'catalogue/([a-z][a-z0-9-]{0,30})/(?:application\.json|adapter\.py|support/[A-Za-z0-9_-][A-Za-z0-9._-]{0,80})')
+CATALOGUE_IMAGE = re.compile(r'[a-z0-9./_-]+:[A-Za-z0-9_.-]+@sha256:[a-f0-9]{64}')
+CATALOGUE_LIMIT = 8 * 1024 * 1024
 VERSION = re.compile(r'[0-9][A-Za-z0-9.+:~\-]{0,127}')
 ENVIRONMENT = {
     **os.environ, 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C',
@@ -337,25 +344,35 @@ class Apt:
                 result[package] = candidate
         return result
 
+    def download(self, candidates, directory, report):
+        apt_progress(
+            ['/usr/bin/apt-get', *self.options, 'download',
+             *(f'{package}={version}' for package, version in candidates.items())],
+            'dlstatus', report, cwd=directory,
+        )
+        packages = sorted(Path(directory).glob('*.deb'))
+        downloaded = {}
+        for path in packages:
+            package, version = subprocess.check_output(
+                ['/usr/bin/dpkg-deb', '-W', '--showformat=${Package}\t${Version}', path],
+                env=ENVIRONMENT, text=True,
+            ).strip().split('\t', 1)
+            downloaded[package] = version
+        if downloaded != candidates or len(packages) != len(candidates):
+            raise RuntimeError('Downloaded packages do not match the approved update')
+        return packages
+
+    def catalogue(self, package, version):
+        # APT verifies the archive signature, then the package digest. Nothing is installed.
+        with tempfile.TemporaryDirectory(prefix='catalogue-', dir=self.work) as directory:
+            archive, = self.download({package: version}, directory, lambda _: None)
+            return read_catalogue(archive)
+
     def install(self, candidates, report, *, module_core_version=None, module_core_package=CORE):
         # Authenticate the selected PXE Tools packages against the dedicated
         # signed repository, then resolve system dependencies with normal APT sources.
         with tempfile.TemporaryDirectory(prefix='packages-', dir=self.work) as directory:
-            apt_progress(
-                ['/usr/bin/apt-get', *self.options, 'download',
-                 *(f'{package}={version}' for package, version in candidates.items())],
-                'dlstatus', lambda value: report('download', value), cwd=directory,
-            )
-            packages = sorted(Path(directory).glob('*.deb'))
-            downloaded = {}
-            for path in packages:
-                package, version = subprocess.check_output(
-                    ['/usr/bin/dpkg-deb', '-W', '--showformat=${Package}\t${Version}', path],
-                    env=ENVIRONMENT, text=True,
-                ).strip().split('\t', 1)
-                downloaded[package] = version
-            if downloaded != candidates or len(packages) != len(candidates):
-                raise RuntimeError('Downloaded packages do not match the approved update')
+            packages = self.download(candidates, directory, lambda value: report('download', value))
             report('prepare', None)
             subprocess.run(['/usr/bin/apt-get', *APT_SECURITY, 'update'], env=ENVIRONMENT, check=True)
             report('apply', None)
@@ -376,6 +393,77 @@ class Apt:
                  'install', *packages, *pins],
                 'pmstatus', lambda value: report('apply', value),
             )
+
+
+def read_catalogue(archive):
+    """Return the catalogue files of a module package, or None when they need a newer engine."""
+    files, size = {}, 0
+    prefix = f'{APPLICATIONS.relative_to("/")}/'
+    with subprocess.Popen(['/usr/bin/dpkg-deb', '--fsys-tarfile', archive],
+                          stdout=subprocess.PIPE, env=ENVIRONMENT) as content:
+        with tarfile.open(fileobj=content.stdout, mode='r|') as entries:
+            for entry in entries:
+                name = entry.name.removeprefix('./')
+                if entry.isdir() or not name.startswith(prefix):
+                    continue
+                name = name.removeprefix(prefix)
+                if name != 'application.schema.json' and not name.startswith('catalogue/'):
+                    continue
+                size += entry.size
+                if (not entry.isreg() or size > CATALOGUE_LIMIT or name in files
+                        or name.startswith('catalogue/') and not CATALOGUE_FILE.fullmatch(name)):
+                    raise ValueError(f'Unexpected catalogue entry: {name}')
+                files[name] = entries.extractfile(entry).read().decode('utf-8')
+    if content.returncode:
+        raise ValueError('Unreadable module package')
+    contract = json.loads(files.pop('application.schema.json', '{}')).get('x-contract')
+    installed = json.loads((APPLICATIONS / 'application.schema.json').read_text(encoding='utf-8'))
+    if contract is None or contract != installed.get('x-contract'):
+        return None
+    check_catalogue(files)
+    return files
+
+
+def check_catalogue(files):
+    applications = {CATALOGUE_FILE.fullmatch(name)[1] for name in files}
+    if not applications:
+        raise ValueError('Empty application catalogue')
+    for application in applications:
+        manifest = json.loads(files.get(f'catalogue/{application}/application.json', 'null'))
+        adapter = files.get(f'catalogue/{application}/adapter.py')
+        if not isinstance(manifest, dict) or manifest.get('id') != application or adapter is None:
+            raise ValueError(f'Incomplete catalogue application: {application}')
+        compile(adapter, f'{application}/adapter.py', 'exec')
+        images = dict(manifest['images'])
+        versions = images.pop('web')
+        if manifest.get('version') not in versions or not all(
+                isinstance(image, str) and CATALOGUE_IMAGE.fullmatch(image)
+                for image in (*versions.values(), *images.values())):
+            raise ValueError(f'Invalid catalogue application: {application}')
+
+
+def refresh_catalogue(db, apt, installed, candidates):
+    """Keep the catalogue of a newer module, without installing that module."""
+    module = RENAMED[MODULE]
+    if module not in installed:
+        return
+    version = candidates.get(module)
+    try:
+        if db.execute('SELECT version FROM application_catalogue').fetchone() != (version,):
+            files = apt.catalogue(module, version) if version is not None else None
+            text = json.dumps(files, ensure_ascii=False, sort_keys=True) if files else None
+            digest = hashlib.sha256(text.encode()).hexdigest() if text else None
+            db.execute(
+                'INSERT INTO application_catalogue(id,version,digest,files_json) VALUES(1,?,?,?) '
+                'ON CONFLICT(id) DO UPDATE SET version=excluded.version,digest=excluded.digest,'
+                'files_json=excluded.files_json', (version, digest, text))
+        db.execute('UPDATE application_catalogue SET read_at=CURRENT_TIMESTAMP,refused_at=NULL')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SyntaxError, RuntimeError, tarfile.TarError,
+            subprocess.SubprocessError, sqlite3.Error) as error:
+        db.rollback()
+        print(f'PXE Tools application catalogue refused: {error}', file=sys.stderr)
+        db.execute('UPDATE application_catalogue SET refused_at=CURRENT_TIMESTAMP')
+    db.commit()
 
 
 def get_state(db):
@@ -507,6 +595,7 @@ def process(db, select_apt, blockers, *, recover=False):
         set_state(db, state, installed=installed, candidates=candidates, candidate_channel=channel,
                   checked_at=int(time.time()))
         if not installing:
+            refresh_catalogue(db, apt, installed, candidates)
             set_state(db, state, phase='available' if candidates else 'up_to_date')
             return
         if not install_module and (candidates != approved or not candidates):

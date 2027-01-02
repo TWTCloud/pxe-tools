@@ -8,7 +8,7 @@ const TELEPHONE = { width: 390, height: 844 };
 test("le clavier parcourt la page dans l’ordre, et chaque arrêt se voit", async ({ page }) => {
   await ouvrir(page, "/activite", "Activité");
   await parcourirAuClavier(page, [
-    "Aller au contenu", "TWT Deploy, accueil", /^Recherche rapide/, "Accueil", "Appareils", "Activité", "Systèmes", "Sur ce serveur", "Catalogue",
+    "Aller au contenu", "TWT Deploy, accueil", /^Recherche rapide/, "Accueil", "Appareils", "Applications", "Activité", "Systèmes", "Sur ce serveur", "Catalogue",
     "Modèles d’installation", "Réglages", "Réduire le menu",
     "Aide", /^Notifications/, "Mon compte",
   ]);

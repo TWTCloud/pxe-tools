@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+mod releases;
+
+pub(crate) use releases::{
+    available, catalogue_status, detail, follow_installed_module, keep, operation_bundle, overview,
+    previous_versions,
+};
+
 use crate::{instance_secrets, setting};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Deserialize;
@@ -18,12 +25,21 @@ type Outcome<T> = Result<T, Box<dyn Error + Send + Sync>>;
 pub(crate) const ROOT: &str = "/usr/share/pxe-tools/applications";
 const FILES: &str = include_str!("../../modules/applications/files.sha256");
 
+pub(crate) type Files = Vec<(String, String)>;
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Only the verified bytes are sent to the worker. Ansible never opens the installed tree.
-pub(crate) fn bundle(root: &Path) -> Outcome<Vec<(&'static str, String)>> {
+pub(crate) fn installed_bundle(root: &Path) -> Outcome<Files> {
     FILES
         .lines()
         .map(|line| {
-            let (digest, name) = line
+            let (expected, name) = line
                 .split_once("  ")
                 .expect("compiled applications file list");
             let refused =
@@ -41,24 +57,34 @@ pub(crate) fn bundle(root: &Path) -> Outcome<Vec<(&'static str, String)>> {
             if bytes.len() > 1024 * 1024 {
                 return Err(refused().into());
             }
-            let actual: String = Sha256::digest(&bytes)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
-            if actual != digest {
+            if digest(&bytes) != expected {
                 return Err(refused().into());
             }
-            Ok((name, String::from_utf8(bytes)?))
+            Ok((name.to_owned(), String::from_utf8(bytes)?))
         })
         .collect()
 }
 
-pub(crate) fn catalogue(root: &Path) -> Outcome<Vec<Value>> {
-    bundle(root)?
-        .into_iter()
+/// The installed engine with the most recent catalogue. A received catalogue never replaces the engine.
+pub(crate) fn bundle(db: &Connection, root: &Path) -> Outcome<Files> {
+    let mut files = installed_bundle(root)?;
+    if let Some(received) = releases::received(db)? {
+        files.retain(|(name, _)| !name.starts_with("catalogue/"));
+        files.extend(received);
+    }
+    Ok(files)
+}
+
+fn manifests(files: &Files) -> Outcome<Vec<Value>> {
+    files
+        .iter()
         .filter(|(name, _)| name.starts_with("catalogue/") && name.ends_with("/application.json"))
-        .map(|(_, text)| Ok(serde_json::from_str(&text)?))
+        .map(|(_, text)| Ok(serde_json::from_str(text)?))
         .collect()
+}
+
+pub(crate) fn catalogue(db: &Connection, root: &Path) -> Outcome<Vec<Value>> {
+    manifests(&bundle(db, root)?)
 }
 
 pub(crate) enum Target {
@@ -72,6 +98,7 @@ pub(crate) struct Request<'a> {
     pub(crate) version: Option<&'a str>,
     pub(crate) settings: &'a Map<String, Value>,
     pub(crate) facade: &'a Value,
+    pub(crate) actor: &'a str,
 }
 
 #[derive(Debug)]
@@ -152,7 +179,8 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) 
             return Err(Invalid("applications", reason).into());
         }
     }
-    let manifest = catalogue(root)?
+    let files = bundle(tx, root)?;
+    let manifest = manifests(&files)?
         .into_iter()
         .find(|app| app["id"] == request.application)
         .ok_or(Invalid(
@@ -265,24 +293,49 @@ pub(crate) fn enqueue(tx: &Transaction<'_>, root: &Path, request: &Request<'_>) 
             (None, None, Some(id), Some(fingerprint))
         }
     };
+    let release = releases::pin(tx, &files, request.application, version)?;
     tx.query_row(
         "INSERT INTO application_installs(machine_id,machine_action_id,remote_host_id,remote_fingerprint,
-         application,version,settings_json,settings_cipher,facade_json)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT DO NOTHING RETURNING id",
+         application,version,settings_json,settings_cipher,facade_json,release_id,requested_by)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT DO NOTHING RETURNING id",
         params![machine, action, remote, fingerprint, request.application, version, serde_json::to_string(&settings)?,
-                cipher, serde_json::to_string(request.facade)?],
+                cipher, serde_json::to_string(request.facade)?, release, request.actor],
         |row| row.get(0),
     ).optional()?.ok_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists,
         "Cette application est déjà programmée pour cette cible.").into())
 }
 
-pub(crate) fn retry(db: &Connection, id: i64) -> rusqlite::Result<bool> {
+/// Takes the files of the current catalogue again: the first attempt may have failed because of them.
+pub(crate) fn retry(db: &Connection, root: &Path, id: i64, actor: &str) -> Outcome<bool> {
+    let Some((application, version)) = db
+        .query_row(
+            "SELECT application,version FROM application_installs WHERE id=?1",
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let files = bundle(db, root)?;
+    let release = if offers(&manifests(&files)?, &application, &version) {
+        Some(releases::pin(db, &files, &application, &version)?)
+    } else {
+        None
+    };
     Ok(db.execute(
         "UPDATE application_installs SET status='pending',reason=NULL,step=NULL,step_status=NULL,
+         failed_step=NULL,steps_json=NULL,replaced_backup=NULL,requested_by=?3,
+         release_id=COALESCE(?2,release_id),
          started_at=NULL,ended_at=NULL,updated_at=CURRENT_TIMESTAMP
          WHERE id=?1 AND operation='install' AND status IN ('failed','interrupted')",
-        [id],
+        params![id, release, actor],
     )? == 1)
+}
+
+fn offers(apps: &[Value], application: &str, version: &str) -> bool {
+    apps.iter()
+        .any(|app| app["id"] == application && app["images"]["web"].get(version).is_some())
 }
 
 const SUMMARY: &str =
@@ -290,6 +343,9 @@ const SUMMARY: &str =
          'remote_host_id',remote_host_id,'application',application,'version',version,'address',address,
          'settings',json(settings_json),'facade',json(facade_json),'step',step,'step_status',step_status,
          'status',status,'reason',reason,'operation',operation,'last_backup',last_backup,
+         'target_version',CASE WHEN operation IN ('update','rollback','restore') THEN update_version END,
+         'kept',json(CASE WHEN kept_version THEN 'true' ELSE 'false' END),
+         'failed_step',failed_step,'requested_by',requested_by,'steps',json(COALESCE(steps_json,'[]')),
          'last_backup_at',strftime('%Y-%m-%dT%H:%M:%SZ',last_backup_at),
          'access_expires_at',CASE WHEN access_expires_at>unixepoch()
              AND (access_request_id IS NULL OR access_request_id<0)
@@ -338,39 +394,73 @@ pub(crate) fn installed_device(tx: &Connection, id: i64) -> rusqlite::Result<Opt
     .optional()
 }
 
-pub(crate) fn update_version(
-    root: &Path,
-    application: &str,
-    version: Option<&str>,
-) -> Outcome<Option<String>> {
-    Ok(catalogue(root)?
-        .iter()
-        .find(|app| app["id"] == application)
-        .and_then(|app| {
-            let version = version.or_else(|| app["version"].as_str())?;
-            app["images"]["web"]
-                .get(version)
-                .map(|_| version.to_owned())
-        }))
+pub(crate) enum Change<'a> {
+    Update(&'a str),
+    /// Keeps the current data.
+    Rollback(&'a str),
+    /// Brings back the data copied just before leaving this version.
+    Restore {
+        version: &'a str,
+        backup: &'a str,
+    },
+    Backup,
+    RestoreLast,
+    ResetAccess,
+    Remove,
+    /// Puts back what an interrupted operation left aside, or starts the application again.
+    Recover,
+}
+
+impl Change<'_> {
+    fn operation(&self) -> &'static str {
+        match self {
+            Self::Update(_) => "update",
+            Self::Rollback(_) => "rollback",
+            Self::Restore { .. } | Self::RestoreLast => "restore",
+            Self::Backup => "backup",
+            Self::ResetAccess => "reset-access",
+            Self::Remove => "remove",
+            Self::Recover => "recover",
+        }
+    }
 }
 
 pub(crate) fn queue_operation(
     db: &Connection,
+    root: &Path,
     id: i64,
-    operation: &str,
+    change: &Change<'_>,
     request: i64,
-    version: Option<&str>,
-) -> rusqlite::Result<bool> {
+    actor: &str,
+) -> Outcome<bool> {
+    let operation = change.operation();
+    let (version, backup) = match change {
+        Change::Update(version) | Change::Rollback(version) => (Some(*version), None),
+        Change::Restore { version, backup } => (Some(*version), Some(*backup)),
+        _ => (None, None),
+    };
+    let release = match version {
+        Some(version) => {
+            let returning = !matches!(change, Change::Update(_));
+            releases::target(db, root, id, version, returning)?
+        }
+        None => None,
+    };
+    if release.is_none() && matches!(change, Change::Update(_) | Change::Rollback(_)) {
+        return Ok(false);
+    }
     Ok(db.execute(
         "UPDATE application_installs SET operation=?2,operation_id=?3,update_version=?4,
+         target_release_id=?5,restore_from=?6,requested_by=?7,
+         failed_step=NULL,steps_json=NULL,replaced_backup=NULL,
          status='pending',reason=NULL,step=NULL,step_status=NULL,started_at=NULL,ended_at=NULL,
          updated_at=CURRENT_TIMESTAMP,
          access_cipher=CASE WHEN ?2 NOT IN ('reset-access','restore','remove') THEN access_cipher END,
          access_expires_at=CASE WHEN ?2 NOT IN ('reset-access','restore','remove') THEN access_expires_at END,
          access_request_id=CASE WHEN ?2 NOT IN ('reset-access','restore','remove') THEN access_request_id END
-         WHERE id=?1 AND status NOT IN ('pending','running') AND
-           CASE WHEN ?2='restore' THEN last_backup IS NOT NULL ELSE address IS NOT NULL END",
-        params![id, operation, request, version],
+         WHERE id=?1 AND status NOT IN ('pending','running') AND NOT (?2='update' AND kept_version) AND
+           CASE WHEN ?2='restore' THEN COALESCE(?6,last_backup) IS NOT NULL ELSE address IS NOT NULL END",
+        params![id, operation, request, version, release, backup, actor],
     )? == 1)
 }
 

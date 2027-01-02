@@ -38,8 +38,26 @@ Ces installations sont fournies avec TWT Deploy.
 4. **Ouvrir.** Suivez le lien de l’adresse, copiez-le ou utilisez **Ouvrir l’application**. L’encadré « Tout est prêt »
    indique quand le premier accès expire. **Afficher l’accès** permet de copier l’identifiant et le mot de passe.
 5. **Suivre.** La fiche indique la version, l’état **En service** après une installation réussie et la dernière
-   sauvegarde. Le menu **Actions** permet de mettre à jour, sauvegarder, réinitialiser l’accès, restaurer ou retirer
-   une application selon les droits et l’état.
+   sauvegarde. Le menu **Actions** permet de sauvegarder, réinitialiser l’accès, restaurer ou retirer une application
+   selon les droits et l’état.
+6. **Mettre à jour.** La page **Applications** réunit les applications de tous les serveurs, avec leur version et la
+   nouvelle version proposée. Chaque fiche montre les nouveautés, lance la mise à jour après confirmation et suit ses
+   étapes. Aucune version ne s’installe sans cette demande.
+
+### Versions d’une application
+
+- **Version fixe.** Une version désigne des images par leur empreinte et des fichiers par la leur. TWT Deploy garde la
+  fiche de chaque version installée : elle ne change plus, même si le catalogue évolue.
+- **Catalogue.** Avec les paquets APT, TWT Deploy lit le catalogue du paquet `twt-deploy-ansible` publié, sans
+  l’installer. La signature du dépôt et l’empreinte du paquet sont vérifiées avant toute lecture. Un catalogue refusé
+  n’est pas utilisé et la console le signale. Avec Docker et RPM, le catalogue reste celui livré avec TWT Deploy.
+- **Échec.** L’adresse reste fermée pendant la mise à jour. Si l’application ne répond pas, l’ancienne version et ses
+  données sont remises. Rien n’est relancé sans demande.
+- **Rester sur une version.** La fiche bloque les mises à jour de l’application, y compris par l’API, jusqu’à ce
+  que ce choix soit levé.
+- **Revenir à une version.** Si l’ancienne version sait lire les données actuelles, elles sont conservées. Sinon, la
+  sauvegarde faite avant la mise à jour est restaurée : la fiche indique les données perdues et demande de saisir le nom
+  de l’application.
 
 Une application s'ajoute aussi plus tard, sur une machine déjà installée ou sur un serveur existant.
 

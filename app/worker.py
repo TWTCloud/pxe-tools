@@ -2216,10 +2216,12 @@ def application_machine_session(job: dict):
     return machine_session(job["machine_id"], job["machine_action_id"])
 
 
-APPLICATION_STEPS = {"machine", "base", "application", "certificat", "controle"}
-APPLICATION_STEP_STATES = {"en_cours", "ok", "echec", "delegue", "sauvegardee", "retiree"}
+APPLICATION_STEPS = {"machine", "base", "application", "certificat", "controle", "retour"}
+APPLICATION_STEP_STATES = {"en_cours", "ok", "echec", "delegue", "demarree", "sauvegardee", "retiree"}
 APPLICATION_STEP = re.compile(
-    r'^\s*"msg": "PXE_APPLICATION_STEP ([a-z]+) ([a-z_]+)"\s*,?\s*$')
+    r'^\s*"msg": "PXE_APPLICATION_STEP ([a-z]+) ([a-z_]+)(?: ([0-9]{1,12}))?"\s*,?\s*$')
+APPLICATION_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)+(?:-[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)?")
+APPLICATION_BACKUP = re.compile(r"/var/lib/pxe-tools-applications/backups/[a-z][a-z0-9-]{0,60}\.tar")
 APPLICATION_JOURNAL = re.compile(
     r'^\s*"msg": "(/tmp/pxe-tools-applications-[a-zA-Z0-9_]+/progress\.jsonl)"\s*,?\s*$')
 APPLICATION_FAILURE_JOURNAL = re.compile(
@@ -2227,27 +2229,39 @@ APPLICATION_FAILURE_JOURNAL = re.compile(
     r'(/var/lib/pxe-tools-applications/[a-z][a-z0-9-]{0,30}\.failure\.log)"\s*,?\s*$')
 
 
-def application_progress(journal: str):
-    for line in reversed(journal.splitlines()):
+def application_events(journal: str) -> list:
+    events = []
+    for line in journal.splitlines():
         try:
             event = json.loads(line)
-            step, state = event["etape"], event["etat"]
+            step, state, at = event["etape"], event["etat"], event.get("at")
             if step in APPLICATION_STEPS and state in APPLICATION_STEP_STATES:
-                return step, state
-        except (ValueError, KeyError, TypeError):
+                events.append([step, state, at if type(at) is int else None])
+        except (ValueError, KeyError, TypeError, AttributeError):
             continue
-    return None
+    return events
+
+
+def application_failure(events: list) -> str:
+    if not events or events[-1][0] != "retour":
+        return "Vérifiez la machine avant de relancer."
+    if events[-1][1] == "ok":
+        return "L’application et ses données ont été remises dans leur état précédent."
+    return "L’état précédent n’a pas pu être remis. Sa copie est conservée sur la machine."
 
 
 def run_application(id: int, bundle: list) -> None:
     from crypto import decrypt, encrypt
 
-    def record(step, state):
+    def record(events):
+        step, state, _ = events[-1]
+        failed = next((name for name, outcome, _ in events if outcome == "echec" and name != "retour"), None)
+        steps = json.dumps(events)
         with db_connect() as db:
-            db.execute("UPDATE application_installs SET step=?,step_status=?,updated_at=CURRENT_TIMESTAMP "
-                       "WHERE id=? AND operation_id IS ? AND status='running' "
-                       "AND (step IS NOT ? OR step_status IS NOT ?)",
-                       (step, state, id, job["operation_id"], step, state))
+            db.execute("UPDATE application_installs SET step=?,step_status=?,failed_step=?,steps_json=?,"
+                       "updated_at=CURRENT_TIMESTAMP "
+                       "WHERE id=? AND operation_id IS ? AND status='running' AND steps_json IS NOT ?",
+                       (step, state, failed, steps, id, job["operation_id"], steps))
 
     with db_connect() as db:
         job = db.execute("SELECT * FROM application_installs WHERE id=? AND status='running'", (id,)).fetchone()
@@ -2266,12 +2280,12 @@ def run_application(id: int, bundle: list) -> None:
                 settings.update(json.loads(decrypt(job["settings_cipher"])))
             address = "https://" + settings["hostname"].lower()
             request.update(version=version, facade=json.loads(job["facade_json"]), settings=settings)
-        elif operation == "update":
+        elif operation in ("update", "rollback"):
             version = request["version"] = job["update_version"]
         elif operation == "backup":
             request["backup"] = f'/var/lib/pxe-tools-applications/backups/api-{id}-{job["operation_id"]}.tar'
         elif operation == "restore":
-            request["backup"] = job["last_backup"]
+            request["backup"] = job["restore_from"] or job["last_backup"]
         session = (remote_session(job["remote_host_id"], job["remote_fingerprint"])
                    if job["remote_host_id"] is not None else application_machine_session(job))
         with session as opened:
@@ -2304,7 +2318,7 @@ def run_application(id: int, bundle: list) -> None:
                    "ANSIBLE_NOCOLOR": "1", "ANSIBLE_STDOUT_CALLBACK": "default"}
             stop = threading.Event()
             observer = None
-            final_event = None
+            final_events = []
             failure_journal = None
 
             def observe(path):
@@ -2316,24 +2330,23 @@ def run_application(id: int, bundle: list) -> None:
                             command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=5,
                             env=remote_hosts.SSH_ENV, **opened.process_options,
                         )
-                        if journal.returncode == 0 and (event := application_progress(journal.stdout)):
-                            record(*event)
+                        if journal.returncode == 0 and (events := application_events(journal.stdout)):
+                            record(events)
                     except (OSError, sqlite3.Error, subprocess.TimeoutExpired):
                         pass
                     stop.wait(2)
 
             def output(line):
-                nonlocal observer, final_event, failure_journal
+                nonlocal observer, failure_journal
                 if observer is None and (match := APPLICATION_JOURNAL.fullmatch(line)):
                     observer = threading.Thread(target=observe, args=(match[1],), daemon=True)
                     observer.start()
                 if match := APPLICATION_STEP.fullmatch(line):
-                    step, state = match.groups()
+                    step, state, at = match.groups()
                     if step in APPLICATION_STEPS and state in APPLICATION_STEP_STATES:
+                        final_events.append([step, state, int(at) if at else None])
                         if observer is None:
-                            record(step, state)
-                        else:
-                            final_event = step, state
+                            record(final_events)
                 if match := APPLICATION_FAILURE_JOURNAL.fullmatch(line):
                     failure_journal = match[1]
 
@@ -2344,12 +2357,12 @@ def run_application(id: int, bundle: list) -> None:
                 stop.set()
                 if observer is not None:
                     observer.join()
-                if final_event is not None:
-                    record(*final_event)
+                if final_events:
+                    record(final_events)
             if code is None:
                 raise RemoteRefused(PLAYBOOK_TIMED_OUT.format(hostname=opened.host["name"]))
             if code:
-                reason = "Vérifiez la machine avant de relancer."
+                reason = application_failure(final_events)
                 if failure_journal:
                     reason += f"\nJournal technique sur la machine : {failure_journal}"
                 raise RemoteRefused(reason)
@@ -2366,12 +2379,20 @@ def run_application(id: int, bundle: list) -> None:
         elif operation == "restore":
             address = "https://" + json.loads(job["settings_json"])["hostname"].lower()
             version = result["version"]
-            if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version):
+            if (not isinstance(version, str) or not APPLICATION_VERSION.fullmatch(version)
+                    or job["update_version"] not in (None, version)):
                 raise RemoteRefused("La version restaurée est invalide.")
+        elif operation == "recover":
+            version = result["version"]
+            if not isinstance(version, str) or not APPLICATION_VERSION.fullmatch(version):
+                raise RemoteRefused("La version remise en service est invalide.")
         if (operation != "remove" and result["version"] != version) or result["address"] != address:
             raise RemoteRefused("L’adresse ou la version retournée diffère de la demande.")
         if operation == "backup" and result.get("backup") != request["backup"]:
             raise RemoteRefused("Le chemin de la sauvegarde retournée diffère de la demande.")
+        replaced = result.get("replaced_backup")
+        if replaced is not None and not (isinstance(replaced, str) and APPLICATION_BACKUP.fullmatch(replaced)):
+            raise RemoteRefused("Le chemin de la sauvegarde retournée est invalide.")
         access = result.get("access")
         cipher = None
         if operation == "reset-access" or (operation == "install" and access is not None):
@@ -2382,8 +2403,13 @@ def run_application(id: int, bundle: list) -> None:
         final_step = "application" if operation in ("reset-access", "remove") else "controle"
         final_state = "retiree" if operation == "remove" else "ok"
         with db_connect() as db:
+            release = job["target_release_id"] or job["release_id"]
+            if job["target_release_id"] is None and version != job["version"]:
+                release = db.execute("SELECT max(id) FROM application_releases WHERE application=? AND version=?",
+                                     (job["application"], version)).fetchone()[0]
             if db.execute(
                 "UPDATE application_installs SET status='success',address=:address,version=:version,"
+                "release_id=:release,replaced_backup=:replaced,"
                 "last_backup=COALESCE(:backup,last_backup),"
                 "last_backup_at=CASE WHEN :backup IS NOT NULL THEN CURRENT_TIMESTAMP ELSE last_backup_at END,"
                 "access_cipher=COALESCE(:cipher,access_cipher),"
@@ -2391,7 +2417,8 @@ def run_application(id: int, bundle: list) -> None:
                 "access_request_id=CASE WHEN :cipher IS NOT NULL THEN :access_request ELSE access_request_id END,"
                 "ended_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=:id AND status='running' "
                 "AND operation_id IS :operation_id AND step=:step AND step_status=:state",
-                {"address": address, "version": version, "backup": result.get("backup") if operation == "backup" else None, "cipher": cipher,
+                {"address": address, "version": version, "release": release, "replaced": replaced,
+                 "backup": result.get("backup") if operation == "backup" else None, "cipher": cipher,
                  "access_request": job["operation_id"] if operation == "reset-access" else None,
                  "id": id, "operation_id": job["operation_id"], "step": final_step, "state": final_state},
             ).rowcount != 1:

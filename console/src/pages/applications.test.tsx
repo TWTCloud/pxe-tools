@@ -48,6 +48,7 @@ test("l’inventaire déclenche un conseil pour chaque ressource connue et insuf
 const APP: ApplicationInstallee = {
   id: 1, name: "Exemple", application: "exemple", address: null, version: "1.0", operation: "install", status: "pending",
   last_backup: null, last_backup_at: null, step: null, step_status: null, reason: null,
+  target_version: null, kept: false, steps: [], ended_at: null,
 };
 
 test("seules les opérations en attente, en cours ou interrompues affichent une barre", () => {

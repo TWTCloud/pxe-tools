@@ -45,8 +45,8 @@ test("masque_ce_que_le_compte_ne_peut_pas_faire", () => {
   expect(fiche(LECTEUR, "materiel")).not.toContain("Télécharger le relevé complet");
 
   // Le menu latéral
-  expect(rubriques(LECTEUR)).toEqual({ accueil: false, appareils: true, activite: false, images: false, modeles: false, reglages: false });
-  expect(Object.values(rubriques(ADMINISTRATEUR))).not.toContain(false);
+  expect(rubriques(LECTEUR)).toEqual({ accueil: false, appareils: true, applications: false, activite: false, images: false, modeles: false, reglages: false });
+  expect(Object.values(rubriques({ ...ADMINISTRATEUR, permissions: [...ADMINISTRATEUR.permissions, "applications.read"] }))).not.toContain(false);
 });
 
 test("un_refus_du_serveur_est_explique", () => {

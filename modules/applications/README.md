@@ -41,6 +41,8 @@ ansible-playbook -i inventaire --limit cible modules/applications/applications.y
 | --- | --- |
 | `install` | `settings`, `facade`. Vous pouvez choisir une `version` présente dans le catalogue. |
 | `update` | La `version` est facultative. Sans elle, la version courante du catalogue est choisie. |
+| `rollback` | `version`, plus ancienne que celle installée et présente dans le catalogue transmis. Les données restent en place. À réserver aux versions qui relisent les mêmes données. |
+| `recover` | Aucun. Termine le retour d’une opération interrompue, ou relance l’application et la contrôle. |
 | `backup` | `backup`, chemin absolu d’un nouveau fichier sur la cible, hors des dossiers des applications. |
 | `restore` | `backup`, chemin absolu sur la cible. Vous pouvez donner une `facade` adaptée à la nouvelle machine. Conservez le nom d’hôte de l’application et repointez son DNS. |
 | `reset-access` | Aucun. TWT Status refuse cette action jusqu’à la version 1.5.0 et garde le mot de passe en place. |
@@ -55,7 +57,9 @@ la remise unique lors de son raccordement au module.
 
 Pendant l’exécution, le chemin du journal JSONL est indiqué sur la cible.
 Chaque ligne a une clé `etape` (`machine`, `base`, `application`,
-`certificat`, `controle`) et une clé `etat`. Ansible restitue les étapes
+`certificat`, `controle`, `retour`), une clé `etat` et une clé `at`, l’heure Unix.
+Après un échec, l’étape en cause porte `echec`, puis `retour` indique si l’état
+précédent a été remis. Ansible restitue les étapes
 à la fin et retire le dossier temporaire de la cible. La fiche de l’application
 affiche le chemin du journal technique si l’opération échoue.
 
@@ -67,6 +71,20 @@ les playbooks sous `/usr/share/pxe-tools/applications`. Le serveur vérifie leur
 empreinte avant de transmettre une copie au worker. Si vous modifiez ces
 fichiers dans les sources, actualisez `files.sha256` et reconstruisez ensemble
 le serveur et son paquet Ansible ou son image Docker.
+
+Avec les paquets APT, chaque recherche de mises à jour lit aussi le catalogue du
+module le plus récent du canal choisi. APT vérifie la signature du dépôt et
+l’empreinte du paquet, sans l’installer. TWT Deploy contrôle ensuite les fichiers
+de `catalogue/` et les propose. Le moteur reste celui du paquet installé. Un
+catalogue mal signé ou incomplet est refusé, et le précédent reste en place.
+`x-contract`, dans `application.schema.json`, lie les adaptateurs au moteur :
+augmentez-le quand un adaptateur demande un moteur plus récent. TWT Deploy attend
+alors la mise à jour de son propre module. L’image Docker et le paquet RPM
+utilisent le catalogue qu’ils contiennent.
+
+À l’installation et à chaque mise à jour, TWT Deploy garde une fiche de la
+version : ses images avec leur empreinte, ses fichiers et leur empreinte. Un
+retour à cette version reprend exactement cette fiche.
 
 ## Choisir la façade
 
@@ -105,6 +123,11 @@ de l’image. Le manifeste fournit une courte description et les titres des
 volets dans `field_groups`. Un champ avec `group: null` s’affiche directement.
 Pour le ranger dans un volet, indiquez une clé de `field_groups` dans `group`.
 Vous pouvez ajouter un dossier sans modifier le module commun.
+Décrivez chaque version dans `releases` : sa date de publication (`published`) et
+ses nouveautés en français et en anglais (`notes`). Ajoutez `data_compatible_from`
+si une version plus ancienne relit les données après celle-ci, et donnez la plus
+ancienne. Vérifiez-le dans les migrations de l’éditeur. Sans ce champ, la console
+annonce que la version modifie la base, et un retour restaure la sauvegarde.
 Si l’éditeur ne publie pas d’image pour les deux architectures, indiquez dans
 `architectures` celles qu’il fournit. Le module refuse les autres avant toute
 modification de la cible et la CI essaie seulement les architectures indiquées.

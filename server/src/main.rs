@@ -40,7 +40,7 @@ use std::io::Read;
 use std::net::IpAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tiny_http::{Header, Method, Response, Server};
 
 const MONITORING: &str = "/api/monitoring/installs";
@@ -840,7 +840,29 @@ fn connect(path: &Path, mode: OpenFlags) -> rusqlite::Result<Connection> {
     if mode.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
         db.pragma_update(None, "foreign_keys", true)?;
     }
+    wait_for_wal(&db)?;
     Ok(db)
+}
+
+/// SQLite deletes the WAL files when the last connection closes. A root process
+/// recreates them, then gives them to the database owner in a second step.
+/// Between the two, the web account cannot open them.
+fn wait_for_wal(db: &Connection) -> rusqlite::Result<()> {
+    let start = Instant::now();
+    loop {
+        match db.query_row("PRAGMA schema_version", [], |_| Ok(())) {
+            Err(error)
+                if error.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen) =>
+            {
+                if start.elapsed() >= Duration::from_secs(1) {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The caller's own query reports any other error.
+            _ => return Ok(()),
+        }
+    }
 }
 
 fn setting(db: &Connection, key: &str) -> rusqlite::Result<String> {
@@ -975,5 +997,41 @@ fn php_truthy(value: &Value) -> bool {
         Value::String(value) => !matches!(value.as_str(), "" | "0"),
         Value::Array(value) => !value.is_empty(),
         Value::Object(value) => !value.is_empty(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_waits_until_the_wal_files_are_readable() {
+        let directory = std::env::temp_dir().join(random_hex::<16>().unwrap());
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("server.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE fixture(id INTEGER);")
+            .unwrap();
+        // State left by a root process between the creation of the file and its chown.
+        let shared = directory.join("server.sqlite-shm");
+        fs::write(&shared, "").unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(fs::File::open(&shared).is_err(), "run this test without root");
+
+        let error = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_err();
+        assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::CannotOpen));
+
+        let owner = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            fs::set_permissions(&shared, fs::Permissions::from_mode(0o640)).unwrap();
+        });
+        let rows: i64 = connect(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM fixture", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 0);
+        owner.join().unwrap();
+        fs::remove_dir_all(directory).unwrap();
     }
 }

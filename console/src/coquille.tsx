@@ -3,7 +3,7 @@ import { Banner, Breadcrumbs, Button, DropdownMenu, Popover, Sidebar, Switch, cn
 import {
   BellIcon, BookOpenIcon, CaretUpDownIcon, CheckCircleIcon, ClockCounterClockwiseIcon, DesktopTowerIcon,
   GearSixIcon, HouseIcon, InfoIcon, KeyboardIcon, KeyIcon, LifebuoyIcon, ListIcon, MagnifyingGlassIcon, MonitorIcon, MoonIcon,
-  PowerIcon, SignOutIcon, StackIcon, SunIcon, UserCircleIcon, UserIcon, WarningIcon, WarningOctagonIcon,
+  PowerIcon, SignOutIcon, SquaresFourIcon, StackIcon, SunIcon, UserCircleIcon, UserIcon, WarningIcon, WarningOctagonIcon,
 } from "@phosphor-icons/react";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AideDemarrage, AideRaccourcis } from "./aide.tsx";
@@ -93,6 +93,11 @@ function MenuLateral() {
                 Appareils
               </Sidebar.MenuButton>
             )}
+            {permises.applications && (
+              <Sidebar.MenuButton icon={SquaresFourIcon} tooltip="Applications" href={lien("/applications")} active={segments[0] === "applications"}>
+                Applications
+              </Sidebar.MenuButton>
+            )}
             {permises.activite && (
               <Sidebar.MenuButton icon={ClockCounterClockwiseIcon} tooltip="Activité" href={lien("/activite")} active={segments[0] === "activite"}>
                 Activité
@@ -164,7 +169,7 @@ function MenuLateral() {
 
 // Sans prototype : une adresse comme « #/constructor » n’a pas de titre.
 export const TITRES: Record<string, string> = Object.assign(Object.create(null) as Record<string, string>, {
-  appareils: "Appareils", activite: "Activité", systemes: "Systèmes", catalogue: "Catalogue", modeles: "Modèles d’installation",
+  appareils: "Appareils", applications: "Applications", activite: "Activité", systemes: "Systèmes", catalogue: "Catalogue", modeles: "Modèles d’installation",
   reglages: "Réglages", compte: "Mon compte", suivi: "Suivi de l’installation", installer: "Installer un système", serveur: "Serveur",
 });
 
@@ -207,12 +212,28 @@ function FilAppareil({ id, suivi }: { id: string; suivi: boolean }) {
   );
 }
 
+function FilApplication({ id }: { id: string }) {
+  const lire = useCallback(() => source.application(id), [id]);
+  const { donnees: app, erreur } = useLecture(lire);
+  return (
+    <Breadcrumbs>
+      <span className="contents max-md:hidden">
+        <Breadcrumbs.Link href={lien("/applications")}>Applications</Breadcrumbs.Link>
+        <Breadcrumbs.Separator />
+      </span>
+      <Breadcrumbs.Current>{app ? `${app.name} sur ${app.host.name}` : erreur instanceof ErreurApi && erreur.statut === 404 ? "Introuvable" : "Application"}</Breadcrumbs.Current>
+    </Breadcrumbs>
+  );
+}
+
 function FilAriane() {
   const { segments } = useRoute();
 
   if (segments.length === 0) return <span className="text-sm font-medium text-kumo-default">Accueil</span>;
 
   if (segments[0] === "appareils" && segments[1]) return <FilAppareil key={segments[1]} id={segments[1]} suivi={segments[2] === "suivi" || segments[2] === "operation"} />;
+
+  if (segments[0] === "applications" && segments[1]) return <FilApplication key={segments[1]} id={segments[1]} />;
 
   const [racine = "", sous] = segments;
   const feuille = sous && TITRES[sous];

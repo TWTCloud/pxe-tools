@@ -16,7 +16,9 @@ const REMOTE: &str = "/admin/api/remote-hosts/9/applications";
 #[test]
 fn le_catalogue_indique_s_il_faut_installer_ou_mettre_a_jour_le_module() {
     let root = std::env::temp_dir().join(crate::random_hex::<16>().unwrap());
-    let catalogue = |installed| catalogue_at(&root, false, installed, CatalogueUse::Host);
+    let bench = bench();
+    let db = bench.database.open();
+    let catalogue = |installed| catalogue_at(&db, &root, false, installed, CatalogueUse::Host);
     assert_eq!(
         catalogue(false),
         json!({"items":[], "unavailable":"Installez le module Ansible depuis les réglages de TWT Deploy."})
@@ -25,7 +27,7 @@ fn le_catalogue_indique_s_il_faut_installer_ou_mettre_a_jour_le_module() {
         "unavailable":"Mettez à jour le module Ansible ou, avec Docker, l’image de TWT Deploy."});
     assert_eq!(catalogue(true), a_mettre_a_jour);
     for (name, contents) in
-        crate::applications::bundle(std::path::Path::new(super::CATALOGUE)).unwrap()
+        crate::applications::installed_bundle(std::path::Path::new(super::CATALOGUE)).unwrap()
     {
         let file = root.join(name);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -34,7 +36,7 @@ fn le_catalogue_indique_s_il_faut_installer_ou_mettre_a_jour_le_module() {
     assert_eq!(catalogue(true), json!({"items":[]}));
     std::fs::write(root.join("applications.yml"), "# ancienne version").unwrap();
     assert_eq!(
-        catalogue_at(&root, true, true, CatalogueUse::Host),
+        catalogue_at(&db, &root, true, true, CatalogueUse::Host),
         a_mettre_a_jour
     );
     std::fs::remove_dir_all(&root).unwrap();
@@ -43,8 +45,10 @@ fn le_catalogue_indique_s_il_faut_installer_ou_mettre_a_jour_le_module() {
 #[test]
 fn l_assistant_signale_seulement_un_module_active_a_mettre_a_jour() {
     let root = std::env::temp_dir().join(crate::random_hex::<16>().unwrap());
+    let bench = bench();
+    let db = bench.database.open();
     let catalogue =
-        |enabled, installed| catalogue_at(&root, enabled, installed, CatalogueUse::Installer);
+        |enabled, installed| catalogue_at(&db, &root, enabled, installed, CatalogueUse::Installer);
     let vide = json!({"items":[]});
     let a_mettre_a_jour = json!({"items":[],
         "unavailable":"Mettez à jour le module Ansible ou, avec Docker, l’image de TWT Deploy."});
@@ -101,7 +105,11 @@ async fn catalogue_et_fiches_ne_rendent_que_les_donnees_de_la_console() {
     let bench = bench();
     let catalogue = get(&bench, ROOT, "/admin/api/applications").await;
     let items = catalogue["items"].as_array().unwrap();
-    let manifests = crate::applications::catalogue(std::path::Path::new(super::CATALOGUE)).unwrap();
+    let manifests = crate::applications::catalogue(
+        &bench.database.open(),
+        std::path::Path::new(super::CATALOGUE),
+    )
+    .unwrap();
     assert_eq!(items.len(), manifests.len());
     for item in items {
         assert!(item.get("images").is_none());
@@ -240,6 +248,13 @@ async fn console_planifie_et_confirme_les_operations_et_remet_les_acces_une_fois
         Value::Null
     );
 
+    assert_error(
+        &post_action("update", json!({})).await,
+        409,
+        "application_not_ready",
+    );
+    db.execute_batch("UPDATE application_installs SET version='33.0.12';")
+        .unwrap();
     for operation in ["update", "backup", "reset-access"] {
         assert_eq!(post_action(operation, json!({})).await.status, 202);
         assert_eq!(
@@ -309,6 +324,138 @@ async fn console_planifie_et_confirme_les_operations_et_remet_les_acces_une_fois
         )
         .unwrap();
     assert_eq!(events, 2);
+}
+
+#[tokio::test]
+async fn la_fiche_suit_une_mise_a_jour_un_echec_et_un_retour() {
+    let bench = bench();
+    assert_eq!(post(&bench, ROOT, REMOTE, nextcloud()).await.status, 202);
+    let db = bench.database.open();
+    db.execute_batch(
+        "UPDATE application_installs SET status='running';
+         UPDATE application_installs SET status='success',version='33.0.12',address='https://fichiers.exemple.test';",
+    )
+    .unwrap();
+    const FICHE: &str = "/admin/api/application-installs/1";
+    let post_action = |command: &str, body| {
+        let path = format!("{FICHE}/{command}");
+        let bench = &bench;
+        async move { post(bench, ROOT, &path, body).await }
+    };
+    let liste = get(&bench, ROOT, "/admin/api/application-installs").await;
+    let item = &liste["items"][0];
+    assert_eq!(item["name"], "Nextcloud");
+    assert_eq!(
+        item["host"],
+        json!({"kind":"remote-hosts","id":"9","name":"debian"})
+    );
+    assert_eq!(item["available"]["version"], "34.0.7");
+    assert!(item.get("settings").is_none());
+    let fiche = get(&bench, ROOT, FICHE).await;
+    assert_eq!(fiche["ready"], true);
+    assert!(fiche["release"]["digest"]
+        .as_str()
+        .unwrap()
+        .starts_with("sha256:"));
+
+    assert_eq!(post_action("keep", json!({})).await.status, 422);
+    assert_eq!(post_action("keep", json!({"kept":true})).await.status, 200);
+    assert_error(
+        &post_action("update", json!({"version":"34.0.7"})).await,
+        409,
+        "application_not_ready",
+    );
+    assert_eq!(post_action("keep", json!({"kept":false})).await.status, 200);
+    assert_eq!(
+        post_action("update", json!({"version":"34.0.6"}))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(
+        post_action("update", json!({"version":"34.0.7"}))
+            .await
+            .status,
+        202
+    );
+    assert_eq!(get(&bench, ROOT, FICHE).await["target_version"], "34.0.7");
+    db.execute_batch(
+        "UPDATE application_installs SET status='running';
+         UPDATE application_installs SET status='success',version='34.0.7',release_id=target_release_id,
+           replaced_backup='/var/lib/pxe-tools-applications/backups/exemple.tar';",
+    )
+    .unwrap();
+    let fiche = get(&bench, ROOT, FICHE).await;
+    assert_eq!(fiche["previous"][0]["version"], "33.0.12");
+    assert_eq!(fiche["previous"][0]["keeps_data"], false);
+    assert!(!fiche["previous"].to_string().contains("/var/lib"));
+    assert_error(
+        &post_action("rollback", json!({"version":"33.0.12"})).await,
+        422,
+        "invalid_confirmation",
+    );
+    assert_eq!(
+        post_action(
+            "rollback",
+            json!({"version":"32.0.1","confirm":"nextcloud"})
+        )
+        .await
+        .status,
+        409
+    );
+    assert_eq!(
+        post_action(
+            "rollback",
+            json!({"version":"33.0.12","confirm":"nextcloud"})
+        )
+        .await
+        .status,
+        202
+    );
+    let (operation, backup): (String, String) = db
+        .query_row(
+            "SELECT operation,restore_from FROM application_installs",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(operation, "restore");
+    assert!(backup.ends_with("/exemple.tar"));
+
+    account(
+        &bench,
+        "lecteur",
+        &[Permission::ApplicationsRead, Permission::RemoteRead],
+    );
+    account(&bench, "sans-cible", &[Permission::ApplicationsRead]);
+    assert_eq!(get(&bench, "lecteur", FICHE).await["version"], "34.0.7");
+    for command in ["update", "rollback", "keep", "recover"] {
+        let path = format!("{FICHE}/{command}");
+        assert_eq!(
+            post(&bench, "lecteur", &path, json!({"kept":true}))
+                .await
+                .status,
+            403
+        );
+    }
+    db.execute_batch(
+        "UPDATE application_installs SET status='running';
+         UPDATE application_installs SET status='failed',failed_step='controle',step='retour',step_status='ok';",
+    )
+    .unwrap();
+    const NOTIFICATIONS: &str = "/admin/notifications?app";
+    let notice = &get(&bench, "lecteur", NOTIFICATIONS).await[0];
+    assert_eq!(notice["title"], "Échec du retour d’une application");
+    assert_eq!(notice["detail"], "Nextcloud sur debian");
+    assert_eq!(notice["app"], "/applications/1");
+    assert_eq!(get(&bench, "sans-cible", NOTIFICATIONS).await, json!([]));
+
+    let masquee = get(&bench, "sans-cible", "/admin/api/application-installs").await;
+    assert_eq!(masquee["items"], json!([]));
+    let refusee = bench
+        .send("GET", FICHE, &bench.cookie("sans-cible"), "")
+        .await;
+    assert_eq!(refusee.status, 403);
 }
 
 #[tokio::test]

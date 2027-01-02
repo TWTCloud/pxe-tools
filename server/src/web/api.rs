@@ -408,7 +408,7 @@ fn answer(
         Action::RemoteRuns => ansible::runs(db, id, call.page),
         Action::RemoteRun => ansible::show_run(db, id, call.run),
         Action::DeviceAnsible(action) => ansible::device(path, call, action),
-        Action::Applications => applications::list(call.page),
+        Action::Applications => applications::list(db, call.page),
         Action::ApplicationInstall => applications::show(db, id),
         Action::AddApplication => applications::schedule(path, call, None),
         Action::ApplicationOperation(operation) => {

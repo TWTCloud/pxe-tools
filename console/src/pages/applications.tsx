@@ -13,6 +13,7 @@ import { executer } from "../envoi.ts";
 import { annoncer } from "../messages.ts";
 import { memoireMio } from "../releve.ts";
 import { Attente } from "../reglages/communs.tsx";
+import { lien } from "../route.ts";
 import { quandExact } from "../temps.ts";
 import { Repli } from "./pieces-assistant.tsx";
 import { BoutonEnvoi, EMPILEE } from "./pieces-fiche.tsx";
@@ -135,7 +136,7 @@ export function demandesApplications(saisies: SaisieApplication[]): SaisieApplic
 
 const ETAPES = ["machine", "base", "application", "certificat", "controle"];
 const ETIQUETTES = ["Machine", "Base de données", "Application", "Certificat", "Contrôle"];
-const ETATS_ETAPE: Record<string, string> = { en_cours: "en cours", ok: "terminé", echec: "échec", delegue: "délégué", sauvegardee: "sauvegarde terminée", retiree: "application retirée" };
+const ETATS_ETAPE: Record<string, string> = { en_cours: "en cours", ok: "terminé", echec: "échec", delegue: "délégué", demarree: "démarrée", sauvegardee: "sauvegarde terminée", retiree: "application retirée" };
 const enCours = (app: ApplicationInstallee) => app.status === "running" || app.status === "pending";
 export function ProgressionApplication({ app }: { app: ApplicationInstallee }) {
   const interrompue = app.status === "interrupted";
@@ -144,18 +145,18 @@ export function ProgressionApplication({ app }: { app: ApplicationInstallee }) {
   const etat = app.step_status ?? "";
   const atteinte = index + (["ok", "delegue", "sauvegardee"].includes(etat) ? 1 : 0);
   const valeur = Math.min(80, Math.max(0, atteinte * 20));
-  const libelle = index < 0
+  const libelle = app.step === "retour" && !interrompue ? "Retour à l’état précédent" : index < 0
     ? app.status === "pending" ? "En attente de démarrage" : interrompue ? "Arrêtée avant la première étape" : "Démarrage"
     : interrompue ? `Arrêtée à l’étape ${ETIQUETTES[index]}` : `${ETIQUETTES[index]} · ${ETATS_ETAPE[etat] ?? etat}`;
   return <Meter label={app.operation === "install" ? "Avancement de l’installation" : "Avancement de l’opération"}
     value={valeur} customValue={libelle} className="w-full" indicatorClassName="bg-kumo-contrast" />;
 }
 
-const COMMANDES: Record<CommandeApplication, string> = {
-  update: "Mettre à jour", backup: "Sauvegarder", "reset-access": "Réinitialiser l’accès",
+const COMMANDES: Record<Exclude<CommandeApplication, "update" | "rollback" | "recover">, string> = {
+  backup: "Sauvegarder", "reset-access": "Réinitialiser l’accès",
   restore: "Restaurer", remove: "Retirer", retry: "Relancer l’installation",
 };
-const OPERATIONS = { update: "Mise à jour", backup: "Sauvegarde", "reset-access": "Réinitialisation de l’accès", restore: "Restauration", remove: "Retrait" };
+const OPERATIONS = { update: "Mise à jour", rollback: "Retour à une version précédente", recover: "Remise en service", backup: "Sauvegarde", "reset-access": "Réinitialisation de l’accès", restore: "Restauration", remove: "Retrait" };
 
 export function ApplicationsCible({ cible, id, inventaire }: { cible: CibleApplication; id: string; inventaire?: Inventaire | null }) {
   const moi = useMoi();
@@ -224,7 +225,7 @@ function FicheApplication({ app, disponible }: { app: ApplicationInstallee; disp
   const nom = app.name;
   const adresse = (!["remove", "restore"].includes(app.operation) || app.status === "success") ? app.address : null;
   const lienApplication = adresse && /^https?:\/\//i.test(adresse) ? adresse : null;
-  const actions = (["update", "backup", "reset-access", "restore", "remove"] as const).filter((action) => {
+  const actions = (["backup", "reset-access", "restore", "remove"] as const).filter((action) => {
     if (action === "reset-access") return peutAcces && Boolean(app.address);
     if (!peutEcrire) return false;
     if (action === "restore") return Boolean(app.last_backup);
@@ -233,7 +234,7 @@ function FicheApplication({ app, disponible }: { app: ApplicationInstallee; disp
   const peutRelancer = peutEcrire && app.operation === "install" && (app.status === "failed" || interrompue);
   const refusRelance = disponible ? undefined : "La machine n’est pas disponible.";
   const explicationRelance = useId();
-  const envoyer = (commande: CommandeApplication, confirm?: string) => source.commanderApplication(app.id, commande, confirm);
+  const envoyer = (commande: CommandeApplication, confirm?: string) => source.commanderApplication(app.id, commande, confirm === undefined ? {} : { confirm });
   const proposer = (commande: "restore" | "remove" | "reset-access") => {
     setConfirmation("");
     setFenetre(commande);
@@ -269,8 +270,9 @@ function FicheApplication({ app, disponible }: { app: ApplicationInstallee; disp
           {adresse && peutAcces && !acces && (app.initial_access_available || app.console_reset_available) &&
             <AccesDisponible key={app.access_expires_at} app={app} lire={() => executer(source.accesApplication(app.id).then(setAcces), "Accès affiché")} />}
           {adresse && peutAcces && acces && <CopieAcces acces={acces} />}
-          {(lienApplication || actions.length > 0 || peutRelancer) && <div className="flex flex-wrap items-center gap-2">
+          {(app.address || actions.length > 0 || peutRelancer) && <div className="flex flex-wrap items-center gap-2">
             {lienApplication && <LinkButton href={lienApplication} variant="primary" target="_blank" rel="noopener noreferrer">Ouvrir l’application</LinkButton>}
+            {app.address && <LinkButton href={lien(`/applications/${app.id}`)} variant="secondary">Versions et historique</LinkButton>}
             {actions.length > 0 && <DropdownMenu>
               <DropdownMenu.Trigger render={<Button variant="secondary" disabled={actif || !disponible}>Actions<CaretDownIcon size={12} className="text-kumo-subtle" /></Button>} />
               <DropdownMenu.Content>

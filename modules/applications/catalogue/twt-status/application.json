@@ -14,6 +14,38 @@
     },
     "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
   },
+  "releases": {
+    "1.5.0": {
+      "published": "2026-12-28",
+      "notes": {
+        "fr": [
+          "Messages automatiques pendant un incident",
+          "Abonnements par e-mail et rapports d’incident",
+          "Suivi des fournisseurs et des noms de domaine"
+        ],
+        "en": [
+          "Automatic messages during an incident",
+          "Email subscriptions and incident reports",
+          "Provider and domain name monitoring"
+        ]
+      }
+    },
+    "1.4.0": {
+      "published": "2026-12-27",
+      "notes": {
+        "fr": [
+          "Nouvelle console",
+          "Pages de statut sur votre domaine",
+          "Corrections de sécurité"
+        ],
+        "en": [
+          "New console",
+          "Status pages on your own domain",
+          "Security fixes"
+        ]
+      }
+    }
+  },
   "recommended": {"memory_mib": 1024, "disk_gib": 5},
   "field_groups": {},
   "fields": [

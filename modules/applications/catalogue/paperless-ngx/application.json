@@ -16,6 +16,31 @@
     "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7",
     "cache": "valkey/valkey:9.2.2-trixie@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d"
   },
+  "releases": {
+    "3.6.3": {
+      "published": "2026-12-21",
+      "data_compatible_from": "3.6.2",
+      "notes": {
+        "fr": [
+          "Corrections diverses"
+        ],
+        "en": [
+          "Various fixes"
+        ]
+      }
+    },
+    "3.6.2": {
+      "published": "2026-12-17",
+      "notes": {
+        "fr": [
+          "Corrections des notes, des champs et des courriels"
+        ],
+        "en": [
+          "Fixes for notes, fields and email"
+        ]
+      }
+    }
+  },
   "recommended": {
     "memory_mib": 4096,
     "disk_gib": 20

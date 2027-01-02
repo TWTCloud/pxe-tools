@@ -15,6 +15,38 @@
     "db": "postgres:17-trixie@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57",
     "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
   },
+  "releases": {
+    "29.0.0": {
+      "published": "2026-12-28",
+      "notes": {
+        "fr": [
+          "File de fusion des demandes",
+          "Versions publiées non modifiables",
+          "Nouveau wiki",
+          "Certains réglages changent : lisez les notes de l’éditeur"
+        ],
+        "en": [
+          "Merge queue for pull requests",
+          "Immutable releases",
+          "New wiki",
+          "Some settings change: read the publisher’s notes"
+        ]
+      }
+    },
+    "28.5.0": {
+      "published": "2026-12-17",
+      "notes": {
+        "fr": [
+          "Pages des dépôts plus rapides",
+          "Corrections des signatures et des migrations"
+        ],
+        "en": [
+          "Faster repository pages",
+          "Fixes for signatures and migrations"
+        ]
+      }
+    }
+  },
   "recommended": {
     "memory_mib": 2048,
     "disk_gib": 10

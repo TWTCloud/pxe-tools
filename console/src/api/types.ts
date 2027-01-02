@@ -1770,7 +1770,11 @@ export interface SaisieApplication {
   facade: { mode: "public" | "lan" | "behind"; bind?: string };
 }
 
-export type CommandeApplication = "update" | "backup" | "reset-access" | "restore" | "remove" | "retry";
+export type CommandeApplication = "update" | "rollback" | "recover" | "backup" | "reset-access" | "restore" | "remove" | "retry";
+export type OperationApplication = "install" | Exclude<CommandeApplication, "retry">;
+
+/** Étape, état, puis secondes depuis 1970 à l’heure du serveur de l’application. */
+export type PointApplication = [etape: string, etat: string, at: number | null];
 
 export interface ApplicationInstallee {
   id: number;
@@ -1779,7 +1783,7 @@ export interface ApplicationInstallee {
   address: string | null;
   version: string;
   status: "pending" | "running" | "success" | "failed" | "interrupted";
-  operation: "install" | Exclude<CommandeApplication, "retry">;
+  operation: OperationApplication;
   step: string | null;
   step_status: string | null;
   reason: string | null;
@@ -1788,6 +1792,49 @@ export interface ApplicationInstallee {
   initial_access_available?: boolean;
   console_reset_available?: boolean;
   access_expires_at?: string | null;
+  target_version: string | null;
+  /** « Rester sur cette version ». */
+  kept: boolean;
+  steps: PointApplication[];
+  ended_at: string | null;
+}
+
+export interface VersionProposee {
+  version: string;
+  published_at: string | null;
+  notes: { fr: string[]; en: string[] } | null;
+  /** L’ancienne version ne saura plus lire les données. */
+  changes_data: boolean;
+}
+
+export interface ApplicationServeur extends ApplicationInstallee {
+  host: { kind: CibleApplication; id: string; name: string };
+  available: VersionProposee | null;
+}
+
+export interface LectureCatalogue { read_at: string | null; refused_at: string | null }
+export interface ApplicationsInstallees { items: ApplicationServeur[]; catalogue: LectureCatalogue }
+
+export interface EvenementApplication {
+  id: number;
+  operation: OperationApplication | "keep" | "release";
+  status: "success" | "failed" | "interrupted";
+  from_version: string | null;
+  to_version: string | null;
+  recovery: string | null;
+  actor: string | null;
+  started_at: string | null;
+  ended_at: string;
+}
+
+export interface VersionPrecedente { version: string; backup_at: string; keeps_data: boolean }
+
+export interface DetailApplication extends ApplicationServeur {
+  ready: boolean;
+  release: { published_at: string | null; digest: string | null };
+  previous: VersionPrecedente[];
+  history: EvenementApplication[];
+  catalogue: LectureCatalogue;
 }
 
 export type CibleApplication = "devices" | "remote-hosts";

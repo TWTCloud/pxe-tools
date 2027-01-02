@@ -306,6 +306,13 @@ class Lifecycle:
             raise AssertionError('La façade ne répond pas après redémarrage de Docker.')
         self.endpoints()
 
+    def return_to(self, version, backup):
+        floor = self.manifest.get('releases', {}).get(self.manifest['version'], {}).get('data_compatible_from')
+        kept = floor is not None and tuple(map(int, floor.split('.'))) <= tuple(map(int, version.split('.')))
+        outcome = self.operation('rollback', version=version) if kept else self.operation('restore', backup=backup)
+        require(outcome['version'] == version, 'Le retour choisi n’a pas remis la version demandée.')
+        require(Path(outcome['replaced_backup']).is_file(), 'L’état quitté par le retour n’a pas été copié.')
+
     def refuse_reset(self, access):
         self.operation('reset-access', fails=True, reason=self.reset_refusal)
         self.signin(access)
@@ -350,6 +357,16 @@ class Lifecycle:
         self.signin(access)
         latest = self.operation('update')
         require(latest['version'] == self.manifest['version'], 'Mise à jour incomplète.')
+        self.verify_fixture()
+        self.compose('stop', 'web')
+        recovered = self.operation('recover')
+        require(recovered['version'] == latest['version'], 'La remise en service a changé de version.')
+        self.signin(access)
+        self.return_to(old_version, latest['replaced_backup'])
+        self.verify_fixture()
+        self.signin(access)
+        self.endpoints()
+        self.operation('update')
         self.verify_fixture()
         if 'after_update' in self.hooks:
             access = self.hooks['after_update'](self, access)

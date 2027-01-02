@@ -302,7 +302,7 @@ Envoyez `POST /api/v1/application-installs` avec un seul identifiant de cible pa
 
 L’installation renvoie `201` avec `id`. Suivez `GET /api/v1/application-installs/{id}` pour connaître l’adresse, la version, l’opération, l’étape et la raison d’un éventuel échec. Les états sont `pending`, `running`, `success`, `failed` et `interrupted`. Une installation, une mise à jour ou une sauvegarde déjà enregistrée renvoie le même identifiant avec `200` et `Idempotency-Replayed: true`.
 
-`update` et `backup` renvoient `202` après programmation. Pour la mise à jour, envoyez `{}` pour demander la version courante du catalogue ou indiquez `version`. Pour la sauvegarde, envoyez `{}`. Après succès, `last_backup` indique le chemin de l’archive privée sur la cible.
+`update` et `backup` renvoient `202` après programmation. Pour la mise à jour, envoyez `{}` pour demander la version courante du catalogue ou indiquez `version`. Une application que la console fait rester sur sa version refuse la mise à jour : `409 application_version_kept`. Pour la sauvegarde, envoyez `{}`. Après succès, `last_backup` indique le chemin de l’archive privée sur la cible.
 
 - Pour l’accès initial, attendez que `initial_access_available` soit vrai, puis envoyez `{}` à `initial-access`.
 - Pour réinitialiser, envoyez `{}` à `reset-access` avec une nouvelle clé. Tant que vous recevez `202`, renvoyez cette même demande avec cette clé. Après succès, le premier retrait reçoit `200`. En cas de coupure pendant l’exécution, vérifiez l’état et la cible avant de demander une nouvelle réinitialisation.

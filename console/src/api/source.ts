@@ -15,7 +15,7 @@ import type {
   SaisieGit, SaisieModule, SecretWebhook, TacheAnsible, VueAnsible,
   ChangementCompte, Comptes, Jetons, JournalAcces, MotDePasseChange, MoyensDeConnexion, SaisieCompte, SaisieGroupe, SaisieJeton, SecretJeton,
   Stockage, Dossiers, DossierDemande, OffresMedias,
-  AccesApplication, ApplicationCatalogue, ApplicationsCible, CibleApplication, CommandeApplication, SaisieApplication, ServeurExistant,
+  AccesApplication, ApplicationCatalogue, ApplicationsCible, ApplicationsInstallees, CibleApplication, CommandeApplication, DetailApplication, SaisieApplication, ServeurExistant,
 } from "./types.ts";
 
 /** Ce que le serveur rend au plus en une lecture de la liste. */
@@ -52,7 +52,10 @@ export interface Source {
   catalogueApplications(): Promise<{ items: ApplicationCatalogue[]; unavailable?: string }>;
   applications(cible: CibleApplication, id: string): Promise<ApplicationsCible>;
   installerApplication(cible: CibleApplication, id: string, saisie: SaisieApplication): Promise<unknown>;
-  commanderApplication(id: number, commande: CommandeApplication, confirm?: string): Promise<unknown>;
+  applicationsInstallees(): Promise<ApplicationsInstallees>;
+  application(id: string): Promise<DetailApplication>;
+  commanderApplication(id: number, commande: CommandeApplication, corps?: { confirm?: string; version?: string }): Promise<unknown>;
+  garderVersion(id: number, kept: boolean): Promise<unknown>;
   accesApplication(id: number): Promise<AccesApplication>;
   serveursExistants(): Promise<{ items: ServeurExistant[] }>;
   optionsInstallation(id: string): Promise<OptionsInstallation>;

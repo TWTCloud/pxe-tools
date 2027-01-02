@@ -142,10 +142,13 @@ fn le_catalogue_vient_des_manifestes_et_le_suivi_ne_rend_aucun_reglage() {
         Value::Null,
     );
     assert_eq!(status, 200);
-    let manifests = engine::catalogue(Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../modules/applications"
-    )))
+    let manifests = engine::catalogue(
+        &bench.database.open(),
+        Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../modules/applications"
+        )),
+    )
     .unwrap();
     let items = listing["items"].as_array().unwrap();
     assert_eq!(items.len(), manifests.len());

@@ -15,6 +15,30 @@
     "db": "mariadb:11.8.10-noble@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8",
     "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
   },
+  "releases": {
+    "12.0.3": {
+      "published": "2026-12-02",
+      "notes": {
+        "fr": [
+          "Corrections de sécurité"
+        ],
+        "en": [
+          "Security fixes"
+        ]
+      }
+    },
+    "12.0.2": {
+      "published": "2026-11-12",
+      "notes": {
+        "fr": [
+          "Corrections de sécurité"
+        ],
+        "en": [
+          "Security fixes"
+        ]
+      }
+    }
+  },
   "recommended": {
     "memory_mib": 2048,
     "disk_gib": 20
