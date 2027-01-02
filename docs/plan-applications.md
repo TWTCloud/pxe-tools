@@ -50,6 +50,7 @@ Une application s'ajoute aussi plus tard, sur une machine déjà installée ou s
 | Nextcloud | Espace par personne, agenda et contacts, envoi des e-mails |
 | Dolibarr | Nom et pays de l'entreprise, modules à activer (clients, devis, factures, stock) |
 | DocuSeal | Nom de l'entreprise, fuseau horaire, envoi des e-mails |
+| TWT Status, TWT Cast | Adresse et compte d'administration ; le reste se règle dans l'application |
 
 Chaque application **décrit ses champs dans un fichier** avec leur nom, leur type, leur valeur par défaut et le volet
 auquel ils appartiennent. Le fichier indique aussi s’ils sont obligatoires ou secrets. La console et l’API lisent
@@ -80,6 +81,21 @@ défaut, jamais d'envoi par e-mail.
 
 Une demande peut fournir un fournisseur OpenID Connect. La personne n'a alors aucun mot de passe de plus, quand
 l'application le permet.
+
+### TWT Status et TWT Cast
+
+Les deux applications sont au catalogue avec leurs dernières versions publiées. Aucune version Test n'y entre.
+
+| Application | Version proposée | Version précédente | Architectures |
+|---|---|---|---|
+| TWT Status | 1.5.0 | 1.4.0 | AMD64 et ARM64 |
+| TWT Cast | 0.9.0-beta1 | 0.8.3-beta1 | AMD64 |
+
+- TWT Status 1.5.0 n'a pas de réinitialisation locale du mot de passe. **Réinitialiser l'accès** est refusé, le mot de
+  passe en place reste valable et la récupération passe par l'e-mail du compte. L'adaptateur est prêt pour la commande
+  locale de la version suivante.
+- TWT Cast ne publie pas encore d'image ARM64 hors du canal Test. L'installation est refusée sur une cible ARM64 avant
+  toute modification.
 
 ### TWT SMS
 

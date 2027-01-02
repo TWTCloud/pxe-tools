@@ -72,8 +72,7 @@ class Lifecycle:
         fixture = fixture_dir / 'qualification.py'
         self.hooks = runpy.run_path(str(fixture)) if fixture.is_file() else {}
         self.login_path = self.hooks.get('LOGIN_PATH') or LOGIN[app]
-        self.reset_supported = self.hooks.get('RESET_SUPPORTED', True)
-        require(candidate or self.reset_supported, 'Une application du catalogue doit pouvoir réinitialiser son accès.')
+        self.reset_refusal = self.hooks.get('RESET_REFUSAL')
         shutil.copytree(SOURCE, self.module)
         app_dir = self.module / 'catalogue' / app
         if candidate:
@@ -98,7 +97,7 @@ class Lifecycle:
         with Path('/etc/hosts').open('a') as hosts:
             hosts.write(f'\n127.0.0.1 {self.host}\n')
 
-    def operation(self, action, *, fails=False, damage=None, **values):
+    def operation(self, action, *, fails=False, damage=None, reason='La version précédente a été restaurée.', **values):
         self.counter += 1
         print(f'{self.app} · {action} ({self.counter})', flush=True)
         request = WORK / f'request-{self.counter}.json'
@@ -130,7 +129,7 @@ class Lifecycle:
         if fails:
             require(damage is None, 'La panne est survenue avant la corruption des données de recette.')
             require(not result.exists(), 'Un échec a produit un résultat de succès.')
-            require('La version précédente a été restaurée.' in run.stdout, 'Le retour arrière est absent.')
+            require(reason in run.stdout, 'La raison attendue de l’échec est absente.')
             journal = ROOT / f'{self.app}.failure.log'
             require(str(journal) in run.stdout, 'Le journal technique est absent de la sortie Ansible.')
             info = journal.stat()
@@ -307,6 +306,11 @@ class Lifecycle:
             raise AssertionError('La façade ne répond pas après redémarrage de Docker.')
         self.endpoints()
 
+    def refuse_reset(self, access):
+        self.operation('reset-access', fails=True, reason=self.reset_refusal)
+        self.signin(access)
+        self.signin(dict(access, password=access['password'] + 'x'), valid=False)
+
     def lifecycle(self):
         supplied = {'hostname': self.host, 'admin_name': ACCOUNT_NAME, 'admin_email': 'tester@example.test',
                     'admin_login': 'tester', 'company': 'Entreprise de qualification', 'quota_gib': 2,
@@ -325,11 +329,13 @@ class Lifecycle:
         require(not repeated['changed'] and 'access' not in repeated, 'La relance a modifié l’accès.')
         require(before == ((self.instance / 'state.json').read_bytes(), self.compose('ps', '-q')), 'La relance a recréé un service.')
         access = initial['access']
-        if self.reset_supported:
+        if self.reset_refusal is None:
             access = self.operation('reset-access')['access']
             require(access['password'] != initial['access']['password'], 'Le mot de passe n’a pas changé.')
             self.signin(access)
             self.signin(initial['access'], valid=False)
+        else:
+            self.refuse_reset(access)
         self.fixture()
         backup = WORK / 'previous.tar'
         self.operation('backup', backup=str(backup))
@@ -348,6 +354,8 @@ class Lifecycle:
         if 'after_update' in self.hooks:
             access = self.hooks['after_update'](self, access)
         self.signin(access)
+        if self.reset_refusal is not None:
+            self.refuse_reset(access)
         self.endpoints()
         self.check_secrets()
         EXPORT.mkdir()

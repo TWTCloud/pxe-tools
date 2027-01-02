@@ -66,6 +66,14 @@ class Catalogue(unittest.TestCase):
                 with self.assertRaises(ValidationError):
                     validator.validate(invalid)
 
+    def test_architectures_are_optional_and_known(self):
+        validator = Draft202012Validator(json.loads((MODULE / 'application.schema.json').read_text()))
+        manifest = dict(definitions())['twt-cast']
+        self.assertEqual(manifest['architectures'], ['amd64'])
+        for invalid in ([], ['x86_64'], ['amd64', 'amd64']):
+            with self.assertRaises(ValidationError):
+                validator.validate(dict(manifest, architectures=invalid))
+
     def test_candidates_use_the_same_schema_and_stay_out_of_the_catalogue(self):
         validator = Draft202012Validator(json.loads((MODULE / 'application.schema.json').read_text()))
         candidates = MODULE.parents[1] / 'tests/integration/application-candidates'
@@ -146,6 +154,31 @@ class Deployment(unittest.TestCase):
         link.symlink_to(path)
         with self.assertRaises(OSError):
             manage.read_request(link)
+
+    def test_an_application_refuses_an_architecture_without_a_published_image(self):
+        app = manage.App('twt-cast', lambda *_: None)
+        payload = {'action': 'install', 'settings': {}, 'facade': {'mode': 'public'}}
+        with patch.object(app, 'install', return_value=None) as install:
+            with patch.object(manage.platform, 'machine', return_value='aarch64'):
+                for action in ('install', 'update', 'restore'):
+                    app.state = {'active': True}
+                    with self.assertRaisesRegex(runtime.Refusal, 'TWT Cast demande un serveur AMD64'):
+                        app.execute(dict(payload, action=action))
+                install.assert_not_called()
+            app.state = None
+            with patch.object(manage.platform, 'machine', return_value='x86_64'):
+                app.execute(payload)
+            install.assert_called_once_with(payload)
+        self.assertEqual(list((self.root / 'apps').iterdir()), [])
+
+    def test_twt_status_refuses_a_local_reset_without_touching_the_service(self):
+        app = manage.App('twt-status', lambda *_: None)
+        for version in app.manifest['images']['web']:
+            app.state = {'active': True, 'version': version, 'settings': {'admin_email': 'tester@example.test'}}
+            with patch.object(app, 'command') as command:
+                with self.assertRaisesRegex(runtime.Refusal, 'formulaire de récupération'):
+                    app.execute({'action': 'reset-access'})
+                command.assert_not_called()
 
     def test_repeated_removal_of_an_absent_application_confirms_the_final_step(self):
         progress = Mock()

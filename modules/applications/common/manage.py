@@ -3,6 +3,7 @@ import fcntl
 import importlib.util
 import json
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -19,6 +20,7 @@ from runtime import (NETWORK, PROJECT, Refusal, archive, compose, extract, facad
 
 ROOT = Path('/var/lib/pxe-tools-applications')
 CATALOGUE = Path(__file__).resolve().parents[1] / 'catalogue'
+ARCHITECTURES = {'x86_64': 'amd64', 'aarch64': 'arm64'}
 ACTION_FIELDS = {
     'install': {'settings', 'facade', 'version'},
     'update': {'version'},
@@ -362,6 +364,9 @@ class App:
         action = payload['action']
         if action in ('update', 'backup', 'reset-access') and not (self.state and self.state['active']):
             raise Refusal('Installez d’abord l’application.')
+        supported = self.manifest.get('architectures')
+        if supported and action in ('install', 'update', 'restore') and ARCHITECTURES.get(platform.machine()) not in supported:
+            raise Refusal(f"{self.manifest['name']} demande un serveur {' ou '.join(supported).upper()}.")
         result = {'changed': True}
         if action == 'install':
             result['changed'] = not (self.state and self.state['active'])
