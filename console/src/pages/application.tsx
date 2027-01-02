@@ -13,7 +13,7 @@ import { executer } from "../envoi.ts";
 import { annoncer, annoncerAnnulable } from "../messages.ts";
 import { Attente } from "../reglages/communs.tsx";
 import { aller, lien } from "../route.ts";
-import { dateAjout, heureDe } from "../temps.ts";
+import { dateAjout } from "../temps.ts";
 import { CatalogueRefuse } from "./applications-installees.tsx";
 import { Introuvable } from "./introuvable.tsx";
 import { Agir, BadgeApplication, BadgeBase, Empreinte, Etapes, FenetreJournal, FenetreRetour, Nouveautes, dite } from "./pieces-application.tsx";
