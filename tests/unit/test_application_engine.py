@@ -209,7 +209,7 @@ class Engine(unittest.TestCase):
         playbook = self.root / 'progress.yml'
         source = (ROOT / 'modules/applications/applications.yml').read_text()
         task = source.split('        - name: Journal de progression\n', 1)[1].split('\n\n', 1)[0]
-        events = 'eyJldGFwZSI6ICJjb250cm9sZSIsICJldGF0IjogIm9rIn0K'
+        events = 'eyJldGFwZSI6ICJjb250cm9sZSIsICJldGF0IjogIm9rIiwgImF0IjogMTc2NzM0ODAwMH0K'
         playbook.write_text(
             '---\n- hosts: localhost\n  gather_facts: false\n'
             f'  vars:\n    application_progress:\n      content: {events}\n'
@@ -223,7 +223,7 @@ class Engine(unittest.TestCase):
                                 cwd=self.root, text=True, capture_output=True)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         steps = [match.groups() for line in run.stdout.splitlines() if (match := worker.APPLICATION_STEP.fullmatch(line))]
-        self.assertEqual(steps, [('controle', 'ok')])
+        self.assertEqual(steps, [('controle', 'ok', '1767348000')])
 
     def test_delegated_application_io_works_without_the_default_ssh_home(self):
         executable = shutil.which('ansible-playbook')
@@ -355,6 +355,78 @@ class Engine(unittest.TestCase):
                     self.assertEqual(json.loads(crypto.decrypt(row['access_cipher']))['password'], 'renouvele-fictif')
                 elif action in ('update', 'backup'):
                     self.assertEqual(row['access_cipher'], initial)
+
+    def test_a_failed_update_then_chosen_returns_are_recorded_step_by_step(self):
+        address = 'https://app.example.test'
+        backups = '/var/lib/pxe-tools-applications/backups/'
+        with worker.db_connect() as db:
+            db.execute("INSERT INTO application_installs(remote_host_id,remote_fingerprint,application,version,"
+                       "address,settings_json,facade_json,status) "
+                       "VALUES(9,'fixture','nextcloud','1.2.3',?,'{\"hostname\":\"app.example.test\"}','{}','success')",
+                       (address,))
+            for version in ('1.2.3', '2.0.0'):
+                db.execute("INSERT INTO application_releases(application,name,version,digest,images_json,files_json) "
+                           "VALUES('nextcloud','Nextcloud',?,?,'{}','{}')", (version, version))
+        cases = [
+            ('update', 20, '2.0.0', 2, None, {'version': '2.0.0'},
+             ['base sauvegardee 100', 'controle echec 160', 'retour en_cours 161', 'retour ok 190'], None),
+            ('update', 21, '2.0.0', 2, None, {'version': '2.0.0'},
+             ['controle echec 260', 'retour echec 290'], None),
+            ('recover', 22, None, None, None, {}, ['controle ok 300'], ('1.2.3', None, None)),
+            ('update', 23, '2.0.0', 2, None, {'version': '2.0.0'}, ['controle ok 400'], ('2.0.0', 2, 'un.tar')),
+            ('rollback', 24, '1.2.3', 1, None, {'version': '1.2.3'}, ['controle ok 500'], ('1.2.3', 1, 'deux.tar')),
+            ('restore', 25, '2.0.0', 2, backups + 'deux.tar', {'backup': backups + 'deux.tar'},
+             ['controle ok 600'], ('2.0.0', 2, 'trois.tar')),
+        ]
+        for action, identifier, target, release, source, fields, steps, outcome in cases:
+            with self.subTest(action=action, identifier=identifier):
+                with worker.db_connect() as db:
+                    db.execute("UPDATE application_installs SET operation=?,operation_id=?,update_version=?,"
+                               "target_release_id=?,restore_from=?,status='running',step=NULL,step_status=NULL,"
+                               "failed_step=NULL,steps_json=NULL,replaced_backup=NULL",
+                               (action, identifier, target, release, source))
+                directory = self.root / str(identifier)
+                directory.mkdir()
+                opened = remote_hosts.Session(
+                    {'name': 'debian', 'address': '192.0.2.9', 'account': 'technique', 'port': 22, 'host_group': None},
+                    str(directory), {})
+                Path(opened.inventory).parent.mkdir()
+
+                def run(command, report, **_):
+                    paths = json.loads(command[-1])
+                    self.assertEqual(json.loads(Path(paths['applications_request']).read_text()),
+                                     {'action': action, 'application': 'nextcloud', **fields})
+                    for step in steps:
+                        report(f'    "msg": "PXE_APPLICATION_STEP {step}"\n')
+                    if outcome is None:
+                        return 2
+                    version, _, backup = outcome
+                    result = Path(paths['applications_result'])
+                    result.write_text(json.dumps({'address': address, 'version': version,
+                                                  **({'replaced_backup': backups + backup} if backup else {})}))
+                    result.chmod(0o600)
+                    return 0
+
+                with patch.object(worker, 'remote_identity', return_value=(os.getuid(), os.getgid(), {})), \
+                        patch.object(worker, 'resolve_ansible_runtime', return_value=('ansible-playbook', os.getuid(), os.getgid(), {})), \
+                        patch.object(worker, 'remote_session', return_value=contextlib.nullcontext(opened)), \
+                        patch.object(remote_hosts.Session, 'transport', return_value=contextlib.nullcontext()), \
+                        patch.object(os, 'chown'), patch.object(worker, 'run_limited_playbook', side_effect=run):
+                    worker.run_application(1, [('applications.yml', '---\n')])
+                with worker.db_connect() as db:
+                    row = db.execute("SELECT * FROM application_installs").fetchone()
+                    event = db.execute("SELECT * FROM application_history ORDER BY id DESC LIMIT 1").fetchone()
+                self.assertEqual([f'{step} {state} {at}' for step, state, at in json.loads(row['steps_json'])], steps)
+                self.assertEqual((event['operation'], event['steps_json']), (action, row['steps_json']))
+                if outcome is None:
+                    self.assertEqual((row['status'], row['version'], row['failed_step']), ('failed', '1.2.3', 'controle'))
+                    self.assertEqual((event['step'], event['to_version']), ('retour', '2.0.0'))
+                    self.assertIn('ont été remises' if steps[-1].startswith('retour ok') else 'n’a pas pu être remis', row['reason'])
+                    continue
+                version, release, backup = outcome
+                self.assertEqual((row['status'], row['version'], row['release_id']), ('success', version, release))
+                self.assertEqual(row['replaced_backup'], backups + backup if backup else None)
+                self.assertEqual((event['to_version'], event['backup']), (version, row['replaced_backup']))
 
     def test_only_a_running_application_blocks_a_native_upgrade(self):
         spec = importlib.util.spec_from_file_location('upgrade_lifecycle', NATIVE / 'upgrade-lifecycle.py')

@@ -15,6 +15,37 @@
     "db": "postgres:15.20-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1",
     "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
   },
+  "releases": {
+    "3.5.1": {
+      "published": "2026-12-02",
+      "data_compatible_from": "3.5.0",
+      "notes": {
+        "fr": [
+          "Entonnoirs calculés dans l’ordre exact des étapes",
+          "Corrections de sécurité",
+          "Corrections du script de mesure"
+        ],
+        "en": [
+          "Funnels follow the exact order of steps",
+          "Security fixes",
+          "Fixes for the tracking script"
+        ]
+      }
+    },
+    "3.5.0": {
+      "published": "2026-11-12",
+      "notes": {
+        "fr": [
+          "Suivi des erreurs du navigateur",
+          "Comparaison des périodes améliorée"
+        ],
+        "en": [
+          "Browser error tracking",
+          "Improved period comparison"
+        ]
+      }
+    }
+  },
   "recommended": {
     "memory_mib": 2048,
     "disk_gib": 10

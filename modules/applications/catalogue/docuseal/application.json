@@ -16,6 +16,37 @@
     "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7",
     "cache": "valkey/valkey:9.2.2-trixie@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d"
   },
+  "releases": {
+    "3.4.5": {
+      "published": "2026-12-28",
+      "data_compatible_from": "3.4.4",
+      "notes": {
+        "fr": [
+          "Champs d’un document repérés avec plus de précision",
+          "Mémoire mieux maîtrisée sur les grands documents",
+          "Corrections diverses"
+        ],
+        "en": [
+          "More accurate detection of document fields",
+          "Lower memory use on large documents",
+          "Various fixes"
+        ]
+      }
+    },
+    "3.4.4": {
+      "published": "2026-12-21",
+      "notes": {
+        "fr": [
+          "Signature depuis l’application mobile corrigée",
+          "Corrections diverses"
+        ],
+        "en": [
+          "Fixed signing from the mobile app",
+          "Various fixes"
+        ]
+      }
+    }
+  },
   "recommended": {
     "memory_mib": 2048,
     "disk_gib": 10

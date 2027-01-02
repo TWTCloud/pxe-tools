@@ -146,7 +146,7 @@
 
         - name: Journal de progression
           ansible.builtin.debug:
-            msg: "PXE_APPLICATION_STEP {{ (item | from_json).etape }} {{ (item | from_json).etat }}"
+            msg: "PXE_APPLICATION_STEP {{ (item | from_json).etape }} {{ (item | from_json).etat }} {{ (item | from_json).at }}"
           loop: "{{ (application_progress.content | b64decode).splitlines() }}"
 
         - name: Signaler l’échec éventuel

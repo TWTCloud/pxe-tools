@@ -15,6 +15,36 @@
     "db": "mariadb:11.8.10-noble@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8",
     "caddy": "caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
   },
+  "releases": {
+    "24.0.4": {
+      "published": "2026-11-25",
+      "notes": {
+        "fr": [
+          "Passage de la série 23 à la série 24",
+          "Corrections des factures, des expéditions et des exports comptables",
+          "Contrôles d’accès corrigés"
+        ],
+        "en": [
+          "Moves from the 23 series to the 24 series",
+          "Fixes for invoices, shipments and accounting exports",
+          "Fixed access checks"
+        ]
+      }
+    },
+    "23.0.4": {
+      "published": "2026-08-20",
+      "notes": {
+        "fr": [
+          "Corrections des factures et des notifications",
+          "Droits d’accès corrigés"
+        ],
+        "en": [
+          "Fixes for invoices and notifications",
+          "Fixed access rights"
+        ]
+      }
+    }
+  },
   "recommended": {
     "memory_mib": 2048,
     "disk_gib": 10

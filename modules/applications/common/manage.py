@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from edge import Edge
@@ -24,6 +25,8 @@ ARCHITECTURES = {'x86_64': 'amd64', 'aarch64': 'arm64'}
 ACTION_FIELDS = {
     'install': {'settings', 'facade', 'version'},
     'update': {'version'},
+    'rollback': {'version'},
+    'recover': set(),
     'backup': {'backup'},
     'restore': {'backup', 'facade'},
     'reset-access': set(),
@@ -82,7 +85,9 @@ def read_request(path):
 class App:
     def __init__(self, app_id, progress):
         self.id = app_id
-        self.progress = progress
+        self.report = progress
+        self.step = None
+        self.replaced_backup = None
         self.source = CATALOGUE / app_id
         self.path = ROOT / 'apps' / app_id
         self.record = self.path / 'state.json'
@@ -96,6 +101,12 @@ class App:
         self.state = private_json(self.record) if self.record.exists() else None
         self.secrets = state_secrets(self.manifest['fields'], self.state)
         self.failure_log = None
+
+    def progress(self, step, status='ok'):
+        # Pendant un retour, seule l’étape « retour » est annoncée : l’étape en échec reste lisible.
+        if self.step != 'retour' or step == 'retour':
+            self.step = step
+            self.report(step, status)
 
     def new_password(self):
         value = password()
@@ -137,7 +148,10 @@ class App:
         return {'hostname': self.values['hostname'], 'port': self.adapter.PORT, 'deny': self.adapter.DENY}
 
     def command(self, *args, **kwargs):
-        return compose(self.path, self.project, *args, **kwargs)
+        result = compose(self.path, self.project, *args, **kwargs)
+        if args[:1] == ('up',) and 'web' in args:
+            self.progress('application', 'demarree')
+        return result
 
     def cli(self, *args, data=None):
         return self.command('exec', '-T', *args, data=data).stdout
@@ -223,10 +237,21 @@ class App:
             self.progress('application', 'sauvegardee')
         except Exception as error:
             self.diagnose(error)
-            raise
-        finally:
+            self.progress(self.step or 'machine', 'echec')
             if restart and self.state['active']:
-                self.activate()
+                self.resume()
+            raise
+        if restart and self.state['active']:
+            self.activate()
+
+    def resume(self):
+        self.progress('retour', 'en_cours')
+        try:
+            self.activate()
+        except Exception:
+            self.progress('retour', 'echec')
+            raise
+        self.progress('retour')
 
     def before_replace(self):
         rollback = None
@@ -237,9 +262,10 @@ class App:
                 self.snapshot(rollback, restart=False)
             except Exception:
                 if self.state['active']:
-                    self.activate()
+                    self.resume()
                 raise
-        save(self.pending, {'backup': str(rollback) if rollback else None})
+        self.replaced_backup = str(rollback) if rollback else None
+        save(self.pending, {'backup': self.replaced_backup})
 
     def recover(self):
         pending = private_json(self.pending)
@@ -260,10 +286,16 @@ class App:
         self.pending.unlink()
 
     def abandon(self):
+        if self.step != 'retour':
+            self.progress(self.step or 'machine', 'echec')
+        self.progress('retour', 'en_cours')
         try:
             self.recover()
-        except Exception:
+        except Exception as error:
+            self.diagnose(error)
+            self.progress('retour', 'echec')
             raise Refusal('La reprise a échoué. Les données de retour arrière sont conservées.') from None
+        self.progress('retour')
 
     def install(self, payload):
         values = None
@@ -303,20 +335,34 @@ class App:
         if version == self.state['version']:
             self.activate()
             return
+        self.replace(version, self.images(version), upgrade=True)
+
+    def rollback(self, payload):
+        version = select_version(self.manifest, payload.get('version'))
+        if version_order(version) >= version_order(self.state['version']):
+            raise Refusal('Choisissez une version plus ancienne que celle installée.')
+        # Les autres services gardent leur version : une base plus ancienne ne relit pas toujours les données.
+        images = dict(self.state['images'], web=self.manifest['images']['web'][version])
+        self.replace(version, images, upgrade=False)
+
+    def replace(self, version, images, upgrade):
         self.edge.check(self.id, self.values['hostname'], self.state['facade'])
         self.before_replace()
         try:
             self.edge.route(self.id, None)
-            self.state.update(version=version, images=self.images(version), active=False)
+            self.state.update(version=version, images=images, active=False)
             self.configure()
-            self.activate(upgrade=True)
+            self.activate(upgrade=upgrade)
         except Exception as error:
             self.diagnose(error)
             self.abandon()
-            raise Refusal('La mise à jour a échoué. La version précédente a été restaurée.') from None
+            raise Refusal('La mise à jour a échoué. La version précédente a été restaurée.' if upgrade else
+                          'Le retour a échoué. La version en place a été restaurée.') from None
         self.pending.unlink()
 
     def restore(self, payload):
+        if not Path(payload['backup']).is_file():
+            raise Refusal('La sauvegarde demandée est introuvable sur le serveur.')
         with tempfile.TemporaryDirectory(dir=self.path.parent) as temp:
             restored = Path(temp)
             extract(payload['backup'], restored)
@@ -359,10 +405,17 @@ class App:
         self.progress('application', 'retiree')
 
     def execute(self, payload):
-        if self.pending.exists():
-            self.recover()
         action = payload['action']
-        if action in ('update', 'backup', 'reset-access') and not (self.state and self.state['active']):
+        if self.pending.exists():
+            if action == 'recover':
+                self.progress('retour', 'en_cours')
+            self.recover()
+            if action == 'recover':
+                self.progress('retour')
+            self.step = None
+        elif action == 'recover' and self.state is not None:
+            self.activate()
+        if action in ('update', 'rollback', 'backup', 'reset-access', 'recover') and not (self.state and self.state['active']):
             raise Refusal('Installez d’abord l’application.')
         supported = self.manifest.get('architectures')
         if supported and action in ('install', 'update', 'restore') and ARCHITECTURES.get(platform.machine()) not in supported:
@@ -376,6 +429,10 @@ class App:
         if action == 'update':
             result['changed'] = payload.get('version', self.manifest['version']) != self.state['version']
             self.update(payload)
+        if action == 'rollback':
+            self.rollback(payload)
+        if action == 'recover':
+            self.progress('controle')
         if action == 'backup':
             self.snapshot(Path(payload['backup']), restart=True)
             result['backup'] = payload['backup']
@@ -389,6 +446,8 @@ class App:
         if action == 'remove':
             result['changed'] = bool(self.state and (self.state['active'] or payload.get('purge')))
             self.remove(payload.get('purge', False))
+        if self.replaced_backup:
+            result['replaced_backup'] = self.replaced_backup
         result['address'] = self.url if self.state and self.state['active'] else None
         result['version'] = self.state['version'] if self.state else None
         return result
@@ -397,13 +456,13 @@ class App:
 def main():
     os.umask(0o077)
     payload_file, result_file, progress_file = map(Path, sys.argv[1:])
-    stage = 'machine'
+    stage, failed = 'machine', False
     app = None
 
     def progress(step, status='ok'):
-        nonlocal stage
-        stage = step
-        print(json.dumps({'etape': step, 'etat': status}), file=events, flush=True)
+        nonlocal stage, failed
+        stage, failed = step, failed or status == 'echec'
+        print(json.dumps({'etape': step, 'etat': status, 'at': int(time.time())}), file=events, flush=True)
 
     with progress_file.open('x') as events:
         try:
@@ -422,7 +481,8 @@ def main():
                     app.diagnose(error)
                     raise
         except Exception as error:
-            progress(stage, 'echec')
+            if not failed:
+                progress(stage, 'echec')
             print(error if isinstance(error, Refusal) else 'L’opération a échoué.')
             if app is not None and app.failure_log is not None:
                 print(f'Journal technique sur la cible : {app.failure_log}')
