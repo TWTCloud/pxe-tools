@@ -114,7 +114,9 @@ test("une application arrêtée se remet en service depuis sa fiche", async ({ p
   await expect.poll(() => demandes.length).toBe(1);
 });
 
-test("revenir à une version dit si les données sont gardées, et fait confirmer leur perte", async ({ page }) => {
+test("revenir à une version dit si les données sont gardées, et fait confirmer leur perte", async ({ page, browserName, surveillance }) => {
+  // Kumo mesure la notification qui apparaît à la fermeture de la fenêtre ; WebKit termine cette mesure à l’image suivante.
+  if (browserName === "webkit") surveillance.tolerer(/^exception : ResizeObserver loop completed with undelivered notifications\.$/);
   await jouer(page, "GET", FICHE, { ...app, version: "34.0.7", available: null, previous: [
     { version: "34.0.6", backup_at: SAUVEGARDE, keeps_data: true }, { version: "33.0.12", backup_at: SAUVEGARDE, keeps_data: false },
   ] });
