@@ -7,6 +7,8 @@ import { Compte } from "./pages/compte.tsx";
 import { Accueil } from "./pages/accueil.tsx";
 import { Activite } from "./pages/activite.tsx";
 import { Appareils } from "./pages/appareils.tsx";
+import { FicheApplicationInstallee } from "./pages/application.tsx";
+import { ApplicationsInstallees } from "./pages/applications-installees.tsx";
 import { Fiche, estOnglet } from "./pages/fiche.tsx";
 import { ChoisirAppareil, Installer } from "./pages/installer.tsx";
 import { Introuvable } from "./pages/introuvable.tsx";
@@ -49,6 +51,10 @@ function Ecran() {
   if (racine === "activite") {
     const valide = identifiant === undefined || (identifiant === "serveur" && reste === undefined);
     return valide ? <Activite /> : <Introuvable />;
+  }
+  if (racine === "applications" && sous === "") {
+    if (identifiant === undefined) return <ApplicationsInstallees />;
+    if (/^\d+$/.test(identifiant)) return <FicheApplicationInstallee key={identifiant} id={identifiant} />;
   }
   if (racine === "appareils") {
     if (identifiant === undefined) return <Appareils />;

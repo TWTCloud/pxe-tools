@@ -272,6 +272,8 @@ const OPERATIONS: Record<string, string> = {
   "api.remote_verify": "Vérification demandée par l’API", "api.remote_run": "Playbook lancé par l’API",
   "application.install": "Installation d’application demandée", "application.update": "Mise à jour d’application demandée",
   "application.backup": "Sauvegarde d’application demandée", "application.reset-access": "Réinitialisation de l’accès demandée",
+  "application.rollback": "Retour à une version d’application demandé", "application.recover": "Remise en service d’une application demandée",
+  "application.keep_version": "Version d’application conservée", "application.release_version": "Version d’application libérée",
   "application.access": "Accès à l’application remis", "application.restore": "Restauration d’application demandée",
   "application.remove": "Retrait d’application demandé", "application.retry": "Installation d’application relancée",
   "remote.add": "Serveur distant ajouté", "remote.prepare": "Serveur distant préparé", "remote.trust": "Identité du serveur acceptée",

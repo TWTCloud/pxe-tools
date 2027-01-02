@@ -17,6 +17,7 @@ export const voit = (moi: Moi | undefined, ...sections: Section[]): boolean => !
 export const rubriques = (moi: Moi | undefined) => ({
   accueil: voit(moi, "overview"),
   appareils: voit(moi, "devices"),
+  applications: !moi || peut(moi, "applications.read"),
   activite: voit(moi, "activity", "jobs"),
   images: voit(moi, "images"),
   modeles: voit(moi, "presets"),

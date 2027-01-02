@@ -16,6 +16,7 @@ const app: ApplicationInstallee = {
   last_backup: "/var/lib/pxe-tools-applications/backups/exemple.tar", last_backup_at: "2026-12-27T15:00:00Z",
   initial_access_available: true,
   access_expires_at: new Date(Date.now() + 24 * 60 * 60_000).toISOString(),
+  target_version: null, kept: false, steps: [], ended_at: null,
 };
 
 test("l’assistant propose une étape facultative et transmet les champs de l’application", async ({ page, serveur }) => {
@@ -259,9 +260,10 @@ test("la fiche d’un serveur existant propose la maintenance et confirme par sa
   await expect(page.getByText("33.0.12")).toBeVisible();
   await expect(page.getByText("Dernière sauvegarde")).toBeVisible();
   await sansDebordement(page);
+  await expect(page.getByRole("link", { name: "Versions et historique" })).toHaveAttribute("href", "#/applications/81");
   const actions = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Nextcloud" }) })
     .getByRole("button", { name: "Actions", exact: true });
-  for (const [command, label] of [["update", "Mettre à jour"], ["backup", "Sauvegarder"], ["reset-access", "Réinitialiser l’accès"], ["restore", "Restaurer"], ["remove", "Retirer"]] as const) {
+  for (const [command, label] of [["backup", "Sauvegarder"], ["reset-access", "Réinitialiser l’accès"], ["restore", "Restaurer"], ["remove", "Retirer"]] as const) {
     const demandes = await jouer(page, "POST", `/admin/api/application-installs/81/${command}`, {});
     await actions.press("Enter");
     if (command === "remove") await expect(page.getByRole("menu").getByRole("separator")).toBeVisible();

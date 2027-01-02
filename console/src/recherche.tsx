@@ -1,7 +1,7 @@
 import { source } from "@donnees";
 import { CommandPalette } from "@cloudflare/kumo";
 import {
-  ClockCounterClockwiseIcon, DesktopTowerIcon, StackIcon, DownloadSimpleIcon, GearSixIcon, HouseIcon, ListChecksIcon, PlusIcon, type Icon,
+  ClockCounterClockwiseIcon, DesktopTowerIcon, StackIcon, DownloadSimpleIcon, GearSixIcon, HouseIcon, ListChecksIcon, PlusIcon, SquaresFourIcon, type Icon,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLecture } from "./api/lecture.ts";
@@ -88,6 +88,7 @@ export function groupesDe(moi: Moi | undefined, appareils: AppareilResume[], sys
       items: [
         ...si(voit(moi, "overview"), { id: "p-accueil", titre: "Accueil", mots: "", vers: "/", icone: HouseIcon }),
         ...si(voit(moi, "devices"), { id: "p-appareils", titre: "Appareils", mots: "inventaire machines", vers: "/appareils", icone: DesktopTowerIcon }),
+        ...si(peut(moi, "applications.read"), { id: "p-applications", titre: "Applications", mots: "mises a jour versions", vers: "/applications", icone: SquaresFourIcon }),
         ...si(voit(moi, "activity", "jobs"), { id: "p-activite", titre: "Activité", mots: "historique journal taches", vers: "/activite", icone: ClockCounterClockwiseIcon }),
         ...si(voit(moi, "presets"), { id: "p-modeles", titre: "Modèles d’installation", mots: "preset", vers: "/systemes/modeles", icone: ListChecksIcon }),
       ],
